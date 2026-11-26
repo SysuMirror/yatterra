@@ -111,6 +111,7 @@ _SKIP_DIRS = {
     ".ruff_cache", ".ipynb_checkpoints", ".cache", ".local", ".cursor",
     ".cursor-server", ".vscode-server", ".trae", ".trae-cn", ".trae-aicc",
     ".gemini", ".grok", ".opencode", ".codex", ".kaggle", ".modelscope",
+    ".zcode", ".agents", ".antigravity-ide-server",
     ".hf_cache", ".triton", ".zap", ".mozilla", ".steam", ".pki", ".dotnet",
     ".gradle", ".android", "avd", ".humming", "snap",
     ".oneapi", "conda", ".node-gyp", "node-gyp",
@@ -138,6 +139,21 @@ _SKIP_NAMES = {
     "Pipfile.lock", "composer.lock", "Cargo.lock", ".DS_Store",
 }
 _OK_SECRET_FILES = re.compile(r"(\.env(\..*)?|.*\.example|.*\.template|.*\.sample|\.envrc)$")
+# 按「整条路径」剪枝的兜底：有些非源码树靠目录名（_SKIP_DIRS）挡不住——
+# 例如 Pod home 里的历史发布快照 / 运行时数据 / 依赖缓存。它们的文件名看着像代码
+# （.py/.js/.json），实则不是「这个 Pod 自己的代码」，命中规则几乎全是误报。
+#   - release/releases 快照目录：一次构建 16 份拷贝 → 同一条误报刷屏
+#   - <name>-backup-<时间戳>/：历史备份
+#   - go/pkg/mod：Go 模块缓存（三方代码）
+#   - artex 的 data/tasks|data/sessions：渗透工具跑批产物（脚本/HTML/回显）
+#   - /cmd-output/、mined_raw：命令回显转储
+_SKIP_PATH_RX = re.compile(
+    r"/(?:[^/]*-)?releases?/|/[^/]*backup[-.][^/]*/|/go/pkg/mod/"
+    r"|/data/(?:tasks|sessions|transcripts)/"
+    r"|/cmd-output/|mined_raw"
+)
+# 目录名级剪枝（省掉整棵子树的遍历）：发布快照 / 备份快照。
+_SKIP_DIR_RX = re.compile(r"releases?$|^[^/]*[-.]backup[-.]")
 _TEST_PATH = re.compile(r"(^|/)(tests?|testing|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.spec\.[tj]sx?$")
 _QUOTED_BEFORE = re.compile(r"""[("']{1,2}\s*$""")
 
@@ -292,7 +308,10 @@ SECRET_RULES = [
 # 2) 危险代码逻辑（category=danger）。exts=适用扩展名，None=全部文本。
 DANGER_RULES = [
     _R("danger/eval", "high", "动态执行 eval/exec",
-       re.compile(r"(?<![\w.])(eval|exec)\s*\("), "对不可信输入 eval/exec = 任意代码执行。"),
+       # 排除 `def exec(` / `def eval(`：**定义**一个叫 exec/eval 的方法不是动态执行，
+       # 报它纯属误报（调用点 `self.exec(` 因 `[\w.]` 前视本就不匹配）。lookbehind 定长。
+       re.compile(r"(?<![\w.])(?<!def )(eval|exec)\s*\("),
+       "对不可信输入 eval/exec = 任意代码执行。"),
     _R("danger/os-system", "high", "os.system / os.popen",
        re.compile(r"\bos\.(system|popen)\s*\("), "命令注入面；优先 subprocess + 参数列表。"),
     _R("danger/shell-true", "high", "subprocess shell=True",
@@ -310,7 +329,11 @@ DANGER_RULES = [
        re.compile(r"verify\s*=\s*False|_create_unverified_context|check_hostname\s*=\s*False"),
        "关闭证书校验会被中间人攻击。"),
     _R("danger/xxe", "medium", "XML 解析未防 XXE",
-       re.compile(r"(etree|lxml|minidom|xml\.dom)\.\w*[Pp]arse|ElementTree\.parse|fromstring\s*\("),
+       # 只认「XML 模块自己的 parse/fromstring」。原来裸 match `fromstring(` 会命中
+       # numpy 等任何 `x.fromstring(...)`；`defusedxml.*` 更是**安全**封装（专门防 XXE），
+       # 报它纯属误报 → 用定长 lookbehind 排除 defusedxml. 前缀。
+       re.compile(r"(?<!defusedxml\.)(?:etree|lxml|minidom|xml\.dom)\.\w*[Pp]arse"
+                  r"|(?:ElementTree|ET|lxml|etree|xml\.etree\.ElementTree)\.fromstring\s*\("),
        "XML 解析默认可能解析外部实体（XXE）；需禁用 DTD/实体。", {"py"}),
     _R("danger/template-inject", "medium", "模板字符串注入 (SSTI)",
        re.compile(r"render_template_string\s*\(|jinja2\.(?:Template|from_string)\s*\("),
@@ -337,7 +360,10 @@ DANGER_RULES = [
        re.compile(r"child_process\.(exec|execSync|spawn|spawnSync)\s*\("),
        "Node 子进程执行；命令拼接即注入。", {"js", "ts", "tsx", "jsx"}),
     _R("danger/innerhtml", "medium", "innerHTML / dangerouslySetInnerHTML",
-       re.compile(r"dangerouslySetInnerHTML|\.innerHTML\s*=|document\.write\s*\("),
+       # 清空用的 `el.innerHTML = "";`（右值恰为空字符串字面量）不是注入面 → 排除；
+       # 仅当右值确为空字面量且以 `;` 收尾才放行，`= "" + x` 这类拼接仍旧命中。
+       re.compile(r"dangerouslySetInnerHTML|\.innerHTML\s*=(?!\s*(?:''|\"\"|``)\s*;)"
+                  r"|document\.write\s*\("),
        "直接注入 HTML = XSS 面；确保内容已净化。", {"js", "ts", "tsx", "jsx", "html"}),
     _R("danger/proto-pollution", "medium", "原型链污染",
        re.compile(r"__proto__\s*[=:]|constructor\s*\]\s*\(|Object\.assign\(\s*\w+\.prototype"),
@@ -507,13 +533,16 @@ def _walk(roots, code_only=True, limit=None):
             continue
         def gen(root=root):
             for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+                dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS
+                               and not _SKIP_DIR_RX.search(d)]
                 for fn in filenames:
                     if fn in _SKIP_NAMES or fn.lower().endswith(_SKIP_SUFFIX):
                         continue
                     if code_only and not _is_code_file(fn):
                         continue
                     p = os.path.join(dirpath, fn)
+                    if _SKIP_PATH_RX.search(p):
+                        continue
                     try:
                         st = os.stat(p)
                     except OSError:
@@ -642,6 +671,11 @@ def scan_code(roots=None):
             if hit is None:
                 continue
             check, sev, title, why = hit
+            # `0.0.0.0` 监听在 **Pod 内**是合规且必需的（k8s Service 只在集群内可达，
+            # 容器必须绑全接口才能被转发）；平台/宿主代码里报才有意义 → 仅报非 Pod 路径。
+            if check == "danger/bind-all" and os.path.abspath(path).startswith(
+                    os.path.abspath(_GROUP_ROOT) + os.sep):
+                continue
             key = (scope, check)
             if counts.get(key, 0) >= _CAP_PER_CHECK:
                 continue
@@ -668,6 +702,11 @@ def _kubectl_json(*args, timeout=25):
 
 
 _SENSITIVE_NAME = re.compile(r"(?i)(pass|secret|token|key|credential|auth)")
+# 平台自身注入 / 保留的容器环境变量：这些是平台按设计写进每个 Pod 的
+# （CLOUD_PASSWORD 供 pod 内 chpasswd，INTERNAL_PORTS 供服务自描述），不是用户
+# 在 manifest 里裸写的密钥 → 报「Pod 环境变量裸写明文密钥」是误报。见 groups.ENV_RESERVED。
+_PLATFORM_ENV = {"CLOUD_PASSWORD", "NVIDIA_VISIBLE_DEVICES", "INTERNAL_PORTS",
+                 "CLOUD_USER", "CLOUD_HOME", "LOG_DIR"}
 _PRIV_CAPS = {"SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH"}
 
 
@@ -684,6 +723,8 @@ def _pod_findings(item, ns):
             ename = str(e.get("name", ""))
             val = e.get("value")
             if val is None or not _SENSITIVE_NAME.search(ename):
+                continue
+            if ename.strip().upper() in _PLATFORM_ENV:
                 continue
             if _is_placeholder(val) or _ENV_REF.search(str(val)):
                 continue
@@ -795,17 +836,25 @@ def scan_k8s():
 
 # ── 文件 / 权限巡检 ──────────────────────────────────────────────────────────
 _SENSITIVE_FILENAMES = re.compile(
-    r"(?i)(^\.env$|^\.env\..+|^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$|^credentials$|"
+    r"(?i)(^\.env$|^\.env\..+|^id_(rsa|dsa|ecdsa|ed25519)$|^credentials$|"
     r"^credentials\.json$|service[-_]?account.*\.json$|^\.pgpass$|^\.netrc$|"
-    r"^\.git-credentials$|^\.npmrc$|^kubeconfig$|^config\.json$|"
+    r"^\.git-credentials$|^\.npmrc$|^kubeconfig$|"
     r"^terraform\.tfstate$|.*\.(pem|key|p12|pfx|jks|keystore|kdbx)$)"
 )
 # 这些"目录内文件名"才敏感（config.json / id_rsa 等需要在特定目录）
 _SENSITIVE_DIRS = {".aws", ".ssh", ".docker", ".kube", ".gnupg"}
+# 名字里带这些的**不是**密钥：公钥 / 已知主机 / 授权名单 / 证书。
+# 这类文件本来就该公开可读，报「发现敏感/凭据文件」纯属误报。
+_NOT_SECRET_NAMES = re.compile(
+    r"(?i)^(known_hosts(\.old)?|authorized_keys(\.old)?)$"
+    r"|\.pub$|public|\.crt$|[-_.]ca\.[a-z]+$"
+)
 
 
 def _sensitive_hit(path):
     base = os.path.basename(path)
+    if _NOT_SECRET_NAMES.search(base):
+        return False
     if _SENSITIVE_FILENAMES.match(base):
         return True
     if os.path.basename(os.path.dirname(path)) in _SENSITIVE_DIRS:
@@ -971,6 +1020,23 @@ def _persist(all_f, now):
     return n_new, new_hi
 
 
+def _auto_resolve(all_f):
+    """把本轮没再被命中的 static finding 置 resolved（LLM 结论/已忽略的保持不动）。"""
+    seen = {f["fingerprint"] for f in all_f}
+    with _db() as db:
+        rows = db.execute(
+            "SELECT fingerprint FROM scan_finding WHERE COALESCE(status,'open')='open' "
+            "AND COALESCE(source,'static') NOT LIKE '%llm%' "
+            "AND check_id NOT LIKE 'llm/%'").fetchall()
+        stale = [r["fingerprint"] for r in rows if r["fingerprint"] not in seen]
+        for i in range(0, len(stale), 400):
+            chunk = stale[i:i + 400]
+            db.execute("UPDATE scan_finding SET status='resolved' WHERE fingerprint IN (%s)"
+                       % ",".join("?" * len(chunk)), chunk)
+    if stale:
+        log.info("scan auto-resolved %d stale findings", len(stale))
+
+
 def run_scan(kinds=None, trigger="manual"):
     """跑一遍 L1 静态巡检：写 run + 新增 finding，返回摘要。"""
     init_db()
@@ -1017,6 +1083,11 @@ def run_scan(kinds=None, trigger="manual"):
                 (now, trigger, len(all_f), n_new, counts["critical"], counts["high"],
                  counts["medium"], counts["low"], round(now - t0, 2), err))
             run_id = cur.lastrowid
+        # 自动收敛：本轮**全量**（四类都跑到、且无错）后，把没再被命中的 static
+        # finding 置 resolved——规则收紧 / 加了排除 / 文件已删除之后，旧行不该永远
+        # 挂在 open 里（否则面板只增不减，「误报太多」）。
+        if set(kinds) >= {"code", "files", "k8s", "host"} and not err:
+            _auto_resolve(all_f)
     except Exception as e:
         log.exception("scan persist failed")
         return {"ok": False, "error": str(e)}
@@ -1194,10 +1265,10 @@ def scope_summary():
     with _db() as db:
         rows = db.execute(
             "SELECT COALESCE(scope,'platform') scope, severity, COUNT(*) c "
-            "FROM scan_finding WHERE status!='ignored' GROUP BY scope, severity").fetchall()
+            "FROM scan_finding WHERE COALESCE(status,'open')='open' GROUP BY scope, severity").fetchall()
         llm = db.execute(
             "SELECT COALESCE(scope,'platform') scope, COUNT(*) c FROM scan_finding "
-            "WHERE status!='ignored' AND COALESCE(source,'static')='llm' GROUP BY scope").fetchall()
+            "WHERE COALESCE(status,'open')='open' AND COALESCE(source,'static')='llm' GROUP BY scope").fetchall()
     llm_map = {r["scope"]: r["c"] for r in llm}
     agg = {}
     for r in rows:
@@ -1214,7 +1285,7 @@ def category_summary():
     with _db() as db:
         rows = db.execute(
             "SELECT COALESCE(category, substr(check_id,1,instr(check_id||'/', '/')-1)) category, "
-            "COUNT(*) c FROM scan_finding WHERE status!='ignored' GROUP BY category "
+            "COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' GROUP BY category "
             "ORDER BY c DESC").fetchall()
     # 库里 category 可能有 NULL（老行）与别名（k8s/perm）；这里按「归一化后的类目」
     # 在 Python 侧再合并一次，避免出现两行同名类目。
@@ -1230,13 +1301,13 @@ def summary():
     init_db()
     with _db() as db:
         rows = db.execute(
-            "SELECT severity, COUNT(*) c FROM scan_finding WHERE status!='ignored' "
+            "SELECT severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
             "GROUP BY severity").fetchall()
         per_check = db.execute(
-            "SELECT check_id, severity, COUNT(*) c FROM scan_finding WHERE status!='ignored' "
+            "SELECT check_id, severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
             "GROUP BY check_id, severity ORDER BY c DESC LIMIT 40").fetchall()
         files = db.execute(
-            "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE status!='ignored'").fetchone()["c"]
+            "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE COALESCE(status,'open')='open'").fetchone()["c"]
     by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for r in rows:
         by_sev[r["severity"]] = r["c"]
