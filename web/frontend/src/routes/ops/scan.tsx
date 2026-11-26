@@ -33,6 +33,28 @@ function sevVariant(sev?: string): 'bad' | 'warn' | 'accent' | 'muted' {
 function sevHint(sev: string): string {
   return SEV_LABEL[sev] || sev
 }
+/** 把接口字段安全地当文本渲染：ARTEX 的 findings/status/name 偶尔是对象或数组，
+ *  直接塞进 JSX 会触发 React #31（Objects are not valid as a React child）。 */
+function asText(v: any, fallback = ''): string {
+  if (v == null) return fallback
+  if (typeof v === 'string') return v || fallback
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  if (Array.isArray(v)) return v.map((x) => asText(x)).filter(Boolean).join(', ')
+  if (typeof v === 'object') return asText(v.name ?? v.label ?? v.title ?? v.message ?? v.status, fallback)
+  return String(v)
+}
+/** ARTEX 的 findings 是 {critical,high,medium,low} 计数对象，求和得总数。 */
+function countOf(v: any): number | null {
+  if (v == null) return null
+  if (typeof v === 'number') return v
+  if (Array.isArray(v)) return v.length
+  if (typeof v === 'object') {
+    const vals = Object.values(v).filter((x) => typeof x === 'number') as number[]
+    return vals.length ? vals.reduce((a, b) => a + b, 0) : null
+  }
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
 
 // ── 静态巡检 ────────────────────────────────────────────────────────────────
 function StaticPanel() {
@@ -440,7 +462,7 @@ function ArtexPanel() {
           {status?.version && <span className="text-xs text-muted font-mono">v{status.version}</span>}
           {status?.url && <span className="text-xs text-muted font-mono">{status.url}</span>}
           <span className="ml-auto text-sm text-muted">
-            任务 {status?.tasks ?? taskList.length} · 活跃 {status?.active ?? '—'}
+            任务 {countOf(status?.tasks) ?? taskList.length} · 活跃 {asText(status?.active, '—')}
           </span>
         </div>
         {(statusError || status == null) ? (
@@ -570,19 +592,19 @@ function ArtexPanel() {
               const live = (st === 'running' || st === 'active' || isActive) && st !== 'paused'
               const badge: 'ok' | 'warn' | 'muted' =
                 st === 'paused' ? 'warn' : live ? 'ok' : st === 'completed' ? 'muted' : 'muted'
-              const label = t.paused ? '已暂停' : t.status || (live ? '运行中' : '—')
+              const label = t.paused ? '已暂停' : (asText(t.status) || (live ? '运行中' : '—'))
               return (
               <div key={t.id} className="p-4 flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-medium text-ink truncate">{t.name || t.description || t.id}</span>
+                    <span className="font-medium text-ink truncate">{asText(t.name) || asText(t.description) || String(t.id)}</span>
                     <Badge variant={badge} dot={live}>{label}</Badge>
                     {isActive && <Badge variant="accent">当前</Badge>}
                   </div>
                   <div className="text-xs text-muted font-mono mt-0.5 truncate">
                     {t.id}
                     {t.created_at ? ` · ${formatDatetime(t.created_at)}` : ''}
-                    {t.findings != null ? ` · ${t.findings} 项结果` : ''}
+                    {countOf(t.findings) != null ? ` · ${countOf(t.findings)} 项结果` : ''}
                   </div>
                 </div>
                 {canRun && (
@@ -628,7 +650,7 @@ function ArtexPanel() {
           <Select
             value={task}
             onChange={(v) => { setTask(v); setPage(1) }}
-            options={[{ value: '', label: '全部任务' }, ...taskList.map((t) => ({ value: t.id, label: t.name || t.id }))]}
+            options={[{ value: '', label: '全部任务' }, ...taskList.map((t) => ({ value: t.id, label: asText(t.name) || String(t.id) }))]}
             className="w-48"
           />
           <span className="ml-auto text-sm text-muted tnum">{total} 项</span>
@@ -644,13 +666,13 @@ function ArtexPanel() {
                 <Badge variant={sevVariant(f.severity)}>{sevHint(f.severity)}</Badge>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-medium text-ink">{f.vulnclass || '漏洞'}</span>
-                    <span className="text-xs text-muted">{f.status}</span>
+                    <span className="font-medium text-ink">{asText(f.vulnclass, '漏洞')}</span>
+                    <span className="text-xs text-muted">{asText(f.status)}</span>
                   </div>
-                  <div className="text-sm text-muted mt-0.5 break-words">{f.summary}</div>
+                  <div className="text-sm text-muted mt-0.5 break-words">{asText(f.summary)}</div>
                   {Array.isArray(f.assets) && f.assets.length > 0 && (
                     <div className="text-xs text-muted font-mono mt-1 break-all">
-                      {f.assets.map((a: any) => a?.url || a?.host || a?.name || String(a)).slice(0, 4).join(', ')}
+                      {f.assets.map((a: any) => asText(a?.url || a?.host || a?.name) || String(a)).slice(0, 4).join(', ')}
                     </div>
                   )}
                 </div>
@@ -699,7 +721,7 @@ export default function ScanPage() {
     + `(严重 ${s.critical ?? 0} / 高危 ${s.high ?? 0} / 中危 ${s.medium ?? 0} / 低危 ${s.low ?? 0})；`
     + `覆盖文件 ${scan.files ?? 0} 个；Top 规则：${top || '无'}；`
     + `ARTEX 渗透平台 ${overview?.artex?.ok ? '在线' : '不可达'}`
-    + (overview?.artex?.tasks != null ? `，任务 ${overview.artex.tasks} 个` : '')
+    + (countOf(overview?.artex?.tasks) != null ? `，任务 ${countOf(overview.artex.tasks)} 个` : '')
   const tabs = [
     { key: 'static', label: '静态巡检', icon: <ScanSearch size={16} /> },
     { key: 'artex', label: 'ARTEX 渗透', icon: <Swords size={16} /> },
