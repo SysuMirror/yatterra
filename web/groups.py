@@ -286,12 +286,59 @@ def kubectl(*args, check=True, timeout=30):
     return r
 
 
+# --- service ClusterIP cache: one `kubectl get svc` serves every group -------
+# Per-name lookups cost one kubectl spawn each (~0.17s); the ARTEX target list
+# resolves every group in a loop and would spend ~13s on 73 groups, blowing the
+# frontend's 20s fetch budget. One bulk listing is ~0.2s; cache it briefly.
+_cip_cache = {"map": {}, "ts": 0.0}
+_cip_cache_lock = threading.Lock()
+CIP_CACHE_TTL = 20  # seconds
+
+
+def _fetch_service_cluster_ips():
+    """All ``group-*`` Services' ClusterIP in a single kubectl call → {name: ip}.
+
+    Returns None if the bulk call fails (caller falls back to per-name lookups).
+    """
+    r = kubectl("get", "svc", "-o", "json", check=False)
+    if r.returncode != 0:
+        return None
+    try:
+        items = json.loads(r.stdout).get("items", [])
+    except Exception:
+        return None
+    out = {}
+    for it in items:
+        nm = (it.get("metadata") or {}).get("name") or ""
+        if not nm.startswith("group-"):
+            continue
+        out[nm[len("group-"):]] = ((it.get("spec") or {}).get("clusterIP") or "").strip()
+    return out
+
+
+def service_cluster_ips():
+    """Cached {group_name: cluster_ip} for every group Service; None on failure."""
+    now = time.time()
+    with _cip_cache_lock:
+        if _cip_cache["map"] and now - _cip_cache["ts"] < CIP_CACHE_TTL:
+            return dict(_cip_cache["map"])
+    m = _fetch_service_cluster_ips()
+    if m is not None:
+        with _cip_cache_lock:
+            _cip_cache.update(map=m, ts=now)
+    return dict(m) if m is not None else None
+
+
 def service_cluster_ip(name):
     """Service ``group-<name>`` 的 ClusterIP（Service 生命周期内稳定）；不可用→''。
 
     这是组 Pod 的「内网地址」——集群内其它 Pod（以及本机 kube-proxy）都能经它
     访问该组 Service 的端口，且不受 Pod 重建影响。只读，绝不抛。
+    优先走批量缓存（见 ``service_cluster_ips``），批量不可用时回退单查。
     """
+    m = service_cluster_ips()
+    if m is not None:
+        return m.get(name) or ""
     r = kubectl("get", "svc", f"group-{name}",
                 "-o", "jsonpath={.spec.clusterIP}", check=False)
     return (r.stdout or "").strip() if r.returncode == 0 else ""

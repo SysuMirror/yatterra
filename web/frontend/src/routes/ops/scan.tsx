@@ -398,9 +398,11 @@ function ArtexPanel() {
     staleTime: 10_000,
     refetchInterval: 10_000,
   })
-  const { data: targets } = useQuery<any>({
+  const { data: targets, isError: targetsError } = useQuery<any>({
     queryKey: ['artex-targets'],
-    queryFn: () => api.get('/security/artex/targets').catch(() => null),
+    // 后端要逐个解析组 Service 的 ClusterIP + 探 :8080，冷启动可能十几秒；
+    // 用默认 20s 会被 abort，导致 Pod 下拉为空（“选择不了 Pod”）。
+    queryFn: () => api.get('/security/artex/targets', { timeoutMs: 60_000 }).catch(() => null),
     staleTime: 15_000,
     refetchInterval: 30_000,
   })
@@ -443,8 +445,9 @@ function ArtexPanel() {
   const bySev: Record<string, number> = (stats && (stats.by_severity || stats.severity || stats)) || {}
   const taskList: any[] = (tasks?.tasks || (Array.isArray(tasks) ? tasks : [])) || []
   const activeId = status?.active != null ? String(status.active) : ''
-  const findingItems: any[] = findings?.items || []
-  const total = findings?.total ?? 0
+  // 带 task 过滤时 ARTEX 回裸数组（后端已归一化，这里双保险）
+  const findingItems: any[] = Array.isArray(findings) ? findings : (findings?.items || [])
+  const total = Array.isArray(findings) ? findings.length : (findings?.total ?? 0)
   const targetList: any[] = targets?.targets || []
   const podList: any[] = targetList.filter((t) => t.selectable)
   const sel = podList.find((t) => t.name === pod)
@@ -494,9 +497,13 @@ function ArtexPanel() {
             className="w-64"
           />
           {sel && <span className="text-xs text-muted font-mono">{sel.internal_url}</span>}
-          {targetList.length === 0 && (
-            <span className="text-xs text-muted">暂无可选 Pod（需在运行中且 Web 服务正常）</span>
-          )}
+          {targetsError ? (
+            <span className="text-xs text-bad">目标列表加载失败，稍后自动重试</span>
+          ) : podList.length === 0 ? (
+            <span className="text-xs text-muted">
+              暂无可选 Pod（需 Pod 在运行中且 :8080 有 Web 服务）
+            </span>
+          ) : null}
         </div>
         {sel && (
           <div className="mt-2 text-xs text-muted">

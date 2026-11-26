@@ -235,7 +235,11 @@ def set_active(task_id):
 
 def list_findings(task=None, severity=None, status=None, q=None,
                   page=1, limit=50):
-    """漏洞结果。带 page/limit 时 ARTEX 返回 {items,total,page,page_size}。"""
+    """漏洞结果，**统一**返回 {items,total,page,page_size}。
+
+    坑：ARTEX 在带 ``task`` 过滤时返回的是**裸数组**（不理会 page/limit），
+    其余情况返回分页对象——调用方只认 ``.items`` 就会把结果当成空。这里归一化。
+    """
     from urllib.parse import urlencode
     params = {"page": int(page), "limit": int(limit)}
     if task:
@@ -246,7 +250,17 @@ def list_findings(task=None, severity=None, status=None, q=None,
         params["status"] = status
     if q:
         params["q"] = q
-    return _get("/api/exploration/findings?" + urlencode(params))
+    d = _get("/api/exploration/findings?" + urlencode(params))
+    if isinstance(d, list):
+        return {"items": d, "total": len(d), "page": 1, "page_size": len(d)}
+    if isinstance(d, dict) and "items" not in d:
+        # 其他意外形状：只要里面有 list 就当 items，兜底别让前端炸
+        for v in d.values():
+            if isinstance(v, list):
+                return {"items": v, "total": len(v), "page": int(page),
+                        "page_size": int(limit), **{k: x for k, x in d.items() if k != "items"}}
+        return {"items": [], "total": 0, "page": int(page), "page_size": int(limit)}
+    return d
 
 
 def finding_detail(fid):
