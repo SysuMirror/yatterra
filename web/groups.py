@@ -758,6 +758,23 @@ def deployment_yaml(g):
     cmd = _cmd_block(g)
     # explicit node placement ("" for auto groups → manifest unchanged)
     placement = nodes.placement_yaml(nodes.node_for(g))
+    # GPU groups must land on a node whose GPU inventory was actually registered
+    # (label yatterra/gpu.count, set by the node probe). Without this an "auto"
+    # GPU group can be scheduled onto a box that exposes no GPU, or whose GPU
+    # index set differs from the injected NVIDIA_VISIBLE_DEVICES (which is taken
+    # from the DEFAULT node's profile, not the node it lands on) → RunContainer
+    # Error at container init: "nvidia-container-cli: device error: N: unknown
+    # device". Non-GPU groups (and windows/android) get no affinity → manifest
+    # unchanged.
+    gpu_affinity = (
+        "      affinity:\n"
+        "        nodeAffinity:\n"
+        "          requiredDuringSchedulingIgnoredDuringExecution:\n"
+        "            nodeSelectorTerms:\n"
+        "            - matchExpressions:\n"
+        "              - key: yatterra/gpu.count\n"
+        "                operator: Exists\n"
+    ) if is_gpu else ""
     # MPS pipe/log dir mounts (GPU pods only, shared with host daemon).
     # Node-gated: a node without an MPS daemon / host CUDA tree (e.g. spark)
     # must not reference hostPaths that only exist on the MPS node.
@@ -835,7 +852,7 @@ spec:
       # (= k8s 默认值,防止集群默认被改动)。改名路径删除旧 Pod 时另用
       # `--grace-period=20` 兜底,旧 Pod 不会按住 hostPath 数据目录不放。
       terminationGracePeriodSeconds: 30
-{runtime_class}{placement}      containers:
+{runtime_class}{placement}{gpu_affinity}      containers:
       - name: ubuntu
         image: {g_image}
         imagePullPolicy: IfNotPresent
