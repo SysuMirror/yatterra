@@ -24,7 +24,7 @@ Displayed role (implicit admin ownership must not be shown):
   pod_display_role(user, pod_dict)  → explicit role, else 管理员(super/admin),
                                        else 负责人 when the pod has no owner
 """
-import json, os, subprocess, hashlib, hmac, secrets, threading, uuid, re
+import json, os, subprocess, hashlib, hmac, secrets, threading, time, uuid, re
 from queue import Queue, Empty, Full
 import pymysql
 
@@ -36,6 +36,12 @@ OLD_USERS_FILE = siteconf.path("users.json")   # pre-migration backup (read-only
 # --- MySQL connection ---
 _MYSQL_HOST = None
 _MYSQL_PORT = 3306
+# _discover_mysql_host() 依赖 kubectl 问 kube-apiserver。开机早期 apiserver 还没
+# ready 时 kubectl 会瞬时失败(或超时),此时**绝不能把空结果永久缓存** —— 一旦缓存成
+# ""，pymysql 就退化成连 localhost，登录/鉴权/Pod 列表等所有走 DB 的接口全 500
+# (现象: 控制台"服务全部有问题")。这里失败后仅延后 _MYSQL_RETRY_AFTER 秒再试。
+_MYSQL_RETRY_AFTER = 15.0
+_MYSQL_RETRY_AT = 0.0
 _INIT_LOCK = threading.Lock()
 _INITED = False
 
@@ -55,16 +61,23 @@ def _discover_mysql_host():
 
 
 def _db_config():
-    global _MYSQL_HOST
-    if _MYSQL_HOST is None:
-        _MYSQL_HOST = _discover_mysql_host() or os.environ.get("YATTERRA_MYSQL_HOST", "")
+    global _MYSQL_HOST, _MYSQL_RETRY_AT
+    if not _MYSQL_HOST and time.monotonic() >= _MYSQL_RETRY_AT:
+        host = _discover_mysql_host() or os.environ.get("YATTERRA_MYSQL_HOST", "")
+        if host:
+            _MYSQL_HOST = host
+        else:
+            # 解析失败:不缓存失败结果,冷却 _MYSQL_RETRY_AFTER 秒后重试,
+            # 等 kube-apiserver/网络就绪后自动恢复(无需重启服务)。
+            _MYSQL_RETRY_AT = time.monotonic() + _MYSQL_RETRY_AFTER
+    host = _MYSQL_HOST or "localhost"
     # prefer env var, fallback to db.conf
     pw = os.environ.get("MYSQL_ROOT_PASSWORD")
     if not pw:
         with open(DB_CONF) as f:
             pw = json.load(f)["mysql_root_password"]
     return {
-        "host": _MYSQL_HOST,
+        "host": host,
         "port": _MYSQL_PORT,
         "user": "root",
         "password": pw,
