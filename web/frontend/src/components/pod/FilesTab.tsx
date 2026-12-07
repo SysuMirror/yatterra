@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Folder, File, FilePlus, FolderPlus, Trash2, Save, ArrowLeft, RefreshCw, Sparkles, Loader2, Download, Upload } from 'lucide-react'
-import { api, apiFetch } from '@/api/client'
+import { api } from '@/api/client'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { Button } from '@/components/ui/Button'
@@ -9,7 +9,8 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { CodeEditor } from '@/components/terminal/CodeEditor'
 import { useToastStore } from '@/stores/toast'
 import { cn } from '@/lib/cn'
-import { downloadPodFile } from '@/lib/podDownload'
+import { downloadPodFile, uploadPodFiles } from '@/lib/podDownload'
+import { Progress } from '@/components/ui/Progress'
 
 const HOME = '/home/cloud'
 const TEXT_EXT = /\.(txt|md|json|ya?ml|toml|ini|conf|cfg|env|sh|bash|py|js|ts|jsx|tsx|css|html|htm|xml|sql|c|h|cpp|go|rs|java|log|gitignore|dockerfile)$/i
@@ -17,6 +18,14 @@ const TEXT_EXT = /\.(txt|md|json|ya?ml|toml|ini|conf|cfg|env|sh|bash|py|js|ts|js
 const MAX_EDIT_BYTES = 256 * 1024
 
 interface Entry { name: string; path: string; is_dir: boolean; is_exec: boolean }
+
+/** 不定长下载时展示已收字节 */
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
 
 function langOf(name: string): 'javascript' | 'python' | 'json' | 'text' {
   if (/\.json$/i.test(name)) return 'json'
@@ -53,15 +62,25 @@ export function FilesTab({ podName }: { podName: string }) {
   }
 
   const [downloading, setDownloading] = useState<string | null>(null)
+  /** path -> 进度:pct(-1=不定长,看 received 字节) */
+  const [dlProgress, setDlProgress] = useState<Record<string, { pct: number; received?: number }>>({})
   const downloadEntry = async (entry: Entry) => {
     setDownloading(entry.path)
+    setDlProgress((m) => ({ ...m, [entry.path]: { pct: 0 } }))
     try {
-      await downloadPodFile(podName, entry.path, entry.is_dir)
+      await downloadPodFile(podName, entry.path, entry.is_dir, (pct, received) => {
+        setDlProgress((m) => ({ ...m, [entry.path]: { pct, received } }))
+      })
       toast({ type: 'success', message: `已下载 ${entry.name}${entry.is_dir ? '.tar.gz' : ''}` })
     } catch (e: any) {
       toast({ type: 'error', message: e?.message || '下载失败' })
     } finally {
       setDownloading(null)
+      setDlProgress((m) => {
+        const n = { ...m }
+        delete n[entry.path]
+        return n
+      })
     }
   }
 
@@ -81,23 +100,22 @@ export function FilesTab({ podName }: { podName: string }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
+  const [uploadPct, setUploadPct] = useState<number | null>(null)
+  const [uploadCount, setUploadCount] = useState(0)
 
   const doUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files
     if (!list?.length) return
     setUploading(true)
-    const fd = new FormData()
-    fd.append('path', dir)
-    for (const f of Array.from(list)) {
-      fd.append('files', f)
+    setUploadPct(0)
+    setUploadCount(list.length)
+    const items = Array.from(list).map((f) => ({
+      file: f,
       // 文件夹上传时带相对路径(含子目录),单文件上传就是文件名
-      fd.append('paths', (f as any).webkitRelativePath || f.name)
-    }
+      relPath: (f as any).webkitRelativePath || f.name,
+    }))
     try {
-      const res = await apiFetch<{ ok: boolean; saved: string[]; skipped: { name: string; reason: string }[] }>(
-        `/pods/${podName}/files/upload`,
-        { method: 'POST', body: fd, timeoutMs: 300_000 },
-      )
+      const res = await uploadPodFiles(podName, dir, items, (pct) => setUploadPct(pct))
       const n = res?.saved?.length ?? 0
       const skipped = res?.skipped ?? []
       if (n > 0) toast({ type: 'success', message: `已上传 ${n} 个文件${skipped.length ? `，${skipped.length} 个跳过` : ''}` })
@@ -107,6 +125,7 @@ export function FilesTab({ podName }: { podName: string }) {
       toast({ type: 'error', message: err?.message || '上传失败' })
     } finally {
       setUploading(false)
+      setUploadPct(null)
       e.target.value = ''
     }
   }
@@ -162,6 +181,20 @@ export function FilesTab({ podName }: { podName: string }) {
         <Button variant="secondary" size="sm" onClick={() => createEntry('dir')}><FolderPlus size={13} /> 新目录</Button>
       </div>
 
+      {/* 上传进度条 */}
+      {uploading && uploadPct != null && (
+        <div className="mb-3 px-3 py-2 rounded-lg bg-accent/5 border border-accent/10">
+          <div className="flex items-center gap-2 text-xs text-ink-2 mb-1">
+            <Upload size={12} className="text-accent" />
+            <span className="flex-1 truncate">
+              上传中 {Math.round(uploadPct)}%{uploadCount > 1 ? ` (${uploadCount} 个文件)` : ''}
+            </span>
+            <span className="text-muted">{uploadPct >= 99 ? '服务端落盘中…' : ''}</span>
+          </div>
+          <Progress value={uploadPct} size="sm" />
+        </div>
+      )}
+
       {isLoading ? (
         <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} height={32} />)}</div>
       ) : !listing?.ok && listing?.error ? (
@@ -173,36 +206,53 @@ export function FilesTab({ podName }: { podName: string }) {
           {entries.map((e) => (
             <li
               key={e.path}
-              className="flex items-center gap-3 px-4 py-2 border-b border-black/[0.04] last:border-0 hover:bg-black/[0.02] transition-colors group"
+              className="px-4 border-b border-black/[0.04] last:border-0 hover:bg-black/[0.02] transition-colors group"
             >
-              {e.is_dir
-                ? <Folder size={15} className="text-accent flex-shrink-0" />
-                : <File size={15} className={cn('flex-shrink-0', e.is_exec ? 'text-warn' : 'text-muted')} />}
-              <button
-                className="flex-1 min-w-0 text-left text-sm font-mono truncate hover:text-accent transition-colors"
-                title={e.path}
-                onClick={() => (e.is_dir ? setDir(e.path) : setOpenFile(e.path))}
-              >
-                {e.name}
-              </button>
-              <button
-                aria-label={`下载 ${e.name}`}
-                title={e.is_dir ? '打包下载 (tar.gz)' : '下载'}
-                disabled={downloading === e.path}
-                className="show-on-fine-hover flex-shrink-0 p-1.5 rounded-md text-muted hover:text-accent hover:bg-accent/10 transition-all disabled:opacity-40"
-                onClick={() => downloadEntry(e)}
-              >
-                {downloading === e.path
-                  ? <Loader2 size={13} className="animate-spin" />
-                  : <Download size={13} />}
-              </button>
-              <button
-                aria-label={`删除 ${e.name}`}
-                className="show-on-fine-hover flex-shrink-0 p-1.5 rounded-md text-muted hover:text-bad hover:bg-bad/10 transition-all"
-                onClick={() => deleteEntry(e)}
-              >
-                <Trash2 size={13} />
-              </button>
+              <div className="flex items-center gap-3 py-2">
+                {e.is_dir
+                  ? <Folder size={15} className="text-accent flex-shrink-0" />
+                  : <File size={15} className={cn('flex-shrink-0', e.is_exec ? 'text-warn' : 'text-muted')} />}
+                <button
+                  className="flex-1 min-w-0 text-left text-sm font-mono truncate hover:text-accent transition-colors"
+                  title={e.path}
+                  onClick={() => (e.is_dir ? setDir(e.path) : setOpenFile(e.path))}
+                >
+                  {e.name}
+                </button>
+                {downloading === e.path && dlProgress[e.path] && (
+                  <span className="flex-shrink-0 text-xs font-mono text-accent tabular-nums">
+                    {dlProgress[e.path].pct >= 0
+                      ? `${Math.round(dlProgress[e.path].pct)}%`
+                      : `${fmtBytes(dlProgress[e.path].received ?? 0)}`}
+                  </span>
+                )}
+                <button
+                  aria-label={`下载 ${e.name}`}
+                  title={e.is_dir ? '打包下载 (tar.gz)' : '下载'}
+                  disabled={downloading === e.path}
+                  className="show-on-fine-hover flex-shrink-0 p-1.5 rounded-md text-muted hover:text-accent hover:bg-accent/10 transition-all disabled:opacity-40"
+                  onClick={() => downloadEntry(e)}
+                >
+                  {downloading === e.path
+                    ? <Loader2 size={13} className="animate-spin" />
+                    : <Download size={13} />}
+                </button>
+                <button
+                  aria-label={`删除 ${e.name}`}
+                  className="show-on-fine-hover flex-shrink-0 p-1.5 rounded-md text-muted hover:text-bad hover:bg-bad/10 transition-all"
+                  onClick={() => deleteEntry(e)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+              {/* 下载进度条 */}
+              {downloading === e.path && dlProgress[e.path] && (
+                <Progress
+                  value={Math.max(0, dlProgress[e.path].pct)}
+                  size="sm"
+                  className="pb-2"
+                />
+              )}
             </li>
           ))}
         </ul>
