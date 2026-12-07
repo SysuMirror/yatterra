@@ -71,6 +71,8 @@ export function AiInsightPanel({
   const [error, setError] = useState('')
   const [collapsed, setCollapsed] = useState(false)
   const [insightTs, setInsightTs] = useState(0)
+  /** podwatch 保温画像文本(pod 页第二来源, 与按需 LLM 摘要并存) */
+  const [warmSummary, setWarmSummary] = useState('')
   const [hasRequested, setHasRequested] = useState(auto)
   const lastContextRef = useRef('')
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -116,6 +118,7 @@ export function AiInsightPanel({
       try {
         const data = await aiApi.getInsight(page)
         if (cancelled) return
+        setWarmSummary(data.warm || '')
         if (data.cached && data.content) {
           setSummary(data.content)
           setInsightTs(data.ts || 0)
@@ -143,6 +146,7 @@ export function AiInsightPanel({
     setError('')
     try {
       const data = await aiApi.refreshInsight(page)
+      setWarmSummary(data.warm || warmSummary)
       if (data.cached && data.content) {
         setSummary(data.content)
         setInsightTs(data.ts || 0)
@@ -311,6 +315,16 @@ export function AiInsightPanel({
             >
               <MarkdownContent content={summary.trim()} />
             </div>
+          )}
+          {warmSummary && warmSummary.trim() !== summary.trim() && (
+            <details className="mt-2 group">
+              <summary className="text-[11px] text-muted/70 cursor-pointer select-none hover:text-accent transition-colors">
+                画像保温摘要(podwatch)
+              </summary>
+              <div className="mt-1 text-ink-2 text-sm opacity-80" style={{ maxHeight: '160px', overflowY: 'auto' }}>
+                <MarkdownContent content={warmSummary.trim()} />
+              </div>
+            </details>
           )}
 
           {/* Inline chat toggle */}

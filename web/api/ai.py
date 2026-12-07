@@ -573,6 +573,12 @@ def ai_page():
 
     messages, system = _build_page_agent(page, question, context, images, history)
 
+    # per-pod 用量维度: 普通 pod 页助手 page 形如 "pod:<name>", 在本请求
+    # 上下文绑定 pod 名, 透传到 llm.record(仅 pod: 前缀页生效)。
+    import llm_usage
+    _pod = page.split(":", 1)[1].strip() if page.startswith("pod:") else ""
+    _pod_token = llm_usage.use_pod(_pod)
+
     if body.get("stream"):
         def _gen():
             parts = []
@@ -584,6 +590,7 @@ def ai_page():
                         parts.append(data)
                     yield (kind, data)
             finally:
+                llm_usage.reset_pod(_pod_token)
                 if session_id:
                     try:
                         ai_chat_store.append_turn(session_id, username, question,
@@ -594,8 +601,13 @@ def ai_page():
 
     # Non-streaming: collect full response
     parts = []
-    for kind, data in ai_service.stream_agent(messages, system=system, max_tokens=4096,
-                                              user=_user(), perms=g.api_user):
+    try:
+        for kind, data in ai_service.stream_agent(messages, system=system, max_tokens=4096,
+                                                  user=_user(), perms=g.api_user):
+            if kind == "content":
+                parts.append(data)
+    finally:
+        llm_usage.reset_pod(_pod_token)
         if kind == "content":
             parts.append(data)
     answer = "".join(parts)
@@ -615,7 +627,11 @@ def ai_page_run():
 
     Body: {page, question, context?, session_id?, images?, route?}
     route: 发起页的前端路由, 用于完成/失败推送的 url 回跳。
-    按用户要求不做配额检查、不加每用户并发限制(仅全局 MAX_RUNS 兜底)。
+    按用户要求默认不做配额检查、不加每用户并发限制(仅全局 MAX_RUNS 兜底);
+    如需启用配额, 设 env YATTERRA_LLM_PAGEAI_QUOTA=1(同时接每用户
+    check_quota 和 page_ai_run 的 per-caller 日配额, 后者由
+    YATTERRA_LLM_DAILY_PAGEAI_RUN 配置, 默认 0 不限)。代码路径常驻,
+    开关即生效(默认关, 保持现状)。
     """
     import page_ai_runs
     body = request.get_json(silent=True) or {}
@@ -626,6 +642,20 @@ def ai_page_run():
     denied = _page_perm_denied(page)
     if denied:
         return denied
+
+    # 配额闸门(默认豁免): YATTERRA_LLM_PAGEAI_QUOTA 置 1/true/on 打开。
+    if (os.environ.get("YATTERRA_LLM_PAGEAI_QUOTA", "").strip().lower()
+            in ("1", "true", "yes", "on")):
+        import llm_usage
+        _q = _quota_blocked(_user(), _role())
+        if _q:
+            return jsonify({"error": {"code": "QUOTA_EXCEEDED", "message": _q}}), 429
+        _c_ok, _c_used, _c_limit = llm_usage.check_caller_quota("page_ai_run")
+        if not _c_ok:
+            return jsonify({"error": {
+                "code": "QUOTA_EXCEEDED",
+                "message": f"页面助手(page_ai_run)今日用量已达上限 "
+                           f"({_c_used}/{_c_limit} tokens), 请明天再试。"}}), 429
 
     context = body.get("context", "")
     images = body.get("images") or []
@@ -1018,7 +1048,10 @@ def ai_insight_get(page):
         return denied
     data = insight.get_insight(page)
     if data:
-        return jsonify({"content": data.get("content", ""), "ts": data.get("ts", 0), "cached": True})
+        resp = {"content": data.get("content", ""), "ts": data.get("ts", 0), "cached": True}
+        if data.get("warm"):   # podwatch 保温画像(pod 页双来源)
+            resp["warm"] = data["warm"]
+        return jsonify(resp)
     return jsonify({"content": None, "cached": False})
 
 
@@ -1043,7 +1076,11 @@ def ai_insight_refresh(page):
         pass
     data = insight.refresh(page)
     if data:
-        return jsonify({"content": data.get("content", ""), "ts": data.get("ts", 0), "cached": True})
+        resp = {"content": data.get("content", ""), "ts": data.get("ts", 0), "cached": True}
+        warm = insight.get_warm(page)
+        if warm and isinstance(warm, dict) and warm.get("content"):
+            resp["warm"] = warm["content"]   # podwatch 保温画像(pod 页双来源)
+        return jsonify(resp)
     return jsonify({"content": None, "cached": False, "error": "compute failed"}), 500
 
 

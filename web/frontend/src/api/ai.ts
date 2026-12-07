@@ -201,13 +201,13 @@ export const aiApi = {
   deletePageSession: (id: string) =>
     api.post<{ ok: boolean }>('/ai/page/session/delete', { id }),
 
-  /** Read pre-computed insight from Redis cache */
+  /** Read pre-computed insight from Redis cache (pod pages also carry podwatch's warmed profile as `warm`) */
   getInsight: (page: string) =>
-    apiFetch<{ content: string | null; ts?: number; cached: boolean }>(`/ai/insight/${page}`),
+    apiFetch<{ content: string | null; ts?: number; cached: boolean; warm?: string | null }>(`/ai/insight/${page}`),
 
   /** Force re-compute one page's insight */
   refreshInsight: (page: string) =>
-    apiFetch<{ content: string | null; ts?: number; cached: boolean }>(`/ai/insight/${page}/refresh`, { method: 'POST' }),
+    apiFetch<{ content: string | null; ts?: number; cached: boolean; warm?: string | null }>(`/ai/insight/${page}/refresh`, { method: 'POST' }),
 }
 
 // ── Streaming helpers ────────────────────────────────────────

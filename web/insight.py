@@ -52,6 +52,19 @@ PROMPT_HINTS = {
     ),
 }
 
+def _cache_key(page):
+    """Redis key for *page*'s on-demand LLM summary.
+
+    Key ownership split: the original ``insight:pod:<name>`` key is owned
+    exclusively by podwatch's profile warming (画像保温文本). This module's
+    on-demand pod detail summary writes ``insight:pod:<name>:detail`` so the
+    two no longer overwrite each other. Non-pod pages keep ``insight:<page>``.
+    """
+    if page.startswith(_POD_PREFIX + ":"):
+        return _PREFIX + page + ":detail"
+    return _PREFIX + page
+
+
 # Dynamic per-pod pages use the key "pod:<name>" (see api/ai.py). They are NOT
 # in GATHERERS (the sweep can't enumerate live pods); _resolve_gatherer() maps
 # them to _g_pod_detail(name) on demand.
@@ -612,17 +625,18 @@ def _compute_one(page, force=False):
         return None
 
     fp = hashlib.sha1(ctx.encode("utf-8", "replace")).hexdigest()[:16]
-    prev = kvcache.get(_PREFIX + page)
+    key = _cache_key(page)   # pod pages → insight:pod:<name>:detail (ownership split)
+    prev = kvcache.get(key)
     if not force and isinstance(prev, dict):
         if prev.get("fp") == fp:
-            kvcache.set(_PREFIX + page, prev, ttl=TTL)   # unchanged → re-warm only
+            kvcache.set(key, prev, ttl=TTL)   # unchanged → re-warm only
             return prev
         try:
             last = float(prev.get("ts") or 0)
         except (TypeError, ValueError):
             last = 0.0
         if time.time() - last < _MIN_RECOMPUTE:
-            kvcache.set(_PREFIX + page, prev, ttl=TTL)   # changed but rate-limited
+            kvcache.set(key, prev, ttl=TTL)   # changed but rate-limited
             return prev
 
     if page.startswith(_POD_PREFIX + ":"):
@@ -642,7 +656,7 @@ def _compute_one(page, force=False):
         return None
 
     result = {"content": content, "ts": time.time(), "fp": fp}
-    kvcache.set(_PREFIX + page, result, ttl=TTL)
+    kvcache.set(key, result, ttl=TTL)
     log.info("insight: computed %s (%d chars)", page, len(content))
     return result
 
@@ -711,9 +725,35 @@ def _start_thread():
 
 
 # ── public API ─────────────────────────────────────────────────
-def get_insight(page):
-    """Return cached {content, ts} for *page*, or None."""
+def get_warm(page):
+    """Return podwatch's warmed profile entry for a pod page, or None.
+
+    The original ``insight:pod:<name>`` key is owned by podwatch; this is the
+    primary (保温) source for the pod detail panel.
+    """
+    if not page.startswith(_POD_PREFIX + ":"):
+        return None
     return kvcache.get(_PREFIX + page)
+
+
+def get_insight(page):
+    """Return cached {content, ts} for *page*, or None.
+
+    Dual-source for pod pages: the on-demand LLM summary (:detail key) takes
+    precedence for display; when it is absent/expired, fall back to podwatch's
+    warmed profile text. When both exist, the warm content is attached as
+    ``warm`` so callers can show both sources.
+    """
+    data = kvcache.get(_cache_key(page))
+    warm = get_warm(page)
+    if data is None:
+        data = warm
+    if data is None:
+        return None
+    out = dict(data) if isinstance(data, dict) else {"content": data}
+    if warm is not None and warm is not data:
+        out["warm"] = warm.get("content", "") if isinstance(warm, dict) else str(warm)
+    return out
 
 
 def refresh(page):
