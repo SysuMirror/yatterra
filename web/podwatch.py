@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -58,6 +59,27 @@ _PROFILE_HISTORY = 20          # recent-change entries kept per pod
 _SMALL_FILES = 3               # 变更文件总数（含删除）低于此 → 小变更
 _SMALL_BYTES = 2048            # 变更字节总量低于此 → 小变更
 _DEBOUNCE_S = 1800             # 上次分析后该时长内的小变更全部推迟
+# ── 进程巡检（kubectl exec ps 快照 + diff）─────────────────────
+# 代码巡检只看文件；进程层此前完全盲区（supervisor 只管拉起，没人看里面在跑啥）。
+# 每轮 sweep 在 pod 里跑一次 `ps`，与前次快照比对 comm 集合：
+#   - diff 拼进 LLM context（分析发生时 LLM 能看到进程变动）；
+#   - 出现**存活超过 _PROC_STABLE_S 的新进程**且距上次进程告警足够久，才单独
+#     触发一次分析（短命进程/每轮重排的 pid 噪声不触发，ps 只按 CPU 排序）。
+_PROC_TOP_N = 20               # ps 快照保留的行数（按 CPU 排序）
+_PROC_STABLE_S = 300           # 新进程存活超过此秒数才算「稳定出现」
+_PROC_ALERT_MIN_S = 1800       # 两次进程触发分析之间的最小间隔
+# ── 资源卫生巡检（home 目录不规范使用检测）──────────────────────
+# 纯确定性检查（du/find，不烧 LLM）：权重/大缓存/大归档塞 home、home 总量偏大。
+# 结果写 prof["hygiene"] 并渲染进画像/insight；只在下次分析发生时附带给 LLM，
+# 自身永不触发 LLM。
+_HYG_INTERVAL = 6 * 3600       # 每个 pod 的资源卫生检查最小间隔
+_HYG_HOME_GB = 20              # home 总量超过此 → 提示
+_HYG_CACHE_GB = 2              # .cache 超过此 → 提示
+_HYG_WEIGHT_MB = 500           # 单个权重文件超过此 → 提示
+_HYG_ARCHIVE_MB = 500          # 单个 zip/tar 超过此 → 提示
+_WEIGHT_EXTS = (".safetensors", ".gguf", ".pth", ".ckpt", ".pt", ".onnx",
+                ".weights", ".bin", ".engine")
+_HYG_TIMEOUT = 180             # du/find 超时（远程/大目录可能慢）
 
 # ── risk → alert bridge tunables ───────────────────────────────
 # When the LLM flags a change as high-risk (structured risk_level == "high")
@@ -348,6 +370,144 @@ def _small_change(added, modified, removed, manifest, prev_manifest):
     return nbytes < _SMALL_BYTES
 
 
+# ── 进程快照 ───────────────────────────────────────────────────
+def _proc_snapshot(pod):
+    """One `ps` snapshot inside the pod (kubectl exec). Returns
+    [{comm, pid, pcpu, pmem, etimes}] sorted by CPU, or [] on any failure
+    (pod down / not scheduled / exec disabled). Never raises."""
+    try:
+        import groups
+        kpod = groups.resolve_pod_name(pod)
+        if not kpod:
+            return []
+        r = groups.kubectl("exec", kpod, "--", "ps", "-eo",
+                           "comm,pid,pcpu,pmem,etimes", "--sort=-pcpu",
+                           check=False, timeout=15)
+        if r.returncode != 0:
+            return []
+        rows = []
+        for ln in r.stdout.splitlines()[1:_PROC_TOP_N + 1]:
+            parts = ln.split(None, 4)
+            if len(parts) != 5:
+                continue
+            comm, pid, pcpu, pmem, et = parts
+            if comm == "ps":            # the snapshot command itself
+                continue
+            try:
+                rows.append({"comm": comm, "pid": int(pid), "pcpu": float(pcpu),
+                             "pmem": float(pmem), "etimes": int(et)})
+            except ValueError:
+                continue
+        return rows
+    except Exception:
+        return []
+
+
+def _proc_step(pod, prof):
+    """Snapshot processes, diff against the previous snapshot stored in the
+    profile. Returns (ctx_lines, alert) — ctx_lines describe new/gone
+    processes for the LLM; alert is True when a *new stable* process appeared
+    and enough time passed since the last process-triggered analysis."""
+    rows = _proc_snapshot(pod)
+    if not rows:
+        # Pod down/unreachable: keep the previous snapshot, don't churn.
+        return [], False
+    cur = {r["comm"] for r in rows}
+    prev = set(prof.get("proc_prev") or [])
+    prof["proc_prev"] = sorted(cur)
+    prof["proc"] = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "n": len(rows),
+                    "top": [{"comm": r["comm"], "cpu": r["pcpu"],
+                             "mem": r["pmem"], "s": r["etimes"]} for r in rows[:5]]}
+    new_rows = [r for r in rows if r["comm"] not in prev and r["etimes"] >= _PROC_STABLE_S]
+    gone = sorted(prev - cur)[:8]
+    lines = []
+    if new_rows:
+        lines.append("进程变动（本轮新出现的存活进程）:")
+        for r in new_rows[:10]:
+            lines.append(f"  + {r['comm']} (pid {r['pid']}, cpu {r['pcpu']}%, "
+                         f"mem {r['pmem']}%, 已运行 {r['etimes']}s)")
+    if gone:
+        lines.append("进程变动（上轮存在、本轮已消失）: " + ", ".join(gone))
+    lines.append(f"当前 CPU 前 5 进程: " + ", ".join(
+        f"{r['comm']}({r['pcpu']}%)" for r in rows[:5]))
+    alert = False
+    if new_rows:
+        last = float(prof.get("last_proc_ts") or 0)
+        if time.time() - last >= _PROC_ALERT_MIN_S:
+            alert = True
+            prof["last_proc_ts"] = time.time()
+    return lines, alert
+
+
+# ── 资源卫生检查 ────────────────────────────────────────────────
+def _hygiene(root):
+    """Deterministic home-usage check (du + find), no LLM. Returns a dict
+    {ts, home_mb, top:[(name,mb)], findings:[...]} or None on failure."""
+    def _run(args):
+        try:
+            r = subprocess.run(args, capture_output=True, text=True,
+                               timeout=_HYG_TIMEOUT)
+            return r.stdout if r.returncode == 0 else ""
+        except Exception:
+            return ""
+    # one du call: home total + first-level children (incl. .cache).
+    # NB: plain `du root root/*` collapses children into the parent total —
+    # --max-depth=1 is what actually emits one line per immediate child.
+    out = _run(["du", "-m", "--max-depth=1", "--", root])
+    sizes = {}
+    for ln in out.splitlines():
+        mb, _, path = ln.partition("\t")
+        try:
+            sizes[os.path.relpath(path, root) or "."] = int(mb)
+        except ValueError:
+            continue
+    if not sizes:
+        return None
+    home_mb = sizes.get(".", 0)
+    top = sorted(((k, v) for k, v in sizes.items() if k != "."),
+                 key=lambda x: -x[1])[:5]
+    findings = []
+    if home_mb >= _HYG_HOME_GB * 1024:
+        findings.append(f"home 目录总量 {home_mb // 1024}GB（阈值 {_HYG_HOME_GB}GB），"
+                        f"大头: " + ", ".join(f"{k} {v // 1024}G" for k, v in top[:3]))
+    cache_mb = sizes.get(".cache", 0)
+    if cache_mb >= _HYG_CACHE_GB * 1024:
+        findings.append(f".cache {cache_mb // 1024}GB（阈值 {_HYG_CACHE_GB}GB，"
+                        "建议清理或移出 home）")
+    # weight files / big archives, shallow find (metadata walk only)
+    fnd = _run(["find", "--", root, "-maxdepth", "3", "-type", "f", "-size",
+                f"+{_HYG_WEIGHT_MB}M", "-printf", "%s\t%p\n"])
+    hits = []
+    for ln in fnd.splitlines():
+        sz, _, p = ln.partition("\t")
+        try:
+            sz = int(sz)
+        except ValueError:
+            continue
+        ext = os.path.splitext(p)[1].lower()
+        rel = os.path.relpath(p, root)
+        if ext in _WEIGHT_EXTS:
+            hits.append((rel, sz))
+        elif ext in (".zip", ".tar", ".gz", ".tgz", ".tar.gz", ".xz", ".7z") \
+                and sz >= _HYG_ARCHIVE_MB * 1024 * 1024:
+            findings.append(f"home 内大归档 {rel} {sz // (1024 * 1024)}MB（应放对象存储）")
+    for rel, sz in sorted(hits, key=lambda x: -x[1])[:5]:
+        findings.append(f"模型权重在 home: {rel} {sz // (1024 * 1024)}MB"
+                        "（应放共享存储/镜像层，避免挤爆节点盘）")
+    return {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "home_mb": home_mb,
+            "top": top, "findings": findings}
+
+
+def _hygiene_lines(prof):
+    """Short lines for the LLM context / md render from the last hygiene run."""
+    hyg = prof.get("hygiene")
+    if not isinstance(hyg, dict) or not hyg.get("findings"):
+        return []
+    return ["资源卫生检查（确定性检查，非 LLM 判断）:"] + \
+           [f"  ! {f}" for f in hyg["findings"][:6]]
+
+
 # ── change context for the LLM ─────────────────────────────────
 def _read_text(path, max_bytes=_MAX_FILE):
     try:
@@ -379,7 +539,7 @@ def _podcode_map(pod):
         return ""
 
 
-def _change_context(pod, added, modified, removed, root):
+def _change_context(pod, added, modified, removed, root, extra=None):
     parts = [f"本轮检测到代码变更（Pod {pod}）:",
              f"新增 {len(added)} 个, 修改 {len(modified)} 个, 删除 {len(removed)} 个"]
     # 先喂代码结构概览，让 LLM 能判断「这个项目整体在做什么」——只看一次变更
@@ -415,6 +575,8 @@ def _change_context(pod, added, modified, removed, root):
                 parts.append(f"  {d.get('name','?')} [{d.get('kind','?')}] repo={d.get('repo','')} branch={d.get('branch','')}")
     except Exception:
         pass
+    if extra:
+        parts += extra
     return "\n".join(parts)
 
 
@@ -430,6 +592,9 @@ _PROFILE_SYS = (
     '不依赖本次变更也成立）", "stack": "技术栈", '
     '"entrypoints": "入口文件/命令", "modules": "主要模块一览"}}\n'
     "risk_level 用 none/low/medium/high 描述本次变动的风险严重度。\n"
+    "context 里可能附带「进程变动」（pod 内进程增减/CPU 概况）和「资源卫生检查」"
+    "（权重/大缓存/大归档塞 home 等不规范使用，确定性检查结果）：请把它们纳入"
+    "risk 判断（如陌生高危进程、资源挤爆风险），并在 what_changed 里提及。\n"
     "suggested_actions 仅当 risk_level 为 medium 或 high 时给出（否则必须是空数组 []），"
     "最多 2 条，每条只允许**可逆**的处置命令，且仅限以下四种形式：\n"
     "  kubectl -n <命名空间> rollout restart deploy/<名字>\n"
@@ -791,6 +956,14 @@ def _render_md(prof):
     if sec:
         lines.append(f"- **安全审查**: {sec.get('ts', '')} — L1 候选 {sec.get('candidates', 0)}"
                      f" / 复核 {sec.get('verified', 0)} / 新发现 {sec.get('new', 0)}")
+    proc = prof.get("proc") or {}
+    if proc.get("top"):
+        lines.append(f"- **进程概况**: {proc.get('ts', '')} — " + ", ".join(
+            f"{t.get('comm')}({t.get('cpu')}%)" for t in proc["top"]))
+    hyg = prof.get("hygiene") or {}
+    if hyg.get("findings"):
+        lines.append(f"- **资源卫生**: home {int(hyg.get('home_mb', 0)) // 1024}GB — "
+                     + "; ".join(hyg["findings"][:3]))
     hist = prof.get("changes") or []
     if hist:
         lines += ["", "## 最近变更历史", ""]
@@ -828,6 +1001,14 @@ def _insight_content(prof):
         out.append(f"【安全审查】{sec.get('ts', '')} L1 候选 {sec.get('candidates', 0)} 条，"
                    f"LLM 复核 {sec.get('verified', 0)} 条，新语义发现 {sec.get('new', 0)} 条"
                    f"（/ops/scan 查看详情）")
+    proc = prof.get("proc") or {}
+    if proc.get("top"):
+        out.append("【进程】" + ", ".join(
+            f"{t.get('comm')}({t.get('cpu')}%)" for t in proc["top"]))
+    hyg = prof.get("hygiene") or {}
+    if hyg.get("findings"):
+        out.append(f"【资源卫生】home {int(hyg.get('home_mb', 0)) // 1024}GB — "
+                   + "；".join(hyg["findings"][:3]))
     return "\n".join(out) or (prof.get("last_change_summary") or "暂无信息")
 
 
@@ -1111,12 +1292,32 @@ def _scan_one_locked(pod, force):
     prof = prev_prof if isinstance(prev_prof, dict) else {"pod": pod, "changes": []}
     prof["pod"] = pod
 
+    # 进程快照（每轮一次 kubectl exec ps，失败静默）；资源卫生（6h 一轮，
+    # 纯 du/find）。两者都只往 context 里拼信息、写进画像；进程的「新稳定
+    # 进程」可以单独触发一次分析（有 30min 限频），资源卫生永不触发。
+    try:
+        proc_lines, proc_alert = _proc_step(pod, prof)
+    except Exception:
+        proc_lines, proc_alert = [], False
+    try:
+        if time.time() - float(prof.get("hyg_ts") or 0) >= _HYG_INTERVAL:
+            hyg = _hygiene(root)
+            if hyg is not None:
+                prof["hyg_ts"] = time.time()
+                prof["hygiene"] = hyg
+    except Exception:
+        pass
+    hyg_lines = _hygiene_lines(prof)
+    extra = proc_lines + hyg_lines
+
     # 小变更 debounce（见顶部 tunables 注释）：本轮推迟 → 不写 state（变更留给
     # 下轮累积）、不调 LLM、不做安全审查；画像/insight 照常保温。
     if (changed and not force and not first_time and prev_prof is not None
             and not prof.get("needs_analysis")
+            and not proc_alert
             and _small_change(added, modified, removed, manifest, prev_manifest)
             and (time.time() - float(prof.get("last_analysis_ts") or 0)) < _DEBOUNCE_S):
+        _write_json(_profile_file(pod), prof)   # keep proc/hygiene fields fresh
         _warm_insight(pod, prof)
         return {"pod": pod, "changed": True, "deferred": True,
                 "added": added, "modified": modified, "removed": removed}
@@ -1133,14 +1334,18 @@ def _scan_one_locked(pod, force):
     has_map = bool(_podcode_map(pod))
     need = (first_time or prev_prof is None or changed or force
             or bool(prof.pop("needs_analysis", False))
+            or proc_alert
             or (has_map and manifest and not prof.get("overview_grounded")))
     if not need:
         _write_json(_state_file(pod), manifest)
+        # Persist the profile too: proc/hygiene fields refresh on every sweep
+        # even when no analysis is owed (see _proc_step/_hygiene above).
+        _write_json(_profile_file(pod), prof)
         # Keep the detail page's insight alive even when nothing changed.
         warm = _warm_insight(pod, prof)
         return {"pod": pod, "changed": False, "warm": warm}
 
-    ctx = _change_context(pod, added, modified, removed, root)
+    ctx = _change_context(pod, added, modified, removed, root, extra=extra)
     summary, new_prof, risk, risk_level, actions = _analyze(pod, ctx)
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1258,6 +1463,8 @@ def _scan_one_locked(pod, force):
         import audit
         audit.record("podwatch_scan",
                      detail=f"{pod} +{len(added)} ~{len(modified)} -{len(removed)}"
+                            f"{' proc' if proc_alert else ''}"
+                            f"{' hyg' if hyg_lines else ''}"
                             f"{' deep' if deep_done else ''}"
                             f"{' risk-alert' if risk_alerted else ''}"
                             f"{f' propose={proposed}' if proposed else ''}"
