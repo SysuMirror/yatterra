@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Folder, File, FilePlus, FolderPlus, Trash2, Save, ArrowLeft, RefreshCw, Sparkles, Loader2, Download } from 'lucide-react'
-import { api } from '@/api/client'
+import { Folder, File, FilePlus, FolderPlus, Trash2, Save, ArrowLeft, RefreshCw, Sparkles, Loader2, Download, Upload } from 'lucide-react'
+import { api, apiFetch } from '@/api/client'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { Button } from '@/components/ui/Button'
@@ -76,6 +76,41 @@ export function FilesTab({ podName }: { podName: string }) {
     }
   }
 
+  // 上传:仅 /home/cloud 与 /shared(后端同一白名单,且要求目录可写)
+  const canUpload = dir === '/home/cloud' || dir === '/shared' || dir.startsWith('/home/cloud/') || dir.startsWith('/shared/')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(false)
+
+  const doUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const list = e.target.files
+    if (!list?.length) return
+    setUploading(true)
+    const fd = new FormData()
+    fd.append('path', dir)
+    for (const f of Array.from(list)) {
+      fd.append('files', f)
+      // 文件夹上传时带相对路径(含子目录),单文件上传就是文件名
+      fd.append('paths', (f as any).webkitRelativePath || f.name)
+    }
+    try {
+      const res = await apiFetch<{ ok: boolean; saved: string[]; skipped: { name: string; reason: string }[] }>(
+        `/pods/${podName}/files/upload`,
+        { method: 'POST', body: fd, timeoutMs: 300_000 },
+      )
+      const n = res?.saved?.length ?? 0
+      const skipped = res?.skipped ?? []
+      if (n > 0) toast({ type: 'success', message: `已上传 ${n} 个文件${skipped.length ? `，${skipped.length} 个跳过` : ''}` })
+      if (skipped.length) toast({ type: 'error', message: `跳过: ${skipped.map((s) => `${s.name}(${s.reason})`).join('、')}` })
+      refresh()
+    } catch (err: any) {
+      toast({ type: 'error', message: err?.message || '上传失败' })
+    } finally {
+      setUploading(false)
+      e.target.value = ''
+    }
+  }
+
   if (openFile) {
     return <FileEditor podName={podName} path={openFile} onBack={() => setOpenFile(null)} />
   }
@@ -110,6 +145,19 @@ export function FilesTab({ podName }: { podName: string }) {
         </nav>
         <div className="flex-1" />
         <Button variant="secondary" size="sm" onClick={refresh}><RefreshCw size={13} /></Button>
+        {canUpload && (
+          <>
+            <Button variant="secondary" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+              {uploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} 上传
+            </Button>
+            <Button variant="secondary" size="sm" disabled={uploading} onClick={() => folderInputRef.current?.click()}>
+              <Upload size={13} /> <span className="hidden sm:inline">上传文件夹</span>
+            </Button>
+            <input type="file" multiple ref={fileInputRef} onChange={doUpload} className="hidden" />
+            <input type="file" multiple ref={folderInputRef} onChange={doUpload} className="hidden"
+              {...({ webkitdirectory: '', directory: '' } as any)} />
+          </>
+        )}
         <Button variant="secondary" size="sm" onClick={() => createEntry('file')}><FilePlus size={13} /> 新文件</Button>
         <Button variant="secondary" size="sm" onClick={() => createEntry('dir')}><FolderPlus size={13} /> 新目录</Button>
       </div>

@@ -14,6 +14,8 @@ users = import_module("users")
 import groups, lifecycle, audit, deploys
 import nodes
 import rename_jobs
+import migrate_jobs
+import group_guard
 import contract
 import quota
 import minio_svc as minio_mod
@@ -708,13 +710,85 @@ def migrate_pod_mode(name):
 @pods_bp.route("/<name>/migrate", methods=["POST"])
 @api_pod("owner")
 def migrate_pod(name):
+    """Start a background move. Follow ``/migrate-jobs/<id>/stream`` for steps."""
     b = _body()
     node = b.get("node")
     exclude_weights = b.get("exclude_weights", True)
     try:
-        g = groups.migrate_group(name, node, exclude_weights=exclude_weights)
-        audit.record("api_migrate_pod", detail=f"{name}->{node}", actor=_actor())
-        return jsonify({"ok": True, "node": g.get("node", "auto")})
+        job = migrate_jobs.start(name, node, exclude_weights=exclude_weights,
+                                 username=_actor())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    audit.record("api_migrate_pod", detail=f"{name}->{job.node}", actor=_actor())
+    return jsonify({"ok": True, "job_id": job.id, "node": job.node})
+
+
+def _migrate_job_or_404(jid):
+    job = migrate_jobs.get(jid)
+    if not job:
+        return None, (jsonify({"error": {"code": "NOT_FOUND",
+                                         "message": "换节点任务不存在或已过期"}}), 404)
+    u = current_user_obj() or {}
+    if u.get("role") not in ("admin", "super") and job.username != u.get("username"):
+        return None, (jsonify({"error": {"code": "FORBIDDEN",
+                                         "message": "无权查看该换节点任务"}}), 403)
+    return job, None
+
+
+@pods_bp.route("/migrate-jobs/<jid>", methods=["GET"])
+@require_auth()
+def migrate_job_status(jid):
+    job, err = _migrate_job_or_404(jid)
+    if err:
+        return err
+    return jsonify({"ok": True, **migrate_jobs.snapshot(jid)})
+
+
+@pods_bp.route("/migrate-jobs/<jid>/stream", methods=["GET"])
+@require_auth()
+def migrate_job_stream(jid):
+    job, err = _migrate_job_or_404(jid)
+    if err:
+        return err
+    try:
+        after = int(request.headers.get("Last-Event-ID") or 0)
+    except ValueError:
+        after = 0
+    resp = Response(migrate_jobs.sse(jid, after=after), mimetype="text/event-stream")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@pods_bp.route("/<name>/placement", methods=["GET"])
+@api_pod("member")
+def pod_placement(name):
+    """Node, /data image, and anything the guard can repair by itself."""
+    try:
+        return jsonify({"ok": True, **group_guard.inspect(name, refresh=True)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@pods_bp.route("/<name>/placement-repair", methods=["POST"])
+@api_pod("owner")
+def pod_placement_repair(name):
+    try:
+        result = group_guard.repair(name)
+        audit.record("api_placement_repair", detail=name, actor=_actor())
+        return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@pods_bp.route("/<name>/placement-align", methods=["POST"])
+@api_pod("owner")
+def pod_placement_align(name):
+    """Restart so the live CPU/memory limits match the recorded ones."""
+    try:
+        result = group_guard.align_limits(name)
+        audit.record("api_placement_align", detail=name, actor=_actor())
+        return jsonify({"ok": True, **result})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -732,13 +806,20 @@ def resize_pod(name):
     # 活动资源上限：UniSSO 用户超限的维度夹取到上限（而非报错）。
     cpu, mem, storage, clamped = quota.clamp_resize(g.api_user, cpu, mem, storage)
     try:
-        g = groups.resize_group(name, cpu, mem, storage=storage)
+        grp, info = groups.resize_group(name, cpu, mem, storage=storage)
         audit.record("api_resize_pod",
                      detail=f"{name} cpu={cpu} mem={mem} storage={storage}"
-                            + (f" clamped={clamped}" if clamped else ""),
+                            + (f" clamped={clamped}" if clamped else "")
+                            + f" {info.get('message', '')}",
                      actor=_actor())
-        return jsonify({"ok": True, "cpu": g["cpu"], "mem": g["mem"],
-                        "storage": g.get("storage"), "clamped": clamped})
+        message = info.get("message") or "资源配置已更新"
+        if clamped:
+            message += f"（已按活动上限夹取: {', '.join(clamped)}）"
+        return jsonify({"ok": True, "cpu": grp["cpu"], "mem": grp["mem"],
+                        "storage": grp.get("storage"), "clamped": clamped,
+                        "restarted": info.get("restarted", False),
+                        "storage_action": info.get("storage_action"),
+                        "message": message})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -1180,6 +1261,69 @@ def save_file(name):
     try:
         deploys._write_file(name, norm, content)
         return jsonify({"ok": True, "path": norm})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+_UPLOAD_MAX = 256 * 1024 * 1024  # 单文件上限 256MB,与 download 对称
+
+
+@pods_bp.route("/<name>/files/upload", methods=["POST"])
+@api_pod("owner")
+def upload_files(name):
+    """上传文件/文件夹到 Pod。
+
+    multipart form: path=目标目录, files=多文件(可重复),
+    paths=与 files 顺序对应的相对路径(文件夹上传时带子目录,缺省用文件名)。
+    仅允许写入 /home/cloud/ 或 /shared/(与 create/save 同一白名单),
+    且要求目标目录真实存在且对 cloud 可写 —— 只在可写的地方才能上传。
+    内容经 base64 走 kubectl exec stdin 落盘,二进制安全。"""
+    target = request.form.get("path", "")
+    norm = os.path.normpath(target or "/home/cloud")
+    if not any(norm == pre.rstrip("/") or norm.startswith(pre)
+               for pre in ("/home/cloud/", "/shared/")):
+        return jsonify({"error": "仅允许上传到 /home/cloud/ 或 /shared/ 下"}), 403
+    files = request.files.getlist("files")
+    rels = request.form.getlist("paths")
+    if not files:
+        return jsonify({"error": "没有收到文件"}), 400
+    try:
+        # 目标目录必须存在且可写,不可写直接拒绝
+        rc, _, _ = deploys._exec(
+            name, f"test -d {shlex.quote(norm)} && test -w {shlex.quote(norm)}",
+            timeout=10)
+        if rc != 0:
+            return jsonify({"error": f"目录不存在或不可写: {norm}"}), 403
+        saved, skipped = [], []
+        for i, f in enumerate(files):
+            rel = rels[i] if i < len(rels) and rels[i] else (f.filename or "")
+            # 清洗相对路径:统一分隔符,去盘符/前导斜杠,拒绝 .. 穿越与空段
+            rel = rel.replace("\\", "/")
+            parts = [p for p in rel.split("/") if p not in ("", ".", "..")]
+            if not parts:
+                skipped.append({"name": f.filename or "(未命名)", "reason": "非法文件名"})
+                continue
+            rel = "/".join(parts)
+            data = f.read()
+            if len(data) > _UPLOAD_MAX:
+                skipped.append({"name": rel, "reason": f"超过 {_UPLOAD_MAX // (1024*1024)}MB 上限"})
+                continue
+            dest = os.path.join(norm, rel)
+            parent = os.path.dirname(dest)
+            rc, out, err = deploys._exec(
+                name, f"mkdir -p {shlex.quote(parent)}", timeout=15)
+            if rc != 0:
+                skipped.append({"name": rel, "reason": (err or out or "创建目录失败").strip()})
+                continue
+            b64 = base64.b64encode(data).decode("ascii")
+            rc, out, err = deploys._exec(
+                name, f"base64 -d > {shlex.quote(dest)}",
+                input_text=b64, timeout=300)
+            if rc != 0:
+                skipped.append({"name": rel, "reason": (err or out or "写入失败").strip()})
+                continue
+            saved.append(dest)
+        return jsonify({"ok": True, "path": norm, "saved": saved, "skipped": skipped})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
