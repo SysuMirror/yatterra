@@ -113,6 +113,31 @@ def db_path():
     return os.environ.get("YATTERRA_USAGE_DB") or _DEFAULT_DB
 
 
+def read_storage_snapshot(max_age=6 * 3600):
+    """Latest per-group storage snapshot published by usage_meter (sidecar).
+
+    usage_meter（独立 systemd 进程，唯一存储采样源）每次刷新都会原子写出
+    ``storage_snapshot.json``：{"ts": wall, "groups": {name: {home/minio/quota GiB}}}。
+    DB 里只有 GiB×dt 的 rollup 累积值，瞬时值从这个 sidecar 拿。
+
+    Returns the ``groups`` dict, or None when missing / unreadable / older than
+    ``max_age`` seconds（此时调用方应自行兜底测量）。Never raises. stdlib only.
+    """
+    try:
+        import json
+        import siteconf as _sc
+        path = _sc.path("storage_snapshot.json")
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        ts = float(data.get("ts") or 0)
+        if max_age and (time.time() - ts) > max_age:
+            return None
+        groups = data.get("groups")
+        return dict(groups) if isinstance(groups, dict) else None
+    except Exception:
+        return None
+
+
 def hour_of(ts):
     return int(ts // HOUR) * HOUR
 

@@ -199,6 +199,23 @@ def _sample_storage(now):
     return snapshot
 
 
+def _publish_snapshot(snap, now):
+    """Atomically publish the storage snapshot for read-only consumers.
+
+    usage_meter 是全平台唯一的 home/存储采样源（1h 一刷）；podwatch 等其它
+    组件读这个 JSON sidecar（siteconf.path("storage_snapshot.json")）而不是
+    再各自对 home 做一遍全树 du。原子写（tmp + rename），失败只记日志。
+    """
+    try:
+        path = siteconf.path("storage_snapshot.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": now, "groups": snap}, f)
+        os.replace(tmp, path)
+    except Exception as exc:
+        log(f"storage: snapshot publish failed: {type(exc).__name__}: {exc}")
+
+
 def _storage_for(now):
     """Return the current storage snapshot, refreshing on the slow cadence."""
     global _STORAGE, _STORAGE_TS
@@ -207,6 +224,7 @@ def _storage_for(now):
         if snap:
             _STORAGE = snap
             _STORAGE_TS = now
+            _publish_snapshot(snap, now)
     return _STORAGE
 
 

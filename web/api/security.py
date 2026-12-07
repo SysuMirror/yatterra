@@ -365,6 +365,8 @@ def patrol_overview():
                 "proc_top": (proc.get("top") or [])[:5],
                 # 安全审查 L2/L3 计数（见 /findings 明细）
                 "sec": prof.get("sec") or {},
+                # 深度巡检结论（subagent 落盘后此前无消费；无则空串）
+                "deep_notes": podwatch.deep_notes_text(prof, 600),
             })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
