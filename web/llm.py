@@ -162,9 +162,7 @@ def _stream_with_fallback(stream_factory, attempts):
             if yielded:
                 raise  # mid-stream failure — cannot safely retry
             last_err = e
-            _metric("llm_inc_error", prov.get("provider_id"), model)
             if i + 1 < len(attempts):
-                _metric("llm_inc_fallback", prov.get("provider_id"))
                 nxt_prov, nxt_model = attempts[i + 1]
                 if nxt_prov.get("provider_id") != prov.get("provider_id"):
                     print(f"[llm] provider {prov.get('name') or prov.get('provider_id')} 失败({e})，"
@@ -179,23 +177,9 @@ def _backoff(attempt):
     time.sleep(min(8, 2 ** attempt))
 
 
-def _metric(fn, *args):
-    """Best-effort emit one observability counter via the metrics module.
-
-    metrics is imported lazily (it starts a background sampler thread on
-    import) and every failure is swallowed — observability must never break
-    or slow the LLM path. See metrics.llm_inc_request / llm_inc_error /
-    llm_inc_fallback / llm_observe_latency.
-    """
-    try:
-        import metrics
-        getattr(metrics, fn)(*args)
-    except Exception:
-        pass
-
-
 def _post_stream(messages, system, model, base_url, api_key, max_tokens,
-                 on_usage=None, _caller=None, _user=None, _provider_id=None):
+                 tools=None, on_usage=None, _caller=None, _user=None,
+                 _provider_id=None):
     url = base_url.rstrip("/") + "/chat/completions"
     # 推理模型(enable_thinking=True)要求所有 assistant 消息含 reasoning_content,
     # 而历史消息存的时候没有保留该字段。遍历补齐避免 vLLM 400 校验拒。
@@ -215,6 +199,9 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
         # 答案在 delta.content。开思考保质量，reasoning 由上层流给前端单独显示。
         "chat_template_kwargs": {"enable_thinking": True},
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -225,12 +212,10 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
     for attempt in range(MAX_RETRIES):
         if attempt:
             _backoff(attempt - 1)
-        t0 = time.monotonic()
         try:
             resp = requests.post(url, json=payload, headers=headers, stream=True, timeout=90)
         except requests.RequestException as e:
             last_err = f"连不上 vllm({url}): {e}"
-            _metric("llm_inc_request", _provider_id, model, "error")
             continue
         # 429 = upstream per-model concurrency cap (api.ssemarket limits some
         # models to a couple of concurrent streams). While we hold our slot it
@@ -238,7 +223,6 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
         # multi-model fallback. Retry once briefly, then fall through.
         if resp.status_code == 429:
             last_err = f"vllm 返回 429: {resp.text[:200]}"
-            _metric("llm_inc_request", _provider_id, model, "429")
             try:
                 resp.close()
             except Exception:
@@ -250,14 +234,12 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
         # Retry transient upstream failures: 5xx (server hiccup).
         if resp.status_code in (500, 502, 503, 504):
             last_err = f"vllm 返回 {resp.status_code}: {resp.text[:200]}"
-            _metric("llm_inc_request", _provider_id, model, "5xx")
             try:
                 resp.close()
             except Exception:
                 pass
             continue
         if resp.status_code != 200:
-            _metric("llm_inc_request", _provider_id, model, f"http{resp.status_code}")
             raise LLMError(f"vllm 返回 {resp.status_code}: {resp.text[:500]}")
         # Some upstreams (e.g. a bare BaseHTTPServer) omit charset on
         # text/event-stream, which makes requests decode UTF-8 as latin-1 and
@@ -271,6 +253,9 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
         except (AttributeError, OSError):
             pass
         # success — stream. Mid-stream errors are not retried (would duplicate).
+        # Accumulate tool calls across stream chunks (tools path only):
+        # tool_call_accum[index] = {"id": "", "name": "", "arguments": ""}
+        tool_call_accum = {}
         try:
             for raw in resp.iter_lines(decode_unicode=True):
                 if not raw:
@@ -302,6 +287,42 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
                 piece = delta.get("content")
                 if piece:
                     yield ("content", piece)
+                # Tool calls (tools path only): accumulate partial tool_call
+                # deltas per index, emit complete calls on finish_reason.
+                if tools:
+                    tc_deltas = delta.get("tool_calls")
+                    if tc_deltas:
+                        for tc in tc_deltas:
+                            idx = tc.get("index", 0)
+                            if idx not in tool_call_accum:
+                                tool_call_accum[idx] = {"id": "", "name": "", "arguments": ""}
+                            entry = tool_call_accum[idx]
+                            if tc.get("id"):
+                                entry["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                entry["arguments"] += fn["arguments"]
+                    finish_reason = choices[0].get("finish_reason")
+                    if finish_reason == "length":
+                        # max_tokens 截断: 以前被无声吞掉, 长回答看起来只是
+                        # "莫名结束"。发一个显式事件让调用方标注「被截断」。
+                        yield ("truncated", {"reason": "length"})
+                    if finish_reason == "tool_calls" and tool_call_accum:
+                        for idx in sorted(tool_call_accum.keys()):
+                            tc = tool_call_accum[idx]
+                            # Try to parse arguments as JSON
+                            try:
+                                args = json.loads(tc["arguments"])
+                            except (json.JSONDecodeError, TypeError):
+                                args = tc["arguments"]
+                            yield ("tool_call_done", {
+                                "id": tc["id"],
+                                "name": tc["name"],
+                                "arguments": args,
+                            })
+                        tool_call_accum.clear()
         except (requests.RequestException, socket.timeout) as e:
             raise LLMError(f"vllm 流式中断或读取超时({url}): {e}")
         # Record usage after successful stream
@@ -315,13 +336,11 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
                     model=model,
                     prompt_tokens=final_usage.get("prompt_tokens", 0),
                     completion_tokens=final_usage.get("completion_tokens", 0),
+                    pod=llm_usage.current_pod(),
                 )
             except Exception:
                 pass
-        _metric("llm_inc_request", _provider_id, model, "ok")
-        _metric("llm_observe_latency", (time.monotonic() - t0) * 1000.0)
         return
-    _metric("llm_inc_request", _provider_id, model, "retry_exhausted")
     raise LLMError(f"vllm 重试 {MAX_RETRIES} 次仍失败: {last_err}")
 
 
@@ -377,7 +396,7 @@ def stream_chat_with_tools(messages, system="", max_tokens=16384, tools=None,
     conf = load_conf()
 
     def _factory(prov, model):
-        return _post_stream_with_tools(
+        return _post_stream(
             messages, system, model, prov["base_url"], prov["api_key"],
             max_tokens, tools=tools,
             _caller=caller, _user=user, _provider_id=prov.get("provider_id"),
@@ -387,180 +406,6 @@ def stream_chat_with_tools(messages, system="", max_tokens=16384, tools=None,
         yield from _stream_with_fallback(_factory, _attempts(conf))
 
 
-def _post_stream_with_tools(messages, system, model, base_url, api_key, max_tokens,
-                             tools=None, on_usage=None, _caller=None, _user=None,
-                             _provider_id=None):
-    """Like _post_stream but handles tool_calls in the stream."""
-    url = base_url.rstrip("/") + "/chat/completions"
-    fixed_messages = []
-    for m in messages:
-        if m.get("role") == "assistant" and "reasoning_content" not in m:
-            m = dict(m, reasoning_content=None)
-        fixed_messages.append(m)
-    payload = {
-        "model": model,
-        "messages": ([{"role": "system", "content": system}] if system else []) + fixed_messages,
-        "stream": True,
-        "max_tokens": max_tokens,
-        "temperature": 0.3,
-        "stream_options": {"include_usage": True},
-        "chat_template_kwargs": {"enable_thinking": True},
-    }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    last_err = None
-    final_usage = {}
-    retried_429 = False
-
-    for attempt in range(MAX_RETRIES):
-        if attempt:
-            _backoff(attempt - 1)
-        t0 = time.monotonic()
-        try:
-            resp = requests.post(url, json=payload, headers=headers, stream=True, timeout=90)
-        except requests.RequestException as e:
-            last_err = f"连不上 vllm({url}): {e}"
-            _metric("llm_inc_request", _provider_id, model, "error")
-            continue
-        # 429 = upstream per-model concurrency cap (see _post_stream): retry once
-        # briefly then fall through to the next model instead of burning backoff.
-        if resp.status_code == 429:
-            last_err = f"vllm 返回 429: {resp.text[:200]}"
-            _metric("llm_inc_request", _provider_id, model, "429")
-            try:
-                resp.close()
-            except Exception:
-                pass
-            if retried_429:
-                break
-            retried_429 = True
-            continue
-        # Retry transient upstream failures: 5xx (server hiccup).
-        if resp.status_code in (500, 502, 503, 504):
-            last_err = f"vllm 返回 {resp.status_code}: {resp.text[:200]}"
-            _metric("llm_inc_request", _provider_id, model, "5xx")
-            try:
-                resp.close()
-            except Exception:
-                pass
-            continue
-        if resp.status_code != 200:
-            _metric("llm_inc_request", _provider_id, model, f"http{resp.status_code}")
-            raise LLMError(f"vllm 返回 {resp.status_code}: {resp.text[:500]}")
-        # Force UTF-8 (see note in _post_stream) — upstream may omit charset.
-        resp.encoding = "utf-8"
-
-        # Set per-chunk read timeout on underlying socket
-        try:
-            sock = resp.raw._fp.fp.raw._sock
-            if sock is not None:
-                sock.settimeout(60)
-        except (AttributeError, OSError):
-            pass
-
-        # Accumulate tool calls across stream chunks
-        # tool_call_accum[index] = {"id": "", "name": "", "arguments": ""}
-        tool_call_accum = {}
-
-        try:
-            for raw in resp.iter_lines(decode_unicode=True):
-                if not raw or not raw.startswith("data:"):
-                    continue
-                data = raw[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    obj = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                usage = obj.get("usage")
-                if usage:
-                    final_usage.update(usage)
-                    if on_usage:
-                        try:
-                            on_usage(usage)
-                        except Exception:
-                            pass
-                choices = obj.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-
-                # Reasoning
-                r = delta.get("reasoning")
-                if r:
-                    yield ("reasoning", r)
-
-                # Content
-                piece = delta.get("content")
-                if piece:
-                    yield ("content", piece)
-
-                # Tool calls
-                tc_deltas = delta.get("tool_calls")
-                if tc_deltas:
-                    for tc in tc_deltas:
-                        idx = tc.get("index", 0)
-                        if idx not in tool_call_accum:
-                            tool_call_accum[idx] = {"id": "", "name": "", "arguments": ""}
-                        entry = tool_call_accum[idx]
-                        if tc.get("id"):
-                            entry["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            entry["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            entry["arguments"] += fn["arguments"]
-
-                # Check finish_reason for tool calls
-                finish_reason = choices[0].get("finish_reason")
-                if finish_reason == "length":
-                    # max_tokens 截断: 以前被无声吞掉, 长回答看起来只是
-                    # "莫名结束"。发一个显式事件让调用方标注「被截断」。
-                    yield ("truncated", {"reason": "length"})
-                if finish_reason == "tool_calls" and tool_call_accum:
-                    for idx in sorted(tool_call_accum.keys()):
-                        tc = tool_call_accum[idx]
-                        # Try to parse arguments as JSON
-                        try:
-                            args = json.loads(tc["arguments"])
-                        except (json.JSONDecodeError, TypeError):
-                            args = tc["arguments"]
-                        yield ("tool_call_done", {
-                            "id": tc["id"],
-                            "name": tc["name"],
-                            "arguments": args,
-                        })
-                    tool_call_accum.clear()
-
-        except (requests.RequestException, socket.timeout) as e:
-            raise LLMError(f"vllm 流式中断或读取超时({url}): {e}")
-
-        # Record usage
-        if final_usage and _caller:
-            try:
-                import llm_usage
-                llm_usage.record(
-                    user=_user or "system",
-                    component=_caller,
-                    provider_id=_provider_id or "",
-                    model=model,
-                    prompt_tokens=final_usage.get("prompt_tokens", 0),
-                    completion_tokens=final_usage.get("completion_tokens", 0),
-                )
-            except Exception:
-                pass
-        _metric("llm_inc_request", _provider_id, model, "ok")
-        _metric("llm_observe_latency", (time.monotonic() - t0) * 1000.0)
-        return
-    _metric("llm_inc_request", _provider_id, model, "retry_exhausted")
-    raise LLMError(f"vllm 重试 {MAX_RETRIES} 次仍失败: {last_err}")
 
 
 def check_model_capabilities():

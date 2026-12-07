@@ -11,7 +11,6 @@ from middleware.error_handler import bad_request, not_found, forbidden
 
 import llm_conf
 import llm_usage
-import metrics
 import audit
 
 from api._auth import require_auth, current_username, current_user_obj
@@ -317,6 +316,17 @@ def llm_usage_stats():
     component_out = [{"component": c, "tokens": t} for c, t in comp_agg.items()]
     component_out.sort(key=lambda x: -x["tokens"])
 
+    # pod: {date: {pod: bucket}} → [{pod, tokens}] —— per-pod 聚合, 仅管理员
+    # 可见(pod 名对非管理员是别人的存在性信息)。
+    pod_out = []
+    if is_admin:
+        pod_agg = {}
+        for date, pods in llm_usage.pod_summary(days).items():
+            for pod, bucket in pods.items():
+                pod_agg[pod] = pod_agg.get(pod, 0) + bucket.get("total", 0)
+        pod_out = [{"pod": p, "tokens": t} for p, t in pod_agg.items()]
+        pod_out.sort(key=lambda x: -x["tokens"])
+
     # top_users: add tokens + cost aliases
     _labels = users.user_labels(
         [u.get("user") for u in top] + [c.get("user") for c in recent]
@@ -344,6 +354,7 @@ def llm_usage_stats():
         "summary": summary_out,
         "daily": daily_out,
         "component": component_out,
+        "pod": pod_out,
         "top_users": top_out,
         "recent": recent,
     })
@@ -373,16 +384,6 @@ def llm_quota():
         "remaining": remaining,
         "percent": percent,
     })
-
-
-@llm_bp.route("/metrics", methods=["GET"])
-@require_auth("dev.llm")
-def llm_metrics_endpoint():
-    """LLM observability counters (requests/errors/fallbacks/latency). Admin only."""
-    _uo = current_user_obj()
-    if _uo.get("role") not in ("super", "admin"):
-        raise forbidden("Only admins can view LLM metrics")
-    return jsonify(metrics.llm_metrics())
 
 
 @llm_bp.route("/usage/summary", methods=["GET"])
