@@ -625,7 +625,9 @@ def _observe_probe(target, group, url):
     streak = int(row["bad_streak"]) + 1
     edge = prev_ok == 1  # 失败边沿: 上次成功这次失败
     if not edge or streak < BAD_CONFIRMATIONS or int(row["alerted"] or 0):
-        _write_probe(target, False, streak, int(row["alerted"] or 0))
+        # 防抖期间保持 ok=上次结果(与 observe_group 的 healthy=True 同款),
+        # 否则第一次失败就把"上次成功"抹掉, 第二次失败永远不构成边沿。
+        _write_probe(target, prev_ok, streak, int(row["alerted"] or 0))
         return False
     key = f"probe-down:{target}:{int(row['updated'])}"
     title = "入口探活告警"
@@ -666,19 +668,18 @@ def _pod_group(pod_name, group_names):
     return None
 
 
+_CRASH_REASONS = ("CrashLoopBackOff", "OOMKilled")
+
+
 def _container_reason(cs):
-    """容器当前崩溃原因描述(None = 无异常)。"""
-    waiting = ((cs.get("waiting") or {}) if isinstance(cs.get("waiting"), dict) else {})
-    last = ((cs.get("lastState") or {}) if isinstance(cs.get("lastState"), dict) else {})
-    terminated = last.get("terminated") or {}
-    if not isinstance(terminated, dict):
-        terminated = {}
+    """容器当前崩溃原因(仅认 CrashLoopBackOff / OOMKilled, 其余 reason 是噪音)。"""
+    waiting = cs.get("waiting") if isinstance(cs.get("waiting"), dict) else {}
+    last = cs.get("lastState") if isinstance(cs.get("lastState"), dict) else {}
+    terminated = last.get("terminated") if isinstance(last.get("terminated"), dict) else {}
     if waiting.get("reason") == "CrashLoopBackOff":
         return "CrashLoopBackOff"
     if terminated.get("reason") == "OOMKilled":
-        return "OOMKilled(上次退出)"
-    if terminated.get("reason"):
-        return str(terminated.get("reason"))
+        return "OOMKilled"
     return None
 
 
@@ -718,6 +719,7 @@ def _check_pod_crashes():
                     reason = _container_reason(cs)
                     if reason:
                         notes.append((cname, rc, reason))
+                reasons = {c: r for c, _, r in notes}  # {容器: 崩溃原因}
                 old = rows.get(pod_name)
                 old_restarts = {}
                 if old is not None:
@@ -725,10 +727,16 @@ def _check_pod_crashes():
                         old_restarts = json.loads(old["restarts"]) or {}
                     except (TypeError, ValueError):
                         old_restarts = {}
+                # 首轮(old is None)只建基线不告警; 之后仅认两类边沿:
+                # (a) restartCount 比上轮快照增长 (b) 新出现且已处于崩溃态的容器。
                 events = []  # (cname, old_rc, new_rc, reason)
-                for cname, rc, reason in notes:
-                    if rc > int(old_restarts.get(cname, 0) or 0) or old_restarts.get(cname) is None and reason:
-                        events.append((cname, int(old_restarts.get(cname, 0) or 0), rc, reason))
+                if old is not None:
+                    for cname, rc in cur.items():
+                        reason = reasons.get(cname)
+                        old_rc = old_restarts.get(cname)
+                        if (old_rc is not None and rc > int(old_rc or 0)) or \
+                                (old_rc is None and reason):
+                            events.append((cname, int(old_rc or 0), rc, reason))
                 for cname, orc, nrc, reason in events:
                     key = f"pod-crash:{pod_name}:{cname}:{nrc}"
                     detail = f"restartCount {orc}→{nrc}"
