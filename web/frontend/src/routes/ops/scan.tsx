@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ShieldAlert, ShieldCheck, ScanSearch, RefreshCw, Swords, Search,
   Play, Pause, Plus, ExternalLink, GitBranch, AlertTriangle, Radar,
+  Activity, HardDrive,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
@@ -361,6 +362,108 @@ function StaticPanel() {
             ))}
           </div>
         </Card>
+      )}
+    </div>
+  )
+}
+
+// ── 巡检总览（podwatch 画像 + 进程 + 资源卫生）─────────────────────────────
+function PatrolPanel() {
+  const qc = useQueryClient()
+  const [q, setQ] = useState('')
+
+  const { data, isLoading } = useQuery<any>({
+    queryKey: ['patrol', q],
+    queryFn: () => {
+      const p = new URLSearchParams()
+      if (q) p.set('q', q)
+      return api.get(`/security/patrol?${p.toString()}`)
+    },
+    staleTime: 30_000,
+  })
+
+  const scanPod = useMutation({
+    mutationFn: (pod: string) => api.post(`/security/patrol/${encodeURIComponent(pod)}/scan`, {}),
+    onSuccess: () => {
+      // 后台线程跑,延迟刷新
+      setTimeout(() => qc.invalidateQueries({ queryKey: ['patrol'] }), 15_000)
+    },
+  })
+
+  const pods: any[] = data?.pods || []
+  const flagged = data?.flagged ?? 0
+  const totalHomeGb = Math.round(pods.reduce((a: number, p: any) => a + (p.home_mb || 0), 0) / 1024)
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <MetricCard icon={<Activity size={18} />} label="巡检 Pod" value={pods.length} color="accent" />
+        <MetricCard icon={<HardDrive size={18} />} label="home 总量" value={`${totalHomeGb}G`} color={totalHomeGb > 500 ? 'bad' : 'ok'} />
+        <MetricCard icon={<AlertTriangle size={18} />} label="资源卫生告警" value={flagged} color={flagged ? 'warn' : 'ok'} />
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Input value={q} onChange={(v) => setQ(v)} placeholder="按 Pod 名过滤…" className="w-56" />
+        <Button variant="ghost" size="sm" onClick={() => qc.invalidateQueries({ queryKey: ['patrol'] })}>
+          <RefreshCw size={14} className="mr-1" />刷新
+        </Button>
+        <span className="ml-auto text-sm text-muted tnum">{pods.length} 个 Pod</span>
+      </div>
+
+      {isLoading ? (
+        <EmptyState icon={<ScanSearch size={32} />} title="加载中" description="读取巡检画像…" />
+      ) : pods.length === 0 ? (
+        <EmptyState icon={<ScanSearch size={32} />} title="暂无巡检数据" description="后台巡检线程尚未建立画像,稍后自动刷新。" />
+      ) : (
+        <div className="space-y-3">
+          {pods.map((p: any) => (
+            <Card key={p.pod} padding="none">
+              <div className="p-4">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-medium text-ink">{p.pod}</span>
+                  {p.risk_level && (
+                    <Badge variant={p.risk_level === 'high' ? 'bad' : p.risk_level === 'medium' ? 'warn' : 'muted'}>
+                      风险 {p.risk_level}
+                    </Badge>
+                  )}
+                  {p.home_mb > 20 * 1024 && <Badge variant="warn" dot>home {Math.round(p.home_mb / 1024)}G</Badge>}
+                  {p.hygiene.length === 0 && <Badge variant="ok" dot>卫生 OK</Badge>}
+                  <div className="ml-auto flex items-center gap-2">
+                    {p.last_scan && <span className="text-xs text-muted">{formatDatetime(p.last_scan)}</span>}
+                    <Button variant="ghost" size="sm" disabled={scanPod.isPending} onClick={() => scanPod.mutate(p.pod)}>
+                      <ScanSearch size={14} className="mr-1" />立即巡检
+                    </Button>
+                  </div>
+                </div>
+                {p.purpose && <div className="text-sm text-muted mt-1.5 line-clamp-2">{p.purpose}</div>}
+                {p.summary && <div className="text-xs text-muted mt-1 line-clamp-1">最近: {p.summary}</div>}
+
+                {Array.isArray(p.proc_top) && p.proc_top.length > 0 && (
+                  <div className="mt-2 text-xs text-muted flex items-center gap-1.5 flex-wrap">
+                    <Activity size={12} />
+                    {p.proc_top.map((t: any, i: number) => (
+                      <span key={i} className="tnum">
+                        {asText(t.comm)}({asText(t.cpu)}%)
+                      </span>
+                    ))}
+                    {p.proc_ts && <span className="text-muted/70">· {formatDatetime(p.proc_ts)}</span>}
+                  </div>
+                )}
+
+                {p.hygiene.length > 0 && (
+                  <div className="mt-2 space-y-1">
+                    {p.hygiene.map((f: string, i: number) => (
+                      <div key={i} className="text-xs text-warn flex items-start gap-1.5">
+                        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                        <span className="break-all">{f}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Card>
+          ))}
+        </div>
       )}
     </div>
   )
@@ -730,6 +833,7 @@ export default function ScanPage() {
     + `ARTEX 渗透平台 ${overview?.artex?.ok ? '在线' : '不可达'}`
     + (countOf(overview?.artex?.tasks) != null ? `，任务 ${countOf(overview.artex.tasks)} 个` : '')
   const tabs = [
+    { key: 'patrol', label: '巡检总览', icon: <Activity size={16} /> },
     { key: 'static', label: '静态巡检', icon: <ScanSearch size={16} /> },
     { key: 'artex', label: 'ARTEX 渗透', icon: <Swords size={16} /> },
   ]
@@ -737,12 +841,12 @@ export default function ScanPage() {
     <div>
       <PageHeader
         title="安全巡检"
-        description="明文密钥 / 危险代码 / 集群配置 + ARTEX 端到端渗透"
+        description="Pod 巡检画像 / 明文密钥 / 危险代码 / ARTEX 端到端渗透"
         doc={{ section: 'ops' }}
       />
       <AiInsightPanel page="scan" title="安全巡检洞察" context={ctx} />
       <Tabs tabs={tabs} active={tab} onChange={setTab} swipeable className="mb-5" />
-      {tab === 'static' ? <StaticPanel /> : <ArtexPanel />}
+      {tab === 'patrol' ? <PatrolPanel /> : tab === 'static' ? <StaticPanel /> : <ArtexPanel />}
       <PageAiAssistant page="scan" context={ctx} />
     </div>
   )

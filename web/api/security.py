@@ -363,3 +363,67 @@ def artex_findings_stats():
 @require_auth(min_role="super")
 def artex_finding_detail(fid):
     return _artex_guard(lambda: jsonify(artex_svc.finding_detail(fid)))
+
+
+# ── 巡检总览（podwatch 画像 + 进程 + 资源卫生）──────────────────────
+@security_bp.route("/patrol", methods=["GET"])
+@require_auth(min_role="super")
+def patrol_overview():
+    """每个 Pod 的巡检状态：代码画像摘要、进程概况、资源卫生发现。
+
+    数据全部来自 podwatch 每轮 sweep 落盘的 profile JSON（后台线程维护，
+    本端点只读不扫描），所以开销恒定、无 LLM。支持 ?q= 过滤 pod 名。"""
+    q = (request.args.get("q") or "").strip().lower()
+    import podwatch
+    out = []
+    try:
+        import os
+        for fn in sorted(os.listdir(podwatch._PROFILE_DIR)):
+            if not fn.endswith(".json"):
+                continue
+            pod = fn[:-5]
+            if q and q not in pod.lower():
+                continue
+            prof = podwatch.get_profile(pod)
+            if not isinstance(prof, dict):
+                continue
+            hyg = prof.get("hygiene") if isinstance(prof.get("hygiene"), dict) else {}
+            proc = prof.get("proc") if isinstance(prof.get("proc"), dict) else {}
+            out.append({
+                "pod": pod,
+                "purpose": (prof.get("purpose") or "")[:120],
+                "risk_level": prof.get("risk_level") or "",
+                "risk": (prof.get("risk") or "")[:200],
+                "last_scan": prof.get("last_scan") or "",
+                "summary": (prof.get("last_change_summary") or "")[:160],
+                # 资源卫生（确定性检查,无 LLM）
+                "home_mb": hyg.get("home_mb", 0) or 0,
+                "hyg_ts": hyg.get("ts") or "",
+                "hygiene": (hyg.get("findings") or [])[:8],
+                # 进程快照（CPU 前 5）
+                "proc_ts": proc.get("ts") or "",
+                "proc_top": (proc.get("top") or [])[:5],
+                # 安全审查 L2/L3 计数（见 /findings 明细）
+                "sec": prof.get("sec") or {},
+            })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    flagged = [p for p in out if p["hygiene"]]
+    out.sort(key=lambda p: -(p["home_mb"] or 0))
+    return jsonify({"pods": out, "flagged": len(flagged)})
+
+
+@security_bp.route("/patrol/<path:pod>/scan", methods=["POST"])
+@require_auth(min_role="super")
+def patrol_scan_pod(pod):
+    """对单个 Pod 立即强制一次 podwatch 巡检（后台线程,含 LLM 审查）。"""
+    import threading
+
+    def _bg():
+        try:
+            import podwatch
+            podwatch.scan_one(pod, force=True)
+        except Exception:
+            pass
+    threading.Thread(target=_bg, daemon=True).start()
+    return jsonify({"ok": True, "pod": pod})
