@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 
@@ -50,6 +51,13 @@ _BIG_CHANGE = 5                # >= this many changed files → deep-scan eligib
 _DEEP_SCAN = True              # allow subagent deep scans
 _DEEP_MAX_PER_CYCLE = 1        # bound subagent cost per sweep
 _PROFILE_HISTORY = 20          # recent-change entries kept per pod
+# 小变更 debounce：改一行就烧一次 LLM 是最大的浪费源。变更量（文件数+字节）低于
+# 阈值、且距上次成功分析不足 _DEBOUNCE_S 时，本轮不调 LLM 也不写 state ——
+# 下轮 diff 会把累积变更一起算，攒到静默期/超时/变更变大后一次性分析。
+# 首次/强制/上次失败重试不受 debounce 影响。
+_SMALL_FILES = 3               # 变更文件总数（含删除）低于此 → 小变更
+_SMALL_BYTES = 2048            # 变更字节总量低于此 → 小变更
+_DEBOUNCE_S = 1800             # 上次分析后该时长内的小变更全部推迟
 
 # ── risk → alert bridge tunables ───────────────────────────────
 # When the LLM flags a change as high-risk (structured risk_level == "high")
@@ -325,6 +333,19 @@ def _diff(old, new):
     removed = [k for k in old if k not in new]
     modified = [k for k in new if k in old and new[k][2] != old[k][2]]
     return sorted(added), sorted(modified), sorted(removed)
+
+
+def _small_change(added, modified, removed, manifest, prev_manifest):
+    """变更量是否低于 debounce 阈值（文件数 + 字节总量）。"""
+    n = len(added) + len(modified) + len(removed)
+    if n >= _SMALL_FILES:
+        return False
+    nbytes = 0
+    for rel in list(added) + list(modified):
+        nbytes += (manifest.get(rel) or [0])[0]
+    for rel in removed:
+        nbytes += (prev_manifest.get(rel) or [0])[0]
+    return nbytes < _SMALL_BYTES
 
 
 # ── change context for the LLM ─────────────────────────────────
@@ -1090,6 +1111,16 @@ def _scan_one_locked(pod, force):
     prof = prev_prof if isinstance(prev_prof, dict) else {"pod": pod, "changes": []}
     prof["pod"] = pod
 
+    # 小变更 debounce（见顶部 tunables 注释）：本轮推迟 → 不写 state（变更留给
+    # 下轮累积）、不调 LLM、不做安全审查；画像/insight 照常保温。
+    if (changed and not force and not first_time and prev_prof is not None
+            and not prof.get("needs_analysis")
+            and _small_change(added, modified, removed, manifest, prev_manifest)
+            and (time.time() - float(prof.get("last_analysis_ts") or 0)) < _DEBOUNCE_S):
+        _warm_insight(pod, prof)
+        return {"pod": pod, "changed": True, "deferred": True,
+                "added": added, "modified": modified, "removed": removed}
+
     # We owe an analysis if this pod has never been looked at, has no profile
     # yet, its files changed, we're forced, or a previous attempt failed (the
     # LLM was down). Without the "no profile yet" clause a pod whose home holds
@@ -1122,6 +1153,9 @@ def _scan_one_locked(pod, force):
                 prof[k] = new_prof[k].strip()
 
     analysis_ok = bool(summary or new_prof)
+    if analysis_ok:
+        # debounce 的锚点：小变更从「上次成功分析」起计时推迟。
+        prof["last_analysis_ts"] = time.time()
     if not analysis_ok:
         # LLM unavailable — remember to try again next sweep.
         prof["needs_analysis"] = True
@@ -1262,8 +1296,9 @@ def scan_all():
     finally:
         _sweeping = False
     done = sum(1 for r in out if r and r.get("changed"))
-    log.info("podwatch: sweep done in %.0fs (%d pods, %d changed, %d warmed, %d pending)",
+    log.info("podwatch: sweep done in %.0fs (%d pods, %d changed, %d deferred, %d warmed, %d pending)",
              time.time() - t0, len(out), done,
+             sum(1 for r in out if r and r.get("deferred")),
              sum(1 for r in out if r and r.get("warm")),
              sum(1 for r in out if r and r.get("pending")))
     return out
@@ -1298,9 +1333,31 @@ def _loop():
             break
 
 
+def _autostart_ok():
+    """后台线程只应在 web 主进程(gunicorn / app.py)里启动。
+
+    守护进程(pressure_writer / pwa_alerts / …)会传递性 import 本模块; 无条件
+    起 sweep 线程会让每-Pod LLM 巡检在多个进程里各跑一份(用量翻倍)。
+    YATTERRA_BG_THREADS=0/1 可强制关/开。
+    """
+    env = (os.environ.get("YATTERRA_BG_THREADS") or "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    try:
+        argv = list(sys.argv or [])
+        main = os.path.basename(argv[0]) if argv else ""
+        cmdline = " ".join(argv)
+    except Exception:
+        main = cmdline = ""
+    # `python -m gunicorn` 的 argv[0] 是 python3, 所以扫整条命令行
+    return "gunicorn" in cmdline or main == "app.py"
+
+
 def _start_thread():
     global _started, _thread
-    if _started:
+    if _started or not _autostart_ok():
         return
     try:
         t = threading.Thread(target=_loop, name="podwatch", daemon=True)

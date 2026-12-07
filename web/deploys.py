@@ -1042,6 +1042,19 @@ def _notify_event(event_key, group, title, body, url, kind, urgency):
         return False
 
 
+def _trigger_podwatch(group):
+    """部署成功后立刻让 podwatch 扫一次该 Pod（事件触发，取代等 10 分钟 sweep）。
+
+    非 force：部署刚拉了新代码，diff 自然非空 → 立即分析；ref 未变的幂等跳过
+    则 diff 为空 → 零 LLM。独立线程 + 全量吞异常，绝不影响部署流程。
+    """
+    try:
+        import podwatch
+        podwatch.scan_one(group)
+    except Exception:
+        pass
+
+
 def _notify_deploy_result(group, dep, ok, msg):
     """部署结束推送(kind='deploy-result')。在独立线程里发, 不阻塞请求。"""
     try:
@@ -1120,6 +1133,10 @@ def run(group, dep, wait=False, skip_if_same_ref=False):
         # (msg 必须一起传: 早期漏传导致线程 TypeError -> 部署结果通知静默丢失)
         threading.Thread(target=_notify_deploy_result, args=(group, dep, ok, msg),
                          daemon=True).start()
+        # 部署成功 → 事件触发 podwatch 立即巡检（代码刚变，比等 sweep 更准也更省）
+        if ok:
+            threading.Thread(target=_trigger_podwatch, args=(group,),
+                             daemon=True).start()
 
 
 def run_bounded(group, dep, budget=110):

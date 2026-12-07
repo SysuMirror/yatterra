@@ -61,7 +61,9 @@ _VEC_MAX_CHUNKS_PER_FILE = 20
 _VEC_MAX_FILES_PER_POD = 400  # cap on embedded files per pod
 _VEC_BUDGET_FILES = 60        # files embedded per pod per worker tick
 _VEC_TICK_FILES = 120         # total files embedded per worker tick (all pods)
-_VEC_INTERVAL = 20            # seconds between worker ticks
+_VEC_INTERVAL = 120           # seconds between worker ticks (drain is change-
+                              # driven: no pending files → zero embed calls, so a
+                              # longer tick only delays fresh changes, saves polls)
 _VEC_SUFFIX = "podcode"       # collection name: <COLL_PREFIX>podcode
 
 _ENABLED = os.environ.get("PODCODE_ENABLED", "1") not in ("0", "false", "no")

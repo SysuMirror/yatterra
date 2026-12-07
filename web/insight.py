@@ -13,9 +13,11 @@ runs with workers=1 so there is exactly one thread — no leader election.
 Pages with dynamic params (pods/$name) or hard-to-gather sources (shared) are
 skipped here; the frontend falls back to synchronous generate for those.
 """
+import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 
@@ -25,9 +27,12 @@ import siteconf
 log = logging.getLogger(__name__)
 
 # ── tunables ───────────────────────────────────────────────────
-INTERVAL = 300          # seconds between full sweep cycles
-TTL = 600               # Redis TTL (> INTERVAL so cache always warm)
+# 成本模型：sweep 只做「采集 + 指纹比对」（免费），LLM 只在页面数据真的变了
+# 且距上次分析超过 _MIN_RECOMPUTE 时才调用。数据没变的页面仅续期缓存（零 LLM）。
+INTERVAL = 900          # seconds between full sweep cycles (gather-only, cheap)
+TTL = 3600              # Redis TTL (> INTERVAL, re-warmed by every sweep)
 PAGE_STAGGER = 2        # seconds between pages within a sweep (avoid LLM spike)
+_MIN_RECOMPUTE = 900    # even when data changed, re-analyze at most this often
 _MAX_TOKENS = 2048
 
 _PREFIX = "insight:"    # kvcache key prefix (becomes yt:insight:<page>)
@@ -207,6 +212,11 @@ def _g_pod_detail(name):
             lines.append(f"风险: {prof['risk']}")
         if prof.get("last_scan"):
             lines.append(f"画像更新: {prof['last_scan']}")
+    try:
+        import group_guard
+        lines.append(group_guard.summary(name))
+    except Exception:
+        pass
     return "\n".join(lines)
 
 
@@ -569,11 +579,19 @@ def _resolve_gatherer(page):
     return GATHERERS.get(page)
 
 
-def _compute_one(page):
-    """Gather data for *page*, run LLM summary, store in Redis.
+def _compute_one(page, force=False):
+    """Gather data for *page*, run LLM summary (only when data changed), store
+    in Redis.
 
-    Returns the result dict {content, ts} on success, None on failure.
+    Returns the result dict {content, ts, fp} on success, None on failure.
     Never raises.
+
+    Fingerprint gate: the gathered context is hashed; if the hash matches the
+    cached result's, the data is unchanged and the old summary is simply
+    re-warmed (TTL refresh, zero LLM). When the hash differs but the last
+    analysis is younger than _MIN_RECOMPUTE, the (slightly stale) summary is
+    also kept — volatile pages (GPU utilisation etc.) would otherwise re-analyze
+    on every sweep. ``force`` (manual refresh) bypasses both gates.
 
     Cache-key contract: the key is ``insight:<page>`` — **not per user** — so a
     gatherer may only be exposed to pages whose viewers all see the same data.
@@ -593,6 +611,20 @@ def _compute_one(page):
     if not ctx or len(ctx) < 10:
         return None
 
+    fp = hashlib.sha1(ctx.encode("utf-8", "replace")).hexdigest()[:16]
+    prev = kvcache.get(_PREFIX + page)
+    if not force and isinstance(prev, dict):
+        if prev.get("fp") == fp:
+            kvcache.set(_PREFIX + page, prev, ttl=TTL)   # unchanged → re-warm only
+            return prev
+        try:
+            last = float(prev.get("ts") or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if time.time() - last < _MIN_RECOMPUTE:
+            kvcache.set(_PREFIX + page, prev, ttl=TTL)   # changed but rate-limited
+            return prev
+
     if page.startswith(_POD_PREFIX + ":"):
         hint = _POD_DETAIL_PROMPT
     else:
@@ -609,7 +641,7 @@ def _compute_one(page):
     if not content:
         return None
 
-    result = {"content": content, "ts": time.time()}
+    result = {"content": content, "ts": time.time(), "fp": fp}
     kvcache.set(_PREFIX + page, result, ttl=TTL)
     log.info("insight: computed %s (%d chars)", page, len(content))
     return result
@@ -627,6 +659,29 @@ _started = False
 _thread = None
 
 
+def _autostart_ok():
+    """后台线程只应在 web 主进程(gunicorn / app.py)里启动。
+
+    平台的一批守护(pressure_writer / pwa_alerts / …)会**传递性** import 本模块;
+    旧版在 import 副作用里无条件起线程 → 同一个 sweep 在多个进程里各跑一份
+    (实测 insight-precompute 同时存在于 web + 2 个守护里, LLM 用量×3)。
+    YATTERRA_BG_THREADS=0/1 可强制关/开(调试/手工跑用)。
+    """
+    env = (os.environ.get("YATTERRA_BG_THREADS") or "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    try:
+        argv = list(sys.argv or [])
+        main = os.path.basename(argv[0]) if argv else ""
+        cmdline = " ".join(argv)
+    except Exception:
+        main = cmdline = ""
+    # `python -m gunicorn` 的 argv[0] 是 python3, 所以扫整条命令行
+    return "gunicorn" in cmdline or main == "app.py"
+
+
 def _loop():
     """Main loop. Runs forever, swallows all errors."""
     while True:
@@ -641,9 +696,9 @@ def _loop():
 
 
 def _start_thread():
-    """Start the background thread once (idempotent)."""
+    """Start the background thread once (idempotent, web process only)."""
     global _started, _thread
-    if _started:
+    if _started or not _autostart_ok():
         return
     try:
         t = threading.Thread(target=_loop, name="insight-precompute", daemon=True)
@@ -662,8 +717,9 @@ def get_insight(page):
 
 
 def refresh(page):
-    """Force re-compute one page synchronously. Returns {content, ts} or None."""
-    return _compute_one(page)
+    """Force re-compute one page synchronously (bypasses the fingerprint gate).
+    Returns {content, ts} or None."""
+    return _compute_one(page, force=True)
 
 
 def available_pages():
