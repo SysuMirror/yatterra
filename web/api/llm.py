@@ -12,6 +12,7 @@ from middleware.error_handler import bad_request, not_found, forbidden
 import llm_conf
 import llm_usage
 import audit
+import users
 
 from api._auth import require_auth, current_username, current_user_obj
 
