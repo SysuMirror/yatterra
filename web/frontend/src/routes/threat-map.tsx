@@ -17,6 +17,7 @@ import { ThreatGlobe, PATTERNS, patColor, patLabel } from '@/components/pod/Thre
 import { ThreatHud } from '@/components/pod/ThreatHud'
 import { api } from '@/api/client'
 import { DOMAIN } from '@/lib/site'
+import { THREAT_WINDOW_DEFAULT } from './ops/lib'
 
 interface Attack {
   banned: boolean
@@ -88,7 +89,7 @@ function attackBlob(a: Attack): string {
 export default function ThreatMap() {
   const [patternFilter, setPatternFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
-  const [timeWindow, setTimeWindow] = useState('3d')
+  const [timeWindow, setTimeWindow] = useState(THREAT_WINDOW_DEFAULT)
   const [threatQuery, setThreatQuery] = useState('')
 
   const { data, isLoading, error, refetch } = useQuery<ThreatData>({

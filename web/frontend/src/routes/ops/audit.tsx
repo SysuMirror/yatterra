@@ -1,5 +1,4 @@
 import { useState, useRef, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { ShieldCheck, AlertTriangle, LogIn, Users, Download, BarChart3 } from 'lucide-react'
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell, CartesianGrid,
@@ -15,7 +14,7 @@ import { DataTable } from '@/components/ui/DataTable'
 import { SearchBar } from '@/components/ui/SearchBar'
 import { Select } from '@/components/ui/Select'
 import { SkeletonCard } from '@/components/ui/Skeleton'
-import { api } from '@/api/client'
+import { actionVariant, useAuditQuery } from './lib'
 import { useThemeStore } from '@/stores/theme'
 import { formatDatetime } from '@/lib/format'
 import { piePalette, chartTooltip, axisTick, gridStroke } from '@/lib/chartColors'
@@ -34,24 +33,6 @@ const LIMIT_OPTIONS = [
   { value: '500', label: '最近 500' },
 ]
 
-function actionVariant(action: string): 'bad' | 'ok' | 'accent' | 'muted' {
-  const a = action.toLowerCase()
-  if (a.includes('fail') || a.includes('delete') || a.includes('remove')) return 'bad'
-  if (a.includes('create') || a.includes('start') || a.includes('mkdir')) return 'ok'
-  if (a.includes('login') || a.includes('update') || a.includes('stop')) return 'accent'
-  return 'muted'
-}
-
-function sinceParam(range: string): string | undefined {
-  if (range === 'today') {
-    const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString()
-  }
-  if (range === '7d') {
-    const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString()
-  }
-  return undefined
-}
-
 export default function OpsAudit() {
   const dark = useThemeStore((s) => s.resolved) === 'dark'
   const [actor, setActor] = useState('')
@@ -61,19 +42,7 @@ export default function OpsAudit() {
 
   const aiRef = useRef<PageAiAssistantHandle>(null)
 
-  const { data, isLoading } = useQuery<any>({
-    queryKey: ['audit', { actor, action, dateRange, limit }],
-    queryFn: () => {
-      const params = new URLSearchParams()
-      if (actor) params.set('actor', actor)
-      if (action) params.set('action', action)
-      params.set('limit', limit)
-      const since = sinceParam(dateRange)
-      if (since) params.set('since', since)
-      return api.get(`/audit?${params}`)
-    },
-    staleTime: 10_000,
-  })
+  const { data, isLoading } = useAuditQuery({ actor, action, dateRange, limit })
 
   const items = data?.entries ?? []
   const total = data?.total ?? 0

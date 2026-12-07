@@ -15,36 +15,17 @@ import { Button } from '@/components/ui/Button'
 import { api } from '@/api/client'
 import { useAuth } from '@/hooks/useAuth'
 import { formatDatetime } from '@/lib/format'
-
-function actionVariant(action: string): 'bad' | 'ok' | 'accent' | 'muted' {
-  const a = action.toLowerCase()
-  if (a.includes('fail') || a.includes('delete') || a.includes('remove')) return 'bad'
-  if (a.includes('create') || a.includes('start') || a.includes('mkdir')) return 'ok'
-  if (a.includes('login') || a.includes('update') || a.includes('stop')) return 'accent'
-  return 'muted'
-}
+import { actionVariant, useAuditQuery, useThreatSummary } from './lib'
 
 export default function OpsOverview() {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
   const { role } = useAuth()
   const canApprove = role === 'admin' || role === 'super'
 
-  const { data: audit, isLoading: auditLoading, error: auditError, refetch: refetchAudit } = useQuery<any>({
-    queryKey: ['audit-recent'],
-    queryFn: () => api.get(`/audit?per_page=5&since=${today.toISOString()}`),
-    staleTime: 10_000,
-  })
+  const { data: audit, isLoading: auditLoading, error: auditError, refetch: refetchAudit } =
+    useAuditQuery({ perPage: 5, dateRange: 'today' })
 
-  const { data: threat } = useQuery<any>({
-    queryKey: ['threat-summary'],
-    queryFn: () => api.get<any>('/threat-map?window=1d').then((d: any) => ({
-      attacks: d?.stats?.total_attacks ?? d?.attacks?.length ?? 0,
-      banned: d?.stats?.total_banned ?? 0,
-      normal: d?.stats?.total_normal ?? 0,
-    })).catch(() => ({ attacks: 0, banned: 0, normal: 0 })),
-    staleTime: 30_000,
-  })
+  // 与 /threat-map 页默认口径统一（3d）
+  const { data: threat } = useThreatSummary()
 
   const { data: shared } = useQuery<any>({
     queryKey: ['shared-root'],
