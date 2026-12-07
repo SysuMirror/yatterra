@@ -17,6 +17,10 @@ DB_PATH = os.environ.get("YATTERRA_PWA_ALERT_DB",
 POLL_SECONDS = max(2.0, float(os.environ.get("YATTERRA_PWA_ALERT_POLL", "15")))
 BAD_CONFIRMATIONS = max(1, int(os.environ.get("YATTERRA_PWA_ALERT_CONFIRM", "2")))
 LLM_TIMEOUT = max(0.2, float(os.environ.get("YATTERRA_PWA_ALERT_LLM_TIMEOUT", "8")))
+# 黑盒 HTTP 探活:每轮只探 PROBE_BATCH 个目标(轮换),超时 3s,失败连续
+# BAD_CONFIRMATIONS 次才告警(防抖, 与 pod-down 同一确认数)。
+PROBE_BATCH = max(1, int(os.environ.get("YATTERRA_PROBE_BATCH", "8")))
+PROBE_TIMEOUT = max(1.0, float(os.environ.get("YATTERRA_PROBE_TIMEOUT", "3")))
 MAX_TEXT = 12000
 
 
@@ -44,6 +48,14 @@ def init_db():
           repo TEXT NOT NULL, branch TEXT NOT NULL, payload TEXT NOT NULL,
           created REAL NOT NULL, claimed REAL);
         -- 通知中心已读状态:每人一份 (event_key, username), 不再全局共享
+        -- 黑盒 HTTP 探活防抖状态(target=group:web-public / group:pod-local)
+        CREATE TABLE IF NOT EXISTS probe_state (
+          target TEXT PRIMARY KEY, ok INTEGER, bad_streak INTEGER NOT NULL DEFAULT 0,
+          alerted INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL);
+        -- pod 容器 restartCount / 崩溃状态快照(pod_key=pod 名, restarts={容器:次数})
+        CREATE TABLE IF NOT EXISTS pod_restart_state (
+          pod_key TEXT PRIMARY KEY, restarts TEXT NOT NULL DEFAULT '{}',
+          updated REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS alert_read (
           event_key TEXT NOT NULL, username TEXT NOT NULL, read_at REAL NOT NULL,
           PRIMARY KEY (event_key, username));
@@ -66,8 +78,11 @@ _MAX_SCAN = max(200, int(os.environ.get("YATTERRA_ALERT_SCAN_LIMIT", "5000")))
 # 已带 title, 这里只是兜底 —— 兜底文案也要说得清是哪类事件。
 _KIND_LABELS = {
     "pod-down": "Pod 故障提醒",
+    "probe-down": "入口探活告警",
+    "pod-crash": "Pod 崩溃告警",
     "pod-recovery": "Pod 恢复通知",
     "pod-risk": "Pod 风险提醒",
+    "pod-hygiene": "Pod 资源卫生提醒",
     "deploy-webhook": "Webhook 部署提醒",
     "deploy-result": "部署结果",
     "gpu-evicted": "GPU 驱逐提醒",
@@ -361,7 +376,8 @@ def _update_alert_payload(event_key, payload):
         log.exception("alert payload backfill failed for %s", event_key)
 
 
-def notify_event(event_key, group, title, body, url="/", kind="event", extra=None):
+def notify_event(event_key, group, title, body, url="/", kind="event", extra=None,
+                 recipients=None, extra_recipients=None):
     """Generic at-most-once push channel for events raised outside this module.
 
     podwatch uses it to deliver "AI 判定高风险" alerts to a pod's members. The
@@ -370,6 +386,11 @@ def notify_event(event_key, group, title, body, url="/", kind="event", extra=Non
     again and it returns False without sending. Reuses _recipients()/_send() so
     the recipients policy and the Web Push path stay identical to pod-down
     alerts. Never raises; returns True only when this call claimed and sent it.
+
+    收件人控制(向后兼容,默认行为不变):
+    - ``extra_recipients``: 在组成员之外追加的 cc 收件人(如超管)。
+    - ``recipients``: 传集合则完全覆盖收件人(不再解析组成员)。
+    存进 alert_event.recipients 的可见性集合与实际发送目标保持一致。
     """
     try:
         init_db()
@@ -380,13 +401,42 @@ def notify_event(event_key, group, title, body, url="/", kind="event", extra=Non
         for k in ("urgency", "topic"):
             if extra.get(k) is not None:
                 stored[k] = extra[k]
-        recipients = _recipients(group)
+        if recipients is None:
+            recipients = _recipients(group)
+            if extra_recipients:
+                recipients = recipients | {str(u) for u in extra_recipients if u}
+        else:
+            recipients = {str(u) for u in recipients if u}
         if not _claim_alert(event_key, kind, group, stored, recipients):
             return False
         _send(group, title, body, url, kind, event_key, extra, recipients)
         return True
     except Exception:
         log.exception("notify_event failed for %s event %s", group, event_key)
+        return False
+
+
+def notify_everyone(event_key, title, body, url="/", kind="broadcast"):
+    """一次全员通知:通知中心人人可见,并推给所有已订阅设备。
+
+    ``event_key`` 由调用方给定,同一把钥匙只发送一次。Never raises。
+    """
+    try:
+        init_db()
+        title = _safe_text(title, 200)
+        body = _safe_text(body, 1200)
+        stored = {"title": title, "body": body, "url": url}
+        if not _claim_alert(event_key, kind, "*", stored, None):
+            return False
+        from api import push as push_mod
+        subs = push_mod._load_subs()
+        payload = {"title": title, "body": body, "url": url, "type": kind,
+                   "event_key": event_key, "urgency": "high"}
+        if subs:
+            push_mod._send_subscriptions(subs, payload)
+        return True
+    except Exception:
+        log.exception("notify_everyone failed for %s", event_key)
         return False
 
 
@@ -489,6 +539,216 @@ def observe_group(group, state):
     return False
 
 
+
+# ---------------------------------------------------------------------------
+# 黑盒 HTTP 探活 + Pod 崩溃/OOM 巡检(复用 notify_event 的推送/留痕链路)
+# ---------------------------------------------------------------------------
+_probe_cursor = {"i": 0}
+
+
+def _http_alive(url, timeout):
+    """有响应即活: 任何 HTTP 状态码(含 401/502)都算入口活着; 连接失败/超时才判死。
+
+    23xxx 公网入口在 relay nginx 有 TLS, 部分组还带 basic auth —— 401 是健康信号。
+    HTTPS 用不校验证书的 context(通配证书 + 任意端口 SNI, 不为探活引入证书依赖)。
+    """
+    import urllib.request, urllib.error, ssl
+    scheme = url.split(":", 1)[0].lower()
+    try:
+        if scheme == "https":
+            ctx = ssl._create_unverified_context()
+            urllib.request.urlopen(url, timeout=timeout, context=ctx)
+        else:
+            urllib.request.urlopen(url, timeout=timeout)
+        return True
+    except urllib.error.HTTPError:
+        return True  # 有响应 = 入口活着
+    except Exception:
+        return False
+
+
+def _probe_targets(eligible):
+    """按 groups.json 组装探活目标: (target_key, group, url) 列表。
+
+    eligible = 本轮 deployment 副本数 > 0 的组(主动停机的组不探, 防误报)。
+    公网目标走 https://PUBLIC_HOST:<web_public>; pod 内 8080 走本机 NodePort
+    (monitor 与 k3s 同机, http://127.0.0.1:<web_nodeport>/ 直达 Pod)。
+    """
+    targets = []
+    for name in eligible:
+        g = (groups.load_state().get("groups", {}) or {}).get(name, {}) or {}
+        try:
+            web_public = int(g.get("web_public") or 0)
+            nodeport = int(g.get("web_nodeport") or 0)
+        except (TypeError, ValueError):
+            continue
+        if web_public > 0:
+            targets.append((f"{name}:web-public", name,
+                            f"https://{siteconf.PUBLIC_HOST}:{web_public}/"))
+        if nodeport > 0:
+            targets.append((f"{name}:pod-local", name,
+                            f"http://127.0.0.1:{nodeport}/"))
+    return targets
+
+
+def _write_probe(target, ok, streak, alerted):
+    with _connect() as db:
+        db.execute("""INSERT INTO probe_state(target,ok,bad_streak,alerted,updated)
+          VALUES(?,?,?,?,?) ON CONFLICT(target) DO UPDATE SET ok=excluded.ok,
+          bad_streak=excluded.bad_streak, alerted=excluded.alerted, updated=excluded.updated""",
+          (target, None if ok is None else int(ok), streak, int(alerted), time.time()))
+
+
+def _observe_probe(target, group, url):
+    """单目标探活 + 防抖边沿告警(kind=probe-down), 模式与 observe_group 一致。
+
+    首轮只做基线; 上次成功→连续 BAD_CONFIRMATIONS 次失败才告警(边沿);
+    发过告警后恢复会补一条恢复通知(与 pod-down/pod-recovery 对称)。
+    """
+    ok = _http_alive(url, PROBE_TIMEOUT)
+    with _connect() as db:
+        row = db.execute("SELECT * FROM probe_state WHERE target=?", (target,)).fetchone()
+    if row is None:
+        _write_probe(target, ok, 0, 0)
+        return False
+    prev_ok = row["ok"]
+    if ok:
+        recovered = prev_ok is not None and prev_ok != 1 and int(row["alerted"] or 0) == 1
+        _write_probe(target, True, 0, 0)
+        if not recovered:
+            return False
+        title = "入口探活恢复"
+        body = f"Pod「{group}」入口探活已恢复:{url}"
+        return notify_event(f"probe-down-recovery:{target}:{int(row['updated'])}",
+                            group, title, body, "/", "probe-down",
+                            {"urgency": "normal"})
+    streak = int(row["bad_streak"]) + 1
+    edge = prev_ok == 1  # 失败边沿: 上次成功这次失败
+    if not edge or streak < BAD_CONFIRMATIONS or int(row["alerted"] or 0):
+        _write_probe(target, False, streak, int(row["alerted"] or 0))
+        return False
+    key = f"probe-down:{target}:{int(row['updated'])}"
+    title = "入口探活告警"
+    body = f"Pod「{group}」入口探活连续 {streak} 次失败(超时/拒绝连接):{url}"
+    _write_probe(target, False, streak, 1)
+    return notify_event(key, group, title, body, f"/pods/{group}", "probe-down",
+                        {"urgency": "high"})
+
+
+def run_probes(eligible, batch=None):
+    """每轮克制地探 batch 个目标(默认 PROBE_BATCH), 轮换游标在进程内存。
+
+    从失败边沿起见 _observe_probe; 任何异常都不外抛(不影响主监控)。
+    """
+    count = 0
+    try:
+        targets = _probe_targets(eligible)
+        n = int(batch or PROBE_BATCH)
+        if not targets:
+            return 0
+        start = _probe_cursor["i"]
+        for i in range(start, start + n):
+            t = targets[i % len(targets)]
+            try:
+                count += int(_observe_probe(*t))
+            except Exception:
+                log.exception("probe failed for %s", t[0])
+        _probe_cursor["i"] = (start + n) % len(targets)
+    except Exception:
+        log.exception("probe round failed")
+    return count
+
+
+def _pod_group(pod_name, group_names):
+    for n in group_names:
+        if pod_name.startswith(f"group-{n}-"):
+            return n
+    return None
+
+
+def _container_reason(cs):
+    """容器当前崩溃原因描述(None = 无异常)。"""
+    waiting = ((cs.get("waiting") or {}) if isinstance(cs.get("waiting"), dict) else {})
+    last = ((cs.get("lastState") or {}) if isinstance(cs.get("lastState"), dict) else {})
+    terminated = last.get("terminated") or {}
+    if not isinstance(terminated, dict):
+        terminated = {}
+    if waiting.get("reason") == "CrashLoopBackOff":
+        return "CrashLoopBackOff"
+    if terminated.get("reason") == "OOMKilled":
+        return "OOMKilled(上次退出)"
+    if terminated.get("reason"):
+        return str(terminated.get("reason"))
+    return None
+
+
+def _check_pod_crashes():
+    """对比上一轮 pods 快照: restartCount 增长 / CrashLoopBackOff / OOMKilled → 边沿告警。
+
+    一次 kubectl get pods -o json 拉全 namespace; 首轮只建基线不告警;
+    事件 key 含新 restartCount, 同一次重启只发一条(留痕 at-most-once)。
+    """
+    count = 0
+    try:
+        r = groups.kubectl("get", "pods", "-o", "json", check=False)
+        if r.returncode != 0:
+            log.warning("pod crash check skipped: kubectl failed: %s", (r.stderr or "")[:200])
+            return 0
+        items = (json.loads(r.stdout or "{}").get("items")) or []
+        group_names = list((groups.load_state().get("groups", {}) or {}).keys())
+        now = time.time()
+        with _connect() as db:
+            rows = {r2["pod_key"]: r2 for r2 in db.execute("SELECT * FROM pod_restart_state")}
+        for it in items:
+            try:
+                meta = it.get("metadata") or {}
+                pod_name = str(meta.get("name") or "")
+                if not pod_name:
+                    continue
+                group = _pod_group(pod_name, group_names)
+                if not group:
+                    continue
+                statuses = (it.get("status") or {}).get("containerStatuses") or []
+                cur = {}
+                notes = []
+                for cs in statuses:
+                    cname = str(cs.get("name") or "?")
+                    rc = int(cs.get("restartCount") or 0)
+                    cur[cname] = rc
+                    reason = _container_reason(cs)
+                    if reason:
+                        notes.append((cname, rc, reason))
+                old = rows.get(pod_name)
+                old_restarts = {}
+                if old is not None:
+                    try:
+                        old_restarts = json.loads(old["restarts"]) or {}
+                    except (TypeError, ValueError):
+                        old_restarts = {}
+                events = []  # (cname, old_rc, new_rc, reason)
+                for cname, rc, reason in notes:
+                    if rc > int(old_restarts.get(cname, 0) or 0) or old_restarts.get(cname) is None and reason:
+                        events.append((cname, int(old_restarts.get(cname, 0) or 0), rc, reason))
+                for cname, orc, nrc, reason in events:
+                    key = f"pod-crash:{pod_name}:{cname}:{nrc}"
+                    detail = f"restartCount {orc}→{nrc}"
+                    body = (f"Pod「{group}」容器 {cname} 异常重启({detail}"
+                            + (f", 状态: {reason}" if reason else "") + ")")
+                    if notify_event(key, group, "Pod 崩溃告警", body,
+                                    f"/pods/{group}", "pod-crash", {"urgency": "high"}):
+                        count += 1
+                with _connect() as db:
+                    db.execute("""INSERT INTO pod_restart_state(pod_key,restarts,updated)
+                      VALUES(?,?,?) ON CONFLICT(pod_key) DO UPDATE SET
+                      restarts=excluded.restarts, updated=excluded.updated""",
+                      (pod_name, json.dumps(cur, ensure_ascii=False), now))
+            except Exception:
+                log.exception("pod crash parse failed for one pod")
+    except Exception:
+        log.exception("pod crash check failed")
+    return count
+
+
 def _cleanup_old_events():
     """清理已读且 claimed 超过保留期的通知中心留痕,never-raise。
 
@@ -513,12 +773,25 @@ def monitor_once():
     _cleanup_old_events()
     names = list((groups.load_state().get("groups", {}) or {}).keys())
     count = 0
+    eligible = []  # 副本数>0 的组, 供 HTTP 探活用(停机组不探防误报)
     for name in names:
         try:
             state = lifecycle.group_state(name, fresh=True)
             count += int(observe_group(name, state))
+            if isinstance(state, dict) and state.get("ok") and int(state.get("replicas") or 0) > 0:
+                eligible.append(name)
         except Exception:
             log.exception("monitor failed for %s", name)
+    # 黑盒 HTTP 探活(公网 23xxx + pod 8080 NodePort, 每轮限量轮换)与
+    # Pod 崩溃/OOM 边沿告警; 都不外抛, 不影响上面的 Pod 存活监控。
+    try:
+        count += int(run_probes(eligible))
+    except Exception:
+        log.exception("http probe checks failed")
+    try:
+        count += int(_check_pod_crashes())
+    except Exception:
+        log.exception("pod crash checks failed")
     # Host-level checks (disk/swap/GPU temp/fleet/daemon liveness) ride the same
     # root daemon so there is still exactly one alert pipeline; never fatal to
     # the Pod monitoring above.

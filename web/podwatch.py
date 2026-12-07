@@ -782,6 +782,62 @@ def _risk_event_key(pod, risk, summary):
     return "pod-risk:" + pod + ":" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
 
 
+def _super_users():
+    """超管用户名集合(role == "super");失败返回空集,不影响主流程。
+
+    超管对所有 pod 是 owner 但不在成员集里, 高危/卫生告警 cc 他们,
+    不在该组的 Mony 也能收到。
+    """
+    try:
+        import users
+        return {u["username"] for u in users.list_users()
+                if u.get("role") == "super"}
+    except Exception as e:
+        log.warning("podwatch: cannot list super users: %s", e)
+        return set()
+
+
+def _hyg_event_key(pod):
+    """Hygiene dedup token: pod + UTC 日期桶。
+
+    与 _risk_event_key 的永久 at-most-once 不同, hygiene 是周期性巡检
+    (6h 一轮), 同一问题长期存在应该能每天重提醒一次 → 把日期桶拼进
+    key, 实现 24h 冷却(同一自然日内只发一次)。
+    """
+    return f"pod-hygiene:{pod}:{int(time.time() // 86400)}"
+
+
+def _notify_hygiene(pod, hyg):
+    """Push hygiene findings to super admins via pwa_alerts (kind=pod-hygiene).
+
+    只发超管(资源卫生是平台容量问题, 不是某个组的事); 复用 notify_event 的
+    at-most-once 认领, event_key 带日期桶 → 24h 冷却。Never raises。
+    """
+    try:
+        import pwa_alerts
+        findings = list(hyg.get("findings") or [])
+        if not findings:
+            return False
+        key = _hyg_event_key(pod)
+        title = f"Pod「{pod}」资源卫生提醒"
+        body = "资源卫生检查发现以下问题:\n" + "\n".join(
+            f"- {f}" for f in findings[:6])
+        home_mb = int(hyg.get("home_mb") or 0)
+        if home_mb:
+            body += f"\nhome 目录总量: {home_mb // 1024}GB"
+        sent = pwa_alerts.notify_event(key, pod, title, body,
+                                        _RISK_URL.format(pod=pod),
+                                        kind="pod-hygiene",
+                                        recipients=_super_users())
+        if sent:
+            log.info("podwatch: hygiene alert sent for %s (%s, %d findings)",
+                     pod, key, len(findings))
+        return bool(sent)
+    except Exception as e:
+        log.warning("podwatch: hygiene notify failed for %s: %s", pod, e)
+        return False
+
+
 def _notify_risk(pod, risk, summary, proposed=0):
     """Push a high-risk change to the pod's members via pwa_alerts.
 
@@ -800,7 +856,8 @@ def _notify_risk(pod, risk, summary, proposed=0):
         if proposed:
             body = f"{body}\n\n已生成 {proposed} 条待审批处置建议，请前往审批队列确认。"
             url = _SUGGEST_URL
-        sent = pwa_alerts.notify_event(key, pod, title, body, url, kind="pod-risk")
+        sent = pwa_alerts.notify_event(key, pod, title, body, url, kind="pod-risk",
+                                       extra_recipients=_super_users())
         if sent:
             log.info("podwatch: risk alert sent for %s (%s, %d suggestions)",
                      pod, key, proposed)
@@ -1305,6 +1362,8 @@ def _scan_one_locked(pod, force):
             if hyg is not None:
                 prof["hyg_ts"] = time.time()
                 prof["hygiene"] = hyg
+                if hyg.get("findings"):
+                    _notify_hygiene(pod, hyg)
     except Exception:
         pass
     hyg_lines = _hygiene_lines(prof)

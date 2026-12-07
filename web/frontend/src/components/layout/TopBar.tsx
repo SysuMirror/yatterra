@@ -133,6 +133,7 @@ export default function TopBar() {
     { label: '故障', kind: 'pod-down' },
     { label: '恢复', kind: 'pod-recovery' },
     { label: '风险', kind: 'pod-risk' },
+    { label: '卫生', kind: 'pod-hygiene' },
     { label: '部署', kind: 'deploy-result' },
     { label: '压力', kind: 'pressure' },
     { label: '审批', kind: 'approval-pending' },

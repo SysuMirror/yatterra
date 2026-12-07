@@ -131,6 +131,7 @@ export default function Profile() {
     { kind: 'pod-down', label: '故障告警' },
     { kind: 'pod-recovery', label: '恢复通知' },
     { kind: 'pod-risk', label: '风险提醒' },
+    { kind: 'pod-hygiene', label: '资源卫生' },
     { kind: 'deploy-result', label: '部署结果' },
     { kind: 'pressure', label: '主机压力' },
     { kind: 'approval-pending', label: '审批待审' },
