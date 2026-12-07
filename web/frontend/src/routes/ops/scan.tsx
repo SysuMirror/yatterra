@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ShieldAlert, ShieldCheck, ScanSearch, RefreshCw, Swords, Search,
@@ -9,6 +10,7 @@ import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { MetricCard } from '@/components/domain/MetricCard'
+import { SeverityCards } from '@/components/domain/SeverityCards'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -109,7 +111,7 @@ function StaticPanel() {
 
   // 对单个 Pod 立即跑一次 podwatch 巡检（含 L2/L3 LLM 安全审查）。
   const reviewPod = useMutation({
-    mutationFn: (pod: string) => api.post(`/security/review/${encodeURIComponent(pod)}`, {}),
+    mutationFn: (pod: string) => api.post(`/pods/${encodeURIComponent(pod)}/profile/scan`, {}),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['scan-findings'] })
       qc.invalidateQueries({ queryKey: ['scan-overview'] })
@@ -149,12 +151,7 @@ function StaticPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <MetricCard icon={<ShieldAlert size={18} />} label="严重" value={bySev.critical ?? 0} color="bad" />
-        <MetricCard icon={<AlertTriangle size={18} />} label="高危" value={bySev.high ?? 0} color="warn" />
-        <MetricCard icon={<Radar size={18} />} label="中危" value={bySev.medium ?? 0} color="accent" />
-        <MetricCard icon={<ShieldCheck size={18} />} label="低危" value={bySev.low ?? 0} color="ok" />
-      </div>
+      <SeverityCards bySev={bySev} />
 
       <Card padding="md">
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -383,9 +380,10 @@ function PatrolPanel() {
   })
 
   const scanPod = useMutation({
-    mutationFn: (pod: string) => api.post(`/security/patrol/${encodeURIComponent(pod)}/scan`, {}),
+    mutationFn: (pod: string) => api.post(`/pods/${encodeURIComponent(pod)}/profile/scan`, {}),
     onSuccess: () => {
-      // 后台线程跑,延迟刷新
+      // 端点为同步执行，立即刷新一次，再延迟兜底刷新
+      qc.invalidateQueries({ queryKey: ['patrol'] })
       setTimeout(() => qc.invalidateQueries({ queryKey: ['patrol'] }), 15_000)
     },
   })
@@ -418,6 +416,7 @@ function PatrolPanel() {
         <div className="space-y-3">
           {pods.map((p: any) => (
             <Card key={p.pod} padding="none">
+              <Link to={`/pods/${encodeURIComponent(p.pod)}`} className="block hover:bg-black/[0.02] transition-colors">
               <div className="p-4">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-ink">{p.pod}</span>
@@ -430,7 +429,13 @@ function PatrolPanel() {
                   {p.hygiene.length === 0 && <Badge variant="ok" dot>卫生 OK</Badge>}
                   <div className="ml-auto flex items-center gap-2">
                     {p.last_scan && <span className="text-xs text-muted">{formatDatetime(p.last_scan)}</span>}
-                    <Button variant="ghost" size="sm" disabled={scanPod.isPending} onClick={() => scanPod.mutate(p.pod)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={scanPod.isPending}
+                      title="对该 Pod 立即跑一次巡检"
+                      onClick={(e) => { e.preventDefault(); e.stopPropagation(); scanPod.mutate(p.pod) }}
+                    >
                       <ScanSearch size={14} className="mr-1" />立即巡检
                     </Button>
                   </div>
@@ -461,6 +466,7 @@ function PatrolPanel() {
                   </div>
                 )}
               </div>
+              </Link>
             </Card>
           ))}
         </div>
@@ -580,12 +586,7 @@ function ArtexPanel() {
         ))}
       </Card>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <MetricCard icon={<ShieldAlert size={18} />} label="严重" value={bySev.critical ?? 0} color="bad" />
-        <MetricCard icon={<AlertTriangle size={18} />} label="高危" value={bySev.high ?? 0} color="warn" />
-        <MetricCard icon={<Radar size={18} />} label="中危" value={bySev.medium ?? 0} color="accent" />
-        <MetricCard icon={<ShieldCheck size={18} />} label="低危" value={bySev.low ?? 0} color="ok" />
-      </div>
+      <SeverityCards bySev={bySev} />
 
       <Card padding="md">
         <div className="text-sm font-medium text-ink mb-3 flex items-center gap-2">

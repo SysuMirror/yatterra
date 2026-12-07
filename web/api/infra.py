@@ -11,7 +11,6 @@ from middleware.error_handler import not_found, bad_request
 
 import siteconf
 import host_health, remote_hosts, metrics
-import cpu_stats
 import cgroup_stats
 import kvcache
 import gpu_stats
@@ -105,6 +104,18 @@ def infra_gpu():
     return jsonify(gpu_stats.gpu_stats())
 
 
+@infra_bp.route("/maintenance", methods=["GET"])
+@require_auth()
+def infra_maintenance():
+    """Upcoming host reboots caused by a NVIDIA kernel module update.
+
+    Any logged-in user can read this. The console banner and the notification
+    centre both come from the same state file.
+    """
+    import module_reboot
+    return jsonify({"windows": module_reboot.public_windows()})
+
+
 @infra_bp.route("/remote-hosts", methods=["GET"])
 @require_auth("infra.host.view")
 def infra_remote_hosts():
@@ -117,13 +128,6 @@ def infra_remote_hosts():
 def infra_metrics():
     """System metrics snapshot."""
     return jsonify(metrics.metrics_snapshot())
-
-
-@infra_bp.route("/cpu-stats", methods=["GET"])
-@require_auth("infra.host.view")
-def infra_cpu_stats():
-    """CPU stats including per-group resource usage."""
-    return jsonify(cpu_stats.cpu_stats())
 
 
 def _parse_cpu_q(s):

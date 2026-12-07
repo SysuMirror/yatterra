@@ -77,40 +77,6 @@ def scan_findings():
         limit=limit, offset=offset))
 
 
-@security_bp.route("/scopes", methods=["GET"])
-@require_auth(min_role="super")
-def scan_scopes():
-    """按 scope（Pod / platform / host）聚合，供前端「按 Pod 筛选」下拉。"""
-    return jsonify({"scopes": scan_svc.scope_summary(),
-                    "categories": scan_svc.category_summary(),
-                    "labels": scan_svc.CATEGORIES})
-
-
-@security_bp.route("/scans", methods=["GET"])
-@require_auth(min_role="super")
-def scan_kinds():
-    """可跑的巡检层（code/files/k8s/host）。"""
-    return jsonify({"kinds": [{"id": k, "label": v} for k, v in {
-        "code": "代码/配置文本", "files": "文件/权限", "k8s": "集群清单", "host": "主机配置"
-    }.items() if k in scan_svc.SCANS]})
-
-
-@security_bp.route("/review/<pod>", methods=["POST"])
-@require_auth(min_role="super")
-def scan_review_pod(pod):
-    """对单个 Pod 立即跑一次 podwatch 巡检（含 L2/L3 安全审查，force）。"""
-    import re
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", pod or ""):
-        return jsonify({"error": "非法 Pod 名"}), 400
-    import podwatch
-    res = podwatch.scan_one(pod, force=True)
-    if res is None:
-        return jsonify({"error": "该 Pod 无可扫描的 home 目录"}), 404
-    audit.record("api_scan_review", detail=f"pod={pod} sec={bool(res.get('sec'))}",
-                 actor=current_username() or "unknown")
-    return jsonify({"ok": True, "result": res})
-
-
 @security_bp.route("/scan", methods=["POST"])
 @require_auth(min_role="super")
 def scan_run():
@@ -359,12 +325,6 @@ def artex_findings_stats():
     return _artex_guard(lambda: jsonify(artex_svc.findings_stats()))
 
 
-@security_bp.route("/artex/findings/<fid>", methods=["GET"])
-@require_auth(min_role="super")
-def artex_finding_detail(fid):
-    return _artex_guard(lambda: jsonify(artex_svc.finding_detail(fid)))
-
-
 # ── 巡检总览（podwatch 画像 + 进程 + 资源卫生）──────────────────────
 @security_bp.route("/patrol", methods=["GET"])
 @require_auth(min_role="super")
@@ -411,19 +371,3 @@ def patrol_overview():
     flagged = [p for p in out if p["hygiene"]]
     out.sort(key=lambda p: -(p["home_mb"] or 0))
     return jsonify({"pods": out, "flagged": len(flagged)})
-
-
-@security_bp.route("/patrol/<path:pod>/scan", methods=["POST"])
-@require_auth(min_role="super")
-def patrol_scan_pod(pod):
-    """对单个 Pod 立即强制一次 podwatch 巡检（后台线程,含 LLM 审查）。"""
-    import threading
-
-    def _bg():
-        try:
-            import podwatch
-            podwatch.scan_one(pod, force=True)
-        except Exception:
-            pass
-    threading.Thread(target=_bg, daemon=True).start()
-    return jsonify({"ok": True, "pod": pod})
