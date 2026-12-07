@@ -158,6 +158,13 @@ def start(username: str, page: str, question: str, messages: list,
         status = "done"
         error_brief = ""
         gen = None
+        # per-pod 用量维度: 本 run 的 LLM 调用统一带上 pod 名(经 contextvar
+        # 透传到 llm.record)。pod_ide 显式带 pod; 普通 pod 页助手 page 形如
+        # "pod:<name>"。整个 worker 是新线程, 在入口 set 即覆盖全链路。
+        import llm_usage
+        _pod = pod or (page.split(":", 1)[1].strip() if page.startswith("pod:")
+                       and ":" in page else "")
+        _pod_token = llm_usage.use_pod(_pod)
         try:
             if page == "pod_ide" and pod:
                 # Web IDE 走专用 harness(ide_agent): pod_bash/暂存 edit/
@@ -189,6 +196,7 @@ def start(username: str, page: str, question: str, messages: list,
             run.add({"type": "error", "data": f"AI 任务失败: {error_brief}"})
             status = "error"
         finally:
+            llm_usage.reset_pod(_pod_token)
             try:
                 if run.stop_event.is_set() and status == "done":
                     status = "stopped"

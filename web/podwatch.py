@@ -441,9 +441,14 @@ def _proc_step(pod, prof):
 
 
 # ── 资源卫生检查 ────────────────────────────────────────────────
-def _hygiene(root):
-    """Deterministic home-usage check (du + find), no LLM. Returns a dict
-    {ts, home_mb, top:[(name,mb)], findings:[...]} or None on failure."""
+def _hygiene(root, pod=None):
+    """Deterministic home-usage check, no LLM. Returns a dict
+    {ts, home_mb, top:[(name,mb)], findings:[...]} or None on failure.
+
+    home 总量优先读 usage_meter 的存储快照（全平台唯一采样源，1h 一刷；
+    见 usage_store.read_storage_snapshot），拿不到（缺文件/过期/无该组）才
+    自己 du 兜底。快照只有 home 总量，子目录 top/.cache 检查仅兜底路径才有。
+    """
     def _run(args):
         try:
             r = subprocess.run(args, capture_output=True, text=True,
@@ -451,26 +456,40 @@ def _hygiene(root):
             return r.stdout if r.returncode == 0 else ""
         except Exception:
             return ""
-    # one du call: home total + first-level children (incl. .cache).
-    # NB: plain `du root root/*` collapses children into the parent total —
-    # --max-depth=1 is what actually emits one line per immediate child.
-    out = _run(["du", "-m", "--max-depth=1", "--", root])
     sizes = {}
-    for ln in out.splitlines():
-        mb, _, path = ln.partition("\t")
+    home_mb = None
+    if pod:
         try:
-            sizes[os.path.relpath(path, root) or "."] = int(mb)
-        except ValueError:
-            continue
-    if not sizes:
-        return None
-    home_mb = sizes.get(".", 0)
+            import usage_store
+            snap = usage_store.read_storage_snapshot() or {}
+            rec = snap.get(pod)
+            if isinstance(rec, dict) and "home" in rec:
+                home_mb = int(float(rec.get("home") or 0) * 1024)
+        except Exception:
+            home_mb = None
+    if home_mb is None:
+        # fallback: one du call: home total + first-level children (incl.
+        # .cache). NB: plain `du root root/*` collapses children into the
+        # parent total — --max-depth=1 is what actually emits one line per
+        # immediate child.
+        out = _run(["du", "-m", "--max-depth=1", "--", root])
+        for ln in out.splitlines():
+            mb, _, path = ln.partition("\t")
+            try:
+                sizes[os.path.relpath(path, root) or "."] = int(mb)
+            except ValueError:
+                continue
+        if not sizes:
+            return None
+        home_mb = sizes.get(".", 0)
     top = sorted(((k, v) for k, v in sizes.items() if k != "."),
                  key=lambda x: -x[1])[:5]
     findings = []
     if home_mb >= _HYG_HOME_GB * 1024:
-        findings.append(f"home 目录总量 {home_mb // 1024}GB（阈值 {_HYG_HOME_GB}GB），"
-                        f"大头: " + ", ".join(f"{k} {v // 1024}G" for k, v in top[:3]))
+        msg = f"home 目录总量 {home_mb // 1024}GB（阈值 {_HYG_HOME_GB}GB）"
+        if top:
+            msg += "，大头: " + ", ".join(f"{k} {v // 1024}G" for k, v in top[:3])
+        findings.append(msg)
     cache_mb = sizes.get(".cache", 0)
     if cache_mb >= _HYG_CACHE_GB * 1024:
         findings.append(f".cache {cache_mb // 1024}GB（阈值 {_HYG_CACHE_GB}GB，"
@@ -615,6 +634,18 @@ def _analyze(pod, ctx):
     composed summary, and ``actions`` is the LLM's list of *candidate* remedy
     commands (unvalidated — the caller runs them through _validate_remedy).
     """
+    # per-caller 日配额(YATTERRA_LLM_DAILY_PODWATCH, 默认 0 不限): 超限降级
+    # —— 跳过本轮 LLM 分析, 画像维持上一版, 下一轮 sweep 自动重试。
+    try:
+        import llm_usage
+        _ok, _used, _limit = llm_usage.check_caller_quota("podwatch")
+        if not _ok:
+            log.warning("podwatch: caller quota exceeded for %s (%d/%d), skip analyze",
+                        pod, _used, _limit)
+            return None, None, "", "", []
+        _pod_token = llm_usage.use_pod(pod)
+    except Exception:
+        _pod_token = None
     try:
         import llm
         content = llm.chat(
@@ -625,6 +656,13 @@ def _analyze(pod, ctx):
     except Exception as e:
         log.warning("podwatch: LLM failed for %s: %s", pod, e)
         return None, None, "", "", []
+    finally:
+        if _pod_token is not None:
+            try:
+                import llm_usage
+                llm_usage.reset_pod(_pod_token)
+            except Exception:
+                pass
     if not content:
         return None, None, "", "", []
     data = _parse_json(content)
@@ -995,6 +1033,26 @@ def _useful(v):
     return len(s) >= 2 and s.lower() not in _PLACEHOLDER
 
 
+def deep_notes_text(prof, limit=600):
+    """Render prof["deep_notes"] for consumers (画像 md / insight / patrol API).
+
+    _deep_scan 落盘的是一段中文结论文本（≤4000 字符）；历史上写而不读，
+    这里给出统一读取口。防御性兼容 list（取前 3 条）。Returns "" when
+    absent / unusable, never raises.
+    """
+    try:
+        dn = (prof or {}).get("deep_notes")
+        if isinstance(dn, str):
+            s = dn.strip()
+        elif isinstance(dn, list):
+            s = "\n".join(str(x).strip() for x in dn[:3] if str(x).strip())
+        else:
+            return ""
+        return s[:limit]
+    except Exception:
+        return ""
+
+
 def _render_md(prof):
     lines = [f"# 项目画像: {prof.get('pod', '?')}", ""]
     if _useful(prof.get("purpose")):
@@ -1021,6 +1079,9 @@ def _render_md(prof):
     if hyg.get("findings"):
         lines.append(f"- **资源卫生**: home {int(hyg.get('home_mb', 0)) // 1024}GB — "
                      + "; ".join(hyg["findings"][:3]))
+    dn = deep_notes_text(prof)
+    if dn:
+        lines.append(f"- **深度巡检**: {dn}")
     hist = prof.get("changes") or []
     if hist:
         lines += ["", "## 最近变更历史", ""]
@@ -1066,6 +1127,9 @@ def _insight_content(prof):
     if hyg.get("findings"):
         out.append(f"【资源卫生】home {int(hyg.get('home_mb', 0)) // 1024}GB — "
                    + "；".join(hyg["findings"][:3]))
+    dn = deep_notes_text(prof, 400)
+    if dn:
+        out.append("【深度巡检】" + dn.replace("\n", " "))
     return "\n".join(out) or (prof.get("last_change_summary") or "暂无信息")
 
 
@@ -1358,7 +1422,7 @@ def _scan_one_locked(pod, force):
         proc_lines, proc_alert = [], False
     try:
         if time.time() - float(prof.get("hyg_ts") or 0) >= _HYG_INTERVAL:
-            hyg = _hygiene(root)
+            hyg = _hygiene(root, pod)
             if hyg is not None:
                 prof["hyg_ts"] = time.time()
                 prof["hygiene"] = hyg

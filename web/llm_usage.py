@@ -6,12 +6,14 @@ Data stored in /opt/yatterra/llm_usage.json (root 600, atomic write).
 Indexes:
   _day_index: {date: {user: {prompt,completion,total,calls}}}
   _component_index: {date: {component: {prompt,completion,total,calls}}}
+  _pod_index: {date: {pod: {prompt,completion,total,calls}}}
 
 Auto-prunes: keeps last 30 days of daily indexes, last 500 individual calls.
 """
 import json
 import os
 import threading
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 import siteconf
@@ -32,6 +34,32 @@ DAILY_TOKEN_LIMIT = int(os.environ.get("LLM_DAILY_TOKEN_LIMIT", "5000000") or 0)
 GUEST_DAILY_TOKEN_LIMIT = int(os.environ.get("LLM_GUEST_DAILY_TOKEN_LIMIT", "30000") or 0)
 
 _lock = threading.Lock()
+
+# ── per-pod 维度(contextvar 透传) ─────────────────────────────
+# pod 名从调用入口(api/ai.py、page_ai_runs、podwatch)经 contextvar 一路
+# 透到 llm.py 的 record(),避免在 chat/stream_chat*/ai_service/ide_agent 的
+# 每一层都加形参。线程内 set 对后续整条调用链可见(后台 run worker 是新起
+# 线程, 在线程入口 set 即可)。
+_pod_ctx: ContextVar = ContextVar("llm_pod", default="")
+
+
+def current_pod() -> str:
+    """读取当前调用链绑定的 pod 名(未绑定返回 "")。"""
+    return str(_pod_ctx.get() or "")
+
+
+def use_pod(pod) -> object:
+    """在当前上下文绑定 pod 名(截断到 64, 与 api 侧一致); 返回 reset token。"""
+    return _pod_ctx.set(str(pod or "").strip()[:64])
+
+
+def reset_pod(token) -> None:
+    """恢复 use_pod 之前的 pod 绑定(配合 try/finally 使用)。"""
+    try:
+        _pod_ctx.reset(token)
+    except Exception:
+        _pod_ctx.set("")
+
 
 
 def _today():
@@ -69,7 +97,7 @@ def _add_to_bucket(bucket, prompt, completion):
 def _prune_days(data, max_days=MAX_DAYS):
     """Remove daily/component index entries older than max_days."""
     cutoff = (datetime.utcnow() - timedelta(days=max_days)).strftime("%Y-%m-%d")
-    for key in ("_day_index", "_component_index"):
+    for key in ("_day_index", "_component_index", "_pod_index"):
         idx = data.get(key, {})
         old = [d for d in idx if d < cutoff]
         for d in old:
@@ -83,15 +111,22 @@ def _prune_calls(data, max_calls=MAX_CALLS):
         data["calls"] = calls[-max_calls:]
 
 
-def record(user, component, provider_id, model, prompt_tokens, completion_tokens):
-    """Record one LLM call's usage. Updates calls list and daily/component indexes."""
+def record(user, component, provider_id, model, prompt_tokens, completion_tokens,
+           pod=None):
+    """Record one LLM call's usage.
+
+    Updates calls list and daily/component/pod indexes. ``pod`` 可选(默认空,
+    兼容旧调用方);为空时该次调用不进 _pod_index, calls 条目也不带 pod 字段,
+    旧 JSON 数据无需迁移即可继续读。
+    """
     with _lock:
         data = _load()
         total = prompt_tokens + completion_tokens
         day = _today()
+        pod = (str(pod or "").strip()[:64]) if pod else ""
 
         # Append to calls
-        data.setdefault("calls", []).append({
+        entry = {
             "ts": datetime.utcnow().isoformat(),
             "user": user or "system",
             "component": component or "unknown",
@@ -100,7 +135,10 @@ def record(user, component, provider_id, model, prompt_tokens, completion_tokens
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total,
-        })
+        }
+        if pod:
+            entry["pod"] = pod
+        data.setdefault("calls", []).append(entry)
 
         # Update day_index
         di = data.setdefault("_day_index", {})
@@ -111,6 +149,12 @@ def record(user, component, provider_id, model, prompt_tokens, completion_tokens
         ci = data.setdefault("_component_index", {})
         comp_bucket = ci.setdefault(day, {})
         _add_to_bucket(comp_bucket.setdefault(component or "unknown", {}), prompt_tokens, completion_tokens)
+
+        # Update pod_index(仅有 pod 维度的调用)
+        if pod:
+            pi = data.setdefault("_pod_index", {})
+            pod_bucket = pi.setdefault(day, {})
+            _add_to_bucket(pod_bucket.setdefault(pod, {}), prompt_tokens, completion_tokens)
 
         # Prune and save
         _prune_days(data)
@@ -134,6 +178,15 @@ def component_summary(days=7):
     ci = data.get("_component_index", {})
     cutoff = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
     return {d: v for d, v in ci.items() if d >= cutoff}
+
+
+def pod_summary(days=7):
+    """Return {date: {pod: {prompt,completion,total,calls}}} for last N days."""
+    with _lock:
+        data = _load()
+    pi = data.get("_pod_index", {})
+    cutoff = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    return {d: v for d, v in pi.items() if d >= cutoff}
 
 
 def top_users(days=7, limit=20):
@@ -233,6 +286,47 @@ def check_quota(user, limit=None, role=None):
         return used < limit, used, limit
     except Exception:
         return True, 0, limit
+
+
+# ── per-caller(component)日配额 ────────────────────────────────
+# 每个 caller 一个 env 可配的日 token 上限, 超限由调用方决定拒绝或降级。
+# env 值 <= 0 或未设置(默认 0)表示该 caller 不限额 —— 生产默认不改变现状,
+# 需要时用 env 打开。
+CALLER_DAILY_LIMIT_ENV = {
+    "podwatch": "YATTERRA_LLM_DAILY_PODWATCH",
+    "insight": "YATTERRA_LLM_DAILY_INSIGHT",
+    "page_ai_run": "YATTERRA_LLM_DAILY_PAGEAI_RUN",
+}
+
+
+def caller_daily_limit(component):
+    """Return the env-configured daily token limit for a caller (0 = unlimited)."""
+    env_name = CALLER_DAILY_LIMIT_ENV.get(component or "")
+    if not env_name:
+        return 0
+    try:
+        return int(os.environ.get(env_name, "0") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def check_caller_quota(component):
+    """Return ``(ok, used, limit)`` for a caller(component)'s *today* token usage.
+
+    与 check_quota 同样的约定: limit <= 0 或未知 caller 表示不检查; 任何内部
+    异常都按"放行"处理, 用量统计问题绝不阻塞真实流量。
+    """
+    try:
+        limit = caller_daily_limit(component)
+        if not component or not limit or limit <= 0:
+            return True, 0, limit
+        with _lock:
+            data = _load()
+        bucket = (data.get("_component_index", {}).get(_today(), {}) or {}).get(component) or {}
+        used = bucket.get("total", 0)
+        return used < limit, used, limit
+    except Exception:
+        return True, 0, 0
 
 
 def recent_calls(n=50):

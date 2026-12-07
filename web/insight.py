@@ -645,6 +645,18 @@ def _compute_one(page, force=False):
         hint = PROMPT_HINTS.get(page, _DEFAULT_PROMPT)
     prompt = f"{hint}\n\n数据:\n{ctx}"
 
+    # per-caller 日配额(YATTERRA_LLM_DAILY_INSIGHT, 默认 0 不限): 超限降级
+    # —— 本页不生成 AI 摘要, 缓存过期后返回 None(前端显示无摘要)。
+    try:
+        import llm_usage
+        _ok, _used, _limit = llm_usage.check_caller_quota("insight")
+        if not _ok:
+            log.warning("insight: caller quota exceeded (%d/%d), skip %s",
+                        _used, _limit, page)
+            return None
+    except Exception:
+        pass
+
     try:
         import ai_service
         content = ai_service.analyze_text(prompt, task="summarize", user="insight-bot",
