@@ -1,11 +1,11 @@
 # 安装指南（简体中文）
 
-[English](install.md) · [简体中文](install.zh.md) · [繁體中文（香港）](install.hk.md)
+[English](install.zh.md) · [简体中文](install.zh.md) · [繁體中文（香港）](install.hk.md)
 
 生产部署 YatTerra 的端到端 walkthrough。参考拓扑是一个**平台节点**、一个**中继机**（公网）和任意数量的 **agent 节点** —— 但你可以先只装平台节点，其余的以后再加；每个部分都可以优雅降级。
 
-- 配置参考：[configuration.md](configuration.md)
-- 装完之后：[operations.md](operations.md)
+- 配置参考：[配置参考](configuration.zh.md)
+- 装完之后：[运维指南](operations.zh.md)
 
 ---
 
@@ -25,7 +25,7 @@
 ### 中继机（可选但推荐）
 
 - 任意小型公网 VM。它跑 `frps` 和一个 nginx 反向代理；它**不**跑 YatTerra。
-- 在你计划暴露的端口范围上开入站 TCP（见 [configuration.md](configuration.md#端口算术)）。
+- 在你计划暴露的端口范围上开入站 TCP（见 [配置参考](configuration.zh.md#端口算术)）。
 - 没有中继机时，所有组端点只在局域网可用 —— 其余一切照常。
 
 ### 可选
@@ -63,7 +63,7 @@ kubectl get nodes    # 应显示 `platform` Ready
 
 控制面期望 MySQL、Redis、Qdrant 和 MinIO 在集群内可达。用你喜欢的任何方式部署到 `YATTERRA_INFRA_NS` 命名空间（Helm、manifest、带 NodePort 的 docker-compose……）。硬性要求只有：
 
-- 凭证与 `.env` 匹配（见 [configuration.md](configuration.md)），
+- 凭证与 `.env` 匹配（见 [配置参考](configuration.zh.md)），
 - Service 名能从 `YATTERRA_GROUP_NS` 命名空间解析，
 - 若用自带布局，数据放 `YATTERRA_DB_DATA_ROOT` / `YATTERRA_MINIO_DATA_ROOT`（hostPath）之下。
 
@@ -77,7 +77,7 @@ sudo systemctl enable --now \
     yatterra-node-label-sync.timer yatterra-req-estimator
 ```
 
-最小可用集是 `yatterra-web` + `yatterra-fleet-sampler`。其余按需加 —— 每个 unit 相互独立，都在 [operations.md](operations.md#后台服务) 有文档。
+最小可用集是 `yatterra-web` + `yatterra-fleet-sampler`。其余按需加 —— 每个 unit 相互独立，都在 [运维指南](operations.zh.md#后台服务) 有文档。
 
 ### 2.4 组镜像
 
@@ -160,4 +160,4 @@ agent 机器上的要求：能出网到平台的 `6443`、k3s 安装脚本和镜
 | fleet 显示主机离线 | SSH 探测失败 | 从平台节点 `ssh <user>@<host>`；检查 `remote_hosts.json` 凭证 |
 | metrics 页空白 | kube-system 里 metrics-server 没跑 | 部署/修复 metrics-server；平台只消费 `kubectl top` |
 
-更多见 [operations.md](operations.md#faq)。
+更多见 [运维指南](operations.zh.md#faq--排障)。

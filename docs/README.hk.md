@@ -4,8 +4,7 @@
 
 [English](../README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
 
-> 深入指南（英文）：[安裝](install.md) · [配置](configuration.md) · [架構](architecture.md) · [多節點與 GPU 自動化](multi-node-and-gpu.md) · [維運](operations.md)
-> 已翻譯：[安裝（繁體·香港）](install.hk.md) · [多節點與 GPU 自動化（繁體·香港）](multi-node-and-gpu.hk.md)
+> 深入指南（全部已翻譯為繁體中文·香港用語）：[安裝](install.hk.md) · [配置](configuration.hk.md) · [架構](architecture.hk.md) · [多節點與 GPU 自動化](multi-node-and-gpu.hk.md) · [維運](operations.hk.md)
 
 YatTerra 行喺輕量 K3s 叢集上。每個**組**（一隊學生、一個實驗室專案、一期工作坊學員）會被開成一個隔離嘅 Ubuntu 24.04 Pod，有獨立持久儲存、SSH 存取、Web 入口、可選 GPU 直通，同埋 Git push 即部署嘅流水線。以 Flask 為核心嘅控制面提供管理介面、REST API、即時監察、內置 AI 助手，同一組背景守護程序，負責維護節點、Pod、GPU 庫存同計費 —— 幾乎零人手睇鋪。
 

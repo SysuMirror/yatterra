@@ -1,6 +1,6 @@
 # 多節點叢集與 GPU 自動化（繁體中文 · 香港用語）
 
-[English](multi-node-and-gpu.md) · [简体中文](multi-node-and-gpu.zh.md) · [繁體中文（香港）](multi-node-and-gpu.hk.md)
+[English](multi-node-and-gpu.hk.md) · [简体中文](multi-node-and-gpu.zh.md) · [繁體中文（香港）](multi-node-and-gpu.hk.md)
 
 設計目標：**GPU 庫存靠發現，永遠唔使人手維護。**
 

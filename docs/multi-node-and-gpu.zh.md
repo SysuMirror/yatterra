@@ -1,6 +1,6 @@
 # 多节点集群与 GPU 自动化（简体中文）
 
-[English](multi-node-and-gpu.md) · [简体中文](multi-node-and-gpu.zh.md) · [繁體中文（香港）](multi-node-and-gpu.hk.md)
+[English](multi-node-and-gpu.zh.md) · [简体中文](multi-node-and-gpu.zh.md) · [繁體中文（香港）](multi-node-and-gpu.hk.md)
 
 设计目标：**GPU 库存靠发现，永不手工维护。**
 

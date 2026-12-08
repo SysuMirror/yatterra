@@ -14,7 +14,7 @@ every group gets a real Ubuntu container on Kubernetes, and the cluster takes ca
 [English](README.md) ·
 [简体中文](docs/README.zh.md) ·
 [繁體中文（香港）](docs/README.hk.md)  
-*深度指南部分提供中英文版：[安装](docs/install.zh.md) · [多节点与 GPU 自动化](docs/multi-node-and-gpu.zh.md)*
+*深度指南均提供中文版：[安装](docs/install.zh.md) · [配置](docs/configuration.zh.md) · [架构](docs/architecture.zh.md) · [多节点与 GPU](docs/multi-node-and-gpu.zh.md) · [运维](docs/operations.zh.md)*
 
 </div>
 
@@ -133,10 +133,10 @@ GPU automation: **[docs/multi-node-and-gpu.md](docs/multi-node-and-gpu.md)**
 | Guide | Contents |
 |---|---|
 | [Installation](docs/install.md) · [🇨🇳](docs/install.zh.md) · [🇭🇰](docs/install.hk.md) | Prerequisites, K3s + platform setup, relay configuration, verification, troubleshooting |
-| [Configuration](docs/configuration.md) | Complete `.env` reference, port arithmetic, node profile layering |
-| [Architecture](docs/architecture.md) | Components, data flows, core concepts, request lifecycle |
+| [Configuration](docs/configuration.md) · [🇨🇳](docs/configuration.zh.md) · [🇭🇰](docs/configuration.hk.md) | Complete `.env` reference, port arithmetic, node profile layering |
+| [Architecture](docs/architecture.md) · [🇨🇳](docs/architecture.zh.md) · [🇭🇰](docs/architecture.hk.md) | Components, data flows, core concepts, request lifecycle |
 | [Multi-node & GPU automation](docs/multi-node-and-gpu.md) · [🇨🇳](docs/multi-node-and-gpu.zh.md) · [🇭🇰](docs/multi-node-and-gpu.hk.md) | Joining nodes, the inventory pipeline, placement, troubleshooting |
-| [Operations](docs/operations.md) | Background services, monitoring, backups, billing, security, FAQ |
+| [Operations](docs/operations.md) · [🇨🇳](docs/operations.zh.md) · [🇭🇰](docs/operations.hk.md) | Background services, monitoring, backups, billing, security, FAQ |
 
 ## Repository layout
 
