@@ -139,6 +139,16 @@ _SKIP_NAMES = {
     "Pipfile.lock", "composer.lock", "Cargo.lock", ".DS_Store",
 }
 _OK_SECRET_FILES = re.compile(r"(\.env(\..*)?|.*\.example|.*\.template|.*\.sample|\.envrc)$")
+# 「密钥文件」判定：密钥出现在这些文件里属**合规位置**（密钥本来就该住这），
+# 只是备忘性记录（confidence=secret-file），不算真告警；内联在 .py/.js 等源码里
+# 才是硬编码（confidence=rule, 真问题）。.bak/.old 虽是备份但仍是密钥落盘，照记。
+#   - .env*/.envrc（本就被 _OK_SECRET_FILES 全豁免，理论上不进来，防御性保留）
+#   - .conf/.ini/.cfg/.toml/.yaml/.yml/.json —— 配置/密钥库（如 keys.json）
+#   - env*.sh / *.key / *.pem / *.bak / *.old —— 环境脚本、私钥文件、历史备份
+_SECRET_STORE_RX = re.compile(
+    r"(?i)(\.env(\..*)?$|\.envrc$|\.conf$|\.ini$|\.cfg$|\.toml$|\.ya?ml$|\.json(\..*)?$"
+    r"|^env[a-z0-9_.-]*\.sh$|\.key$|\.pem$|\.bak$|\.old$)"
+)
 # 按「整条路径」剪枝的兜底：有些非源码树靠目录名（_SKIP_DIRS）挡不住——
 # 例如 Pod home 里的历史发布快照 / 运行时数据 / 依赖缓存。它们的文件名看着像代码
 # （.py/.js/.json），实则不是「这个 Pod 自己的代码」，命中规则几乎全是误报。
@@ -643,7 +653,12 @@ def scan_code(roots=None):
             if not _PRE_RX.search(line.lower()):
                 continue
             hit = None
+            secret_ctx = None
             if not is_ok_secret_file and not is_test:
+                # 密钥落在 .conf/.json/.yaml/env.sh/.key 等密钥文件里 = 合规位置：
+                # 记录但标 confidence=secret-file（前端归入「密钥文件」折叠区），
+                # 不与源码硬编码（confidence=rule）混在一起报。
+                secret_ctx = "secret-file" if _SECRET_STORE_RX.search(base) else None
                 for check, sev, title, rx, why, exts in SECRET_RULES:
                     if exts and not (tags & set(exts)):
                         continue
@@ -676,12 +691,13 @@ def scan_code(roots=None):
             if check == "danger/bind-all" and os.path.abspath(path).startswith(
                     os.path.abspath(_GROUP_ROOT) + os.sep):
                 continue
-            key = (scope, check)
+            key = (scope, check, secret_ctx)
             if counts.get(key, 0) >= _CAP_PER_CHECK:
                 continue
             counts[key] = counts.get(key, 0) + 1
-            findings.append(_mk(check, sev, title, path, ln_no, s, why, scope=scope))
-    return findings
+            conf = secret_ctx or "rule"
+            findings.append(_mk(check, sev, title, path, ln_no, s, why, scope=scope,
+                                confidence=conf))
 
 
 # ── 集群巡检（k8s）────────────────────────────────────────────────────────
@@ -1226,7 +1242,7 @@ def history(limit=30):
 
 
 def list_findings(severity=None, check=None, q=None, status=None, scope=None,
-                  category=None, source=None, limit=200, offset=0):
+                  category=None, source=None, confidence=None, limit=200, offset=0):
     init_db()
     where, args = [], []
     if severity:
@@ -1239,6 +1255,10 @@ def list_findings(severity=None, check=None, q=None, status=None, scope=None,
         where.append("scope=?"); args.append(scope)
     if category:
         where.append("category=?"); args.append(category)
+    if confidence == "secret-file":
+        where.append("COALESCE(confidence,'rule')='secret-file'")
+    elif confidence == "rule":
+        where.append("COALESCE(confidence,'rule')!='secret-file'")
     if source == "llm":
         # 被 LLM 处理过的行 source 为 'llm'（L3 新增）或 'static+llm'（L2 复核过），
         # 两种都要能被「LLM 审查」这个筛选项捞出来。
@@ -1302,16 +1322,26 @@ def summary():
     with _db() as db:
         rows = db.execute(
             "SELECT severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
+            "AND COALESCE(confidence,'rule')!='secret-file' "
             "GROUP BY severity").fetchall()
         per_check = db.execute(
             "SELECT check_id, severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
+            "AND COALESCE(confidence,'rule')!='secret-file' "
             "GROUP BY check_id, severity ORDER BY c DESC LIMIT 40").fetchall()
         files = db.execute(
-            "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE COALESCE(status,'open')='open'").fetchone()["c"]
+            "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
+            "AND COALESCE(confidence,'rule')!='secret-file'").fetchone()["c"]
     by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for r in rows:
         by_sev[r["severity"]] = r["c"]
+    secret_file_n = 0
+    with _db() as db:
+        r = db.execute(
+            "SELECT COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
+            "AND COALESCE(confidence,'rule')='secret-file'").fetchone()
+        secret_file_n = r["c"]
     return {"by_severity": by_sev, "total": sum(by_sev.values()),
+            "secret_file_n": secret_file_n,
             "files": files, "by_check": [dict(r) for r in per_check],
             "by_category": category_summary(), "by_scope": scope_summary(),
             "last_run": latest_run()}

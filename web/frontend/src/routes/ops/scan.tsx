@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ShieldAlert, ShieldCheck, ScanSearch, RefreshCw, Swords, Search,
   Play, Pause, Plus, ExternalLink, GitBranch, AlertTriangle, Radar,
-  Activity, HardDrive,
+  Activity, HardDrive, KeyRound,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
@@ -123,6 +123,15 @@ function StaticPanel() {
     mutationFn: ({ fp, st }: { fp: string; st: string }) =>
       api.post(`/security/findings/${encodeURIComponent(fp)}/status`, { status: st }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['scan-findings'] }),
+  })
+
+  // 密钥文件（合规位置）折叠区：只在展开时才拉
+  const [showSecretFiles, setShowSecretFiles] = useState(false)
+  const { data: secretFiles, isFetching: secretFetching } = useQuery<any>({
+    queryKey: ['scan-secret-files'],
+    queryFn: () => api.get('/security/findings?confidence=secret-file&limit=150&status=open'),
+    enabled: showSecretFiles,
+    staleTime: 30_000,
   })
 
   const scan = overview?.scan || {}
@@ -344,6 +353,49 @@ function StaticPanel() {
           </div>
         )}
       </Card>
+
+      {/* 密钥文件（合规位置）：.env/.conf/.json/*.key 等密钥本该住的地方，备忘不告警 */}
+      {(scan.secret_file_n ?? 0) > 0 && (
+        <details className="group" onToggle={(e) => setShowSecretFiles((e.target as HTMLDetailsElement).open)}>
+          <summary className="cursor-pointer select-none text-sm text-muted flex items-center gap-2 w-fit">
+            <KeyRound size={15} />密钥文件 · 合规位置（{scan.secret_file_n}）
+            <span className="text-xs text-muted/70 group-open:hidden">展开</span>
+          </summary>
+          <div className="mt-2 divide-y divide-line rounded-xl border border-line">
+            {secretFetching && <div className="p-3 text-xs text-muted">加载中…</div>}
+            {((secretFiles?.items || []) as any[]).slice(0, 60).map((f) => (
+              <div key={f.fingerprint} className="p-3 flex items-start gap-3">
+                <Badge variant="muted">{sevVariant(f.severity) === 'muted' ? '备忘' : sevHint(f.severity)}</Badge>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm text-muted">{f.title}</span>
+                    {f.scope && f.scope !== 'platform' && (
+                      <button
+                        type="button"
+                        className="text-xs text-muted hover:text-ink underline decoration-dotted"
+                        onClick={() => { setScope(f.scope); setShowSecretFiles(false) }}
+                      >
+                        {f.scope}
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted/80 mt-0.5 break-all font-mono">
+                    {f.file}{f.line ? `:${f.line}` : ''}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {(secretFiles?.total ?? 0) > 60 && (
+              <div className="p-3 text-xs text-muted text-center">
+                仅显示前 60 条，共 {secretFiles.total} 条（含已忽略/已解决）
+              </div>
+            )}
+          </div>
+          <div className="mt-1 text-xs text-muted/70">
+            密钥出现在 .env / .conf / .json / *.key 等密钥/配置文件里属合规存放，不按告警计；硬编码进源码才进入上方列表。
+          </div>
+        </details>
+      )}
 
       {(overview?.history || []).length > 0 && (
         <details className="group">

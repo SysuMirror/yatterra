@@ -74,6 +74,7 @@ def scan_findings():
         scope=request.args.get("scope") or None,
         category=request.args.get("category") or None,
         source=request.args.get("source") or None,
+        confidence=request.args.get("confidence") or None,
         limit=limit, offset=offset))
 
 
