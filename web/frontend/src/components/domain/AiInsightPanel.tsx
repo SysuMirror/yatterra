@@ -32,6 +32,8 @@ interface Props {
   debounce?: number
   /** Collapsible — default open (default: true) */
   collapsible?: boolean
+  /** Start collapsed (default: false) — for pages where AI 洞察 is secondary */
+  defaultCollapsed?: boolean
   /** Max height in px before scroll (default: 200) */
   maxHeight?: number
   className?: string
@@ -61,6 +63,7 @@ export function AiInsightPanel({
   auto = true,
   debounce = 800,
   collapsible = true,
+  defaultCollapsed = false,
   maxHeight = 200,
   className,
 }: Props) {
@@ -69,7 +72,7 @@ export function AiInsightPanel({
   const [summary, setSummary] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(defaultCollapsed)
   const [insightTs, setInsightTs] = useState(0)
   /** podwatch 保温画像文本(pod 页第二来源, 与按需 LLM 摘要并存) */
   const [warmSummary, setWarmSummary] = useState('')

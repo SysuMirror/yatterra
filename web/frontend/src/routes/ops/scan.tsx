@@ -72,6 +72,7 @@ function StaticPanel() {
   const [category, setCategory] = useState('')
   const [source, setSource] = useState('')
   const [q, setQ] = useState('')
+  const [advanced, setAdvanced] = useState(false)
 
   const { data: overview, isLoading } = useQuery<any>({
     queryKey: ['scan-overview'],
@@ -153,45 +154,6 @@ function StaticPanel() {
     <div className="space-y-5">
       <SeverityCards bySev={bySev} />
 
-      <Card padding="md">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="text-sm text-muted">
-            {lastRun ? (
-              <>
-                最近一次巡检 <span className="text-ink">{formatDatetime(lastRun.ts)}</span>
-                {' · '}共 {lastRun.n_total} 项（新增 {lastRun.n_new}）
-                {lastRun.duration_s != null && <> · 用时 {formatDuration(lastRun.duration_s)}</>}
-                {lastRun.error && <span className="text-bad"> · 错误：{lastRun.error}</span>}
-              </>
-            ) : (
-              <>{isLoading ? '加载中…' : '暂无巡检记录，点击「立即巡检」开始'}</>
-            )}
-          </div>
-          {canRun && (
-            <div className="flex items-center gap-2">
-              {overview?.running && (
-                <span className="text-xs text-accent flex items-center gap-1">
-                  <RefreshCw size={13} className="animate-spin" />巡检进行中…
-                </span>
-              )}
-              <Button
-                onClick={() => runScan.mutate()}
-                loading={runScan.isPending || !!overview?.running}
-                disabled={!!overview?.running}
-                size="sm"
-              >
-                <RefreshCw size={16} className="mr-1" />立即巡检
-              </Button>
-            </div>
-          )}
-        </div>
-        {runScan.isError && (
-          <div className="mt-2 text-sm text-bad">
-            巡检失败：{(runScan.error as any)?.message || '未知错误'}
-          </div>
-        )}
-      </Card>
-
       <Card padding="none">
         <div className="p-4 border-b border-line">
           <div className="flex items-center gap-2 flex-wrap">
@@ -227,48 +189,90 @@ function StaticPanel() {
               ]}
               className="w-32"
             />
-            <span className="ml-auto text-sm text-muted tnum">
-              {findings?.total ?? 0} 项{isFetching ? ' · 加载中' : ''}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap mt-2 pt-2 border-t border-line/60">
-            <span className="text-[10px] uppercase tracking-wide text-muted/70">细分</span>
-            <Select
-              value={check}
-              onChange={setCheck}
-              options={checkOptions}
-              className="w-56"
-            />
-            <Select
-              value={category}
-              onChange={setCategory}
-              options={categoryOptions}
-              className="w-36"
-            />
             <Select
               value={scope}
               onChange={(v) => { setScope(v); setCheck('') }}
               options={scopeOptions}
               className="w-52"
             />
-            <Select
-              value={source}
-              onChange={setSource}
-              options={sourceOptions}
-              className="w-32"
-            />
-            {scope && scope !== 'platform' && scope !== 'host' && (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!canRun || reviewPod.isPending}
-                onClick={() => reviewPod.mutate(scope)}
-                title="对该 Pod 立即跑一次 podwatch 巡检（含 LLM 安全审查）"
-              >
-                <ShieldAlert size={14} className="mr-1" />LLM 复核该 Pod
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setAdvanced((a) => !a)}
+              title="按规则 / 类目 / 来源细分"
+            >
+              {advanced ? '收起筛选' : '更多筛选'}
+            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              {overview?.running && (
+                <span className="text-xs text-accent flex items-center gap-1">
+                  <RefreshCw size={13} className="animate-spin" />巡检进行中…
+                </span>
+              )}
+              {canRun && (
+                <Button
+                  onClick={() => runScan.mutate()}
+                  loading={runScan.isPending || !!overview?.running}
+                  disabled={!!overview?.running}
+                  size="sm"
+                >
+                  <RefreshCw size={16} className="mr-1" />立即巡检
+                </Button>
+              )}
+            </div>
           </div>
+          {advanced && (
+            <div className="flex items-center gap-2 flex-wrap mt-2 pt-2 border-t border-line/60">
+              <Select
+                value={check}
+                onChange={setCheck}
+                options={checkOptions}
+                className="w-56"
+              />
+              <Select
+                value={category}
+                onChange={setCategory}
+                options={categoryOptions}
+                className="w-36"
+              />
+              <Select
+                value={source}
+                onChange={setSource}
+                options={sourceOptions}
+                className="w-32"
+              />
+              {scope && scope !== 'platform' && scope !== 'host' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canRun || reviewPod.isPending}
+                  onClick={() => reviewPod.mutate(scope)}
+                  title="对该 Pod 立即跑一次 podwatch 巡检（含 LLM 安全审查）"
+                >
+                  <ShieldAlert size={14} className="mr-1" />LLM 复核该 Pod
+                </Button>
+              )}
+            </div>
+          )}
+          <div className="mt-2 text-xs text-muted flex items-center gap-2 flex-wrap">
+            {lastRun ? (
+              <>
+                上次 {formatDatetime(lastRun.ts)} · 共 {lastRun.n_total} 项（新增 {lastRun.n_new}）
+                {lastRun.duration_s != null && <> · {formatDuration(lastRun.duration_s)}</>}
+                {lastRun.error && <span className="text-bad"> · {lastRun.error}</span>}
+              </>
+            ) : (
+              <>{isLoading ? '加载中…' : '暂无巡检记录'}</>
+            )}
+            <span className="ml-auto tnum">
+              {findings?.total ?? 0} 项{isFetching ? ' · 加载中' : ''}
+            </span>
+          </div>
+          {runScan.isError && (
+            <div className="mt-1 text-xs text-bad">
+              巡检失败：{(runScan.error as any)?.message || '未知错误'}
+            </div>
+          )}
         </div>
 
         {(findings?.items || []).length === 0 ? (
@@ -342,11 +346,12 @@ function StaticPanel() {
       </Card>
 
       {(overview?.history || []).length > 0 && (
-        <Card padding="md">
-          <div className="text-sm font-medium text-ink mb-2 flex items-center gap-2">
-            <GitBranch size={15} />运行历史
-          </div>
-          <div className="space-y-1">
+        <details className="group">
+          <summary className="cursor-pointer select-none text-sm text-muted flex items-center gap-2 w-fit">
+            <GitBranch size={15} />运行历史（{(overview.history as any[]).length}）
+            <span className="text-xs text-muted/70 group-open:hidden">展开</span>
+          </summary>
+          <div className="mt-2 space-y-1">
             {(overview.history as any[]).map((h) => (
               <div key={h.id} className="flex items-center gap-3 text-sm text-muted">
                 <span className="tnum w-40">{formatDatetime(h.ts)}</span>
@@ -358,7 +363,7 @@ function StaticPanel() {
               </div>
             ))}
           </div>
-        </Card>
+        </details>
       )}
     </div>
   )
@@ -590,7 +595,7 @@ function ArtexPanel() {
 
       <Card padding="md">
         <div className="text-sm font-medium text-ink mb-3 flex items-center gap-2">
-          <Radar size={15} />直接对 Pod 发起渗透（k8s 内网）
+          <Radar size={15} />发起渗透
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Select
@@ -604,48 +609,33 @@ function ArtexPanel() {
           {targetsError ? (
             <span className="text-xs text-bad">目标列表加载失败，稍后自动重试</span>
           ) : podList.length === 0 ? (
-            <span className="text-xs text-muted">
-              暂无可选 Pod（需 Pod 在运行中且 :8080 有 Web 服务）
-            </span>
+            <span className="text-xs text-muted">暂无可选 Pod</span>
           ) : null}
-        </div>
-        {sel && (
-          <div className="mt-2 text-xs text-muted">
-            内部目标 <span className="font-mono text-ink">{sel.internal_url}</span>
-            {' · '}类型 {sel.type || 'cpu'}{sel.node ? ` · 节点 ${sel.node}` : ''}
-            {' · '}ARTEX 经集群内网直连该 Pod 的 Web 服务
-          </div>
-        )}
-        <div className="mt-3 flex items-center gap-2 flex-wrap">
           {!confirm ? (
             <Button
               size="sm"
               disabled={!canRun || !sel}
               onClick={() => setConfirm(true)}
+              title="ARTEX 经集群内网直连该 Pod 的 Web 服务"
             >
-              对该 Pod 发起渗透
+              对该 Pod 发起
             </Button>
           ) : (
             <>
-              <span className="text-sm text-warn">
-                确认对 {sel?.name}（{sel?.internal_url}）发起真实渗透？
-              </span>
+              <span className="text-sm text-warn">确认发起真实渗透？</span>
               <Button
                 size="sm"
                 variant="danger"
                 loading={podScan.isPending}
                 onClick={() => podScan.mutate()}
               >
-                确认发起
+                确认
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>取消</Button>
             </>
           )}
-          {!canRun && <span className="text-xs text-muted">仅超级管理员可执行</span>}
           {podScan.isError && (
-            <span className="text-sm text-bad">
-              {(podScan.error as any)?.message || '发起失败'}
-            </span>
+            <span className="text-sm text-bad">{(podScan.error as any)?.message || '发起失败'}</span>
           )}
           {podScan.isSuccess && (
             <span className="text-sm text-ok">
@@ -653,39 +643,36 @@ function ArtexPanel() {
             </span>
           )}
         </div>
-      </Card>
-
-      <Card padding="md">
-        <div className="text-sm font-medium text-ink mb-3 flex items-center gap-2">
-          <Plus size={15} />新建渗透任务
-        </div>
-        <div className="space-y-2">
-          <Input
-            value={desc}
-            onChange={(e) => setDesc(e.target.value)}
-            placeholder="目标描述，如：对 https://example.com 做端到端渗透，重点测试越权与注入"
-            disabled={!canRun}
-          />
-          <Input
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            placeholder="目标（可选）：例如 获取管理员凭证 / 找出全部高危"
-            disabled={!canRun}
-          />
-          <div className="flex items-center gap-2">
+        <div className="mt-4 pt-3 border-t border-line/60">
+          <div className="text-xs text-muted mb-2">或对外部目标新建任务</div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Input
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              placeholder="目标描述，如：对 https://example.com 做端到端渗透，重点测试越权与注入"
+              disabled={!canRun}
+              className="flex-1 min-w-64"
+            />
+            <Input
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
+              placeholder="目标（可选）"
+              disabled={!canRun}
+              className="w-48"
+            />
             <Button
               onClick={() => createTask.mutate()}
               disabled={!canRun || !desc.trim()}
               loading={createTask.isPending}
               size="sm"
             >
-              创建任务
+              <Plus size={14} className="mr-1" />创建任务
             </Button>
-            {!canRun && <span className="text-xs text-muted">仅超级管理员可执行</span>}
             {createTask.isError && (
               <span className="text-sm text-bad">{(createTask.error as any)?.message || '创建失败'}</span>
             )}
           </div>
+          {!canRun && <div className="mt-1 text-xs text-muted">仅超级管理员可执行</div>}
         </div>
       </Card>
 
@@ -818,7 +805,7 @@ function ArtexPanel() {
 }
 
 export default function ScanPage() {
-  const [tab, setTab] = useState('static')
+  const [tab, setTab] = useState('patrol')
   const { data: overview } = useQuery<any>({
     queryKey: ['scan-overview'],
     queryFn: () => api.get('/security/overview').catch(() => null),
@@ -845,7 +832,7 @@ export default function ScanPage() {
         description="Pod 巡检画像 / 明文密钥 / 危险代码 / ARTEX 端到端渗透"
         doc={{ section: 'ops' }}
       />
-      <AiInsightPanel page="scan" title="安全巡检洞察" context={ctx} />
+      <AiInsightPanel page="scan" title="安全巡检洞察" context={ctx} defaultCollapsed />
       <Tabs tabs={tabs} active={tab} onChange={setTab} swipeable className="mb-5" />
       {tab === 'patrol' ? <PatrolPanel /> : tab === 'static' ? <StaticPanel /> : <ArtexPanel />}
       <PageAiAssistant page="scan" context={ctx} />
