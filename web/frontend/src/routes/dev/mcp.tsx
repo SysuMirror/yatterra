@@ -161,17 +161,17 @@ export default function DevMCP() {
       <Card data-onboarding-target="mcp-table" padding="none">
         <DataTable
           columns={[
-            { key: 'name', title: '名称', sortable: true, render: (r: any) => (
+            { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
               <div className="flex items-center gap-2">
-                <Plug size={14} className="text-accent" />
+                <Plug size={14} className="text-muted" />
                 <span className="font-medium">{r.name}</span>
               </div>
             )},
-            { key: 'transport', title: '传输', render: (r: any) => <Badge variant="muted">{r.transport || 'stdio'}</Badge> },
-            { key: 'enabled', title: '启用', render: (r: any) => (
+            { key: 'transport', title: '传输', minWidth: 90, priority: 'secondary', render: (r: any) => <Badge variant="muted">{r.transport || 'stdio'}</Badge> },
+            { key: 'enabled', title: '启用', minWidth: 90, priority: 'primary', render: (r: any) => (
               <Switch checked={r.enabled !== false} onChange={() => toggleMut.mutate(r.name)} />
             )},
-            { key: 'actions', title: '', width: '120px', render: (r: any) => (
+            { key: 'actions', title: '', width: '120px', minWidth: 120, render: (r: any) => (
               <div className="flex items-center gap-1">
                 <Button variant="ghost" size="sm" onClick={() => openEdit(r)} aria-label="编辑"><Pencil size={14} /></Button>
                 <Button data-onboarding-target="mcp-test" variant="ghost" size="sm" onClick={() => testMut.mutate(r.name)} aria-label="测试"><FlaskConical size={14} /></Button>
@@ -188,7 +188,7 @@ export default function DevMCP() {
       {/* MCP Catalog */}
       <Card data-onboarding-target="mcp-catalog" className="mt-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm font-semibold">MCP 目录</h2>
+          <h2 className="text-title font-semibold">MCP 目录</h2>
           <Badge variant="muted">{shownCatalog.length} 个</Badge>
         </div>
         <div className="mb-4">
@@ -198,7 +198,7 @@ export default function DevMCP() {
             onChange={(e) => setCatalogFind(e.target.value)}
             placeholder="筛选目录名称或 ID"
             aria-label="筛选 MCP 目录"
-            className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
           />
         </div>
         {shownCatalog.length > 0 ? (
@@ -208,7 +208,7 @@ export default function DevMCP() {
                 <div className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <Plug size={14} className="text-accent" />
+                      <Plug size={14} className="text-muted" />
                       <span className="font-medium text-sm">{item.name}</span>
                     </div>
                     <Badge variant="muted">{item.transport || 'stdio'}</Badge>
@@ -262,7 +262,7 @@ export default function DevMCP() {
           <div>
             <label className="text-sm text-ink-2 mb-1 block">环境变量</label>
             <textarea
-              className="w-full rounded-[10px] text-sm border-[0.5px] border-black/8 bg-white/62 px-3.5 py-2.5 focus:outline-none focus:border-accent resize-none"
+              className="w-full rounded-xs text-sm border-line bg-surface-0 px-3.5 py-2.5 focus:outline-none focus:border-accent resize-none"
               rows={3}
               placeholder="KEY=VALUE 每行一个"
               value={formEnv}
@@ -302,7 +302,7 @@ export default function DevMCP() {
           <div>
             <label className="text-sm text-ink-2 mb-1 block">环境变量</label>
             <textarea
-              className="w-full rounded-[10px] text-sm border-[0.5px] border-black/8 bg-white/62 px-3.5 py-2.5 focus:outline-none focus:border-accent resize-none"
+              className="w-full rounded-xs text-sm border-line bg-surface-0 px-3.5 py-2.5 focus:outline-none focus:border-accent resize-none"
               rows={3}
               placeholder="KEY=VALUE 每行一个"
               value={formEnv}

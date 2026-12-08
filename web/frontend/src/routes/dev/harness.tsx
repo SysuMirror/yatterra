@@ -131,14 +131,14 @@ export default function DevHarness() {
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <Bot size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">Agent 列表</h2>
+            <h2 className="text-title font-semibold">Agent 列表</h2>
           </div>
           <Badge variant="muted">{agents?.length ?? 0} 个</Badge>
         </div>
         {isLoading ? <Skeleton height={100} /> : (
           <DataTable
             columns={[
-              { key: 'name', title: '名称', sortable: true, render: (r: any) => (
+              { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
                 <div className="flex items-center gap-2">
                   <span className="text-lg">{r.icon || '🤖'}</span>
                   <div>
@@ -147,8 +147,8 @@ export default function DevHarness() {
                   </div>
                 </div>
               )},
-              { key: 'runner', title: '运行环境', render: (r: any) => <Badge variant={r.runner === 'pod' ? 'accent' : 'muted'}>{r.runner === 'pod' ? 'Pod 内' : '主机'}</Badge> },
-              { key: 'action', title: '', width: '120px', render: (r: any) => (
+              { key: 'runner', title: '环境', minWidth: 100, priority: 'secondary', render: (r: any) => <Badge variant={r.runner === 'pod' ? 'accent' : 'muted'}>{r.runner === 'pod' ? 'Pod 内' : '主机'}</Badge> },
+              { key: 'action', title: '', width: '120px', minWidth: 120, render: (r: any) => (
                 <div className="flex items-center gap-1">
                   <Button variant="ghost" size="sm" onClick={() => runMut.mutate({ agent: r.id })}>
                     <Play size={13} /> 运行
@@ -173,10 +173,10 @@ export default function DevHarness() {
         )}
 
         {/* Sessions — collapsible section */}
-        <div className="border-t border-black/[0.06] mt-4 pt-4">
+        <div className="border-t border-line mt-4 pt-4">
           <div className="flex items-center justify-between mb-4">
             <button
-              className="flex items-center gap-2 text-sm font-semibold rounded-md px-2 py-1 hover:bg-black/[0.04] transition-colors"
+              className="flex items-center gap-2 text-sm font-semibold rounded-xs px-2 py-1 hover:bg-surface-2 transition-colors"
               data-onboarding-target="harness-sessions"
               onClick={() => setSessionsOpen(!sessionsOpen)}
             >
@@ -192,10 +192,10 @@ export default function DevHarness() {
             sessions && sessions.length > 0 ? (
               <DataTable
                 columns={[
-                  { key: 'session_id', title: '会话 ID', render: (r: any) => <span className="font-mono text-xs max-w-[200px] truncate inline-block">{r.session_id || r.id}</span> },
-                  { key: 'mode', title: '模式', render: (r: any) => <Badge variant="muted">{r.mode || 'agent'}</Badge> },
-                  { key: 'created', title: '创建时间', render: (r: any) => <span className="text-xs text-muted">{r.created_at || r.created || '-'}</span> },
-                  { key: 'actions', title: '', width: '120px', render: (r: any) => (
+                  { key: 'session_id', title: '会话', minWidth: 160, priority: 'secondary', render: (r: any) => <span className="font-mono text-xs max-w-[200px] truncate inline-block" title={r.session_id || r.id}>{r.session_id || r.id}</span> },
+                  { key: 'mode', title: '模式', minWidth: 90, priority: 'secondary', render: (r: any) => <Badge variant="muted">{r.mode || 'agent'}</Badge> },
+                  { key: 'created', title: '时间', minWidth: 140, priority: 'secondary', render: (r: any) => <span className="text-xs text-muted">{r.created_at || r.created || '-'}</span> },
+                  { key: 'actions', title: '', width: '120px', minWidth: 120, render: (r: any) => (
                     <div className="flex items-center gap-1">
                       <Button variant="ghost" size="sm" onClick={() => loadSessionMut.mutate(r.session_id || r.id)}>加载</Button>
                       <Button variant="ghost" size="sm" aria-label="删除会话" onClick={() => setDeleteSessionTarget(r.session_id || r.id)}><Trash2 size={14} /></Button>
@@ -230,29 +230,29 @@ export default function DevHarness() {
             onChange={(e) => setHarnessFind(e.target.value)}
             placeholder="筛选编排名称"
             aria-label="筛选编排"
-            className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
           />
         </div>
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <Settings size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">编排流程</h2>
+            <h2 className="text-title font-semibold">编排流程</h2>
           </div>
           <Badge variant="muted">{harnesses?.length ?? 0} 个</Badge>
         </div>
         <DataTable
           columns={[
-            { key: 'name', title: '名称', sortable: true, render: (r: any) => (
+            { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
               <button
-                className="flex items-center gap-2 font-medium text-sm text-accent hover:text-accent/80 underline-offset-2 hover:underline transition-colors"
+                className="flex items-center gap-2 font-medium text-sm text-muted hover:opacity-80 underline-offset-2 hover:underline transition-colors"
                 onClick={() => setExpandedHarness(expandedHarness === r ? null : r)}
               >
                 {expandedHarness === r ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 {r}
               </button>
             )},
-            { key: 'status', title: '状态', render: (r: any) => <Badge variant="muted">{(typeof r === 'string' ? undefined : r?.status) ?? '-'}</Badge> },
-            { key: 'actions', title: '', width: '100px', render: (r: any) => (
+            { key: 'status', title: '状态', minWidth: 80, priority: 'primary', mobileLabel: null, render: (r: any) => <Badge variant="muted">{(typeof r === 'string' ? undefined : r?.status) ?? '-'}</Badge> },
+            { key: 'actions', title: '', width: '100px', minWidth: 100, render: (r: any) => (
               <div className="flex items-center gap-1">
                 <Button variant="ghost" size="sm" onClick={() => runHarnessMut.mutate(r)}>
                   <Play size={14} /> 运行
@@ -272,9 +272,9 @@ export default function DevHarness() {
 
         {/* Harness Detail */}
         {expandedHarness && (
-          <div data-onboarding-target="harness-detail" className="mt-4 border-t border-black/[0.06] pt-4">
+          <div data-onboarding-target="harness-detail" className="mt-4 border-t border-line pt-4">
             <div className="flex items-center justify-between mb-2">
-              <h4 className="text-sm font-semibold">{expandedHarness}</h4>
+              <h4 className="text-title font-semibold">{expandedHarness}</h4>
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onClick={() => runHarnessMut.mutate(expandedHarness)}>
                   <Play size={14} /> 运行
@@ -287,7 +287,7 @@ export default function DevHarness() {
             {harnessDetail ? (
               <>
                 <h5 className="text-xs font-semibold text-muted mb-2">定义</h5>
-                <pre className="text-xs font-mono bg-[#1d1d1f] text-[#f5f5f7] rounded-xl p-4 overflow-auto max-h-64">
+                <pre className="text-xs font-mono bg-[#1d1d1f] text-[#f5f5f7] rounded-md p-4 overflow-auto max-h-64">
                   {typeof harnessDetail === 'string' ? harnessDetail : JSON.stringify(harnessDetail, null, 2)}
                 </pre>
               </>
@@ -302,7 +302,7 @@ export default function DevHarness() {
       <Card data-onboarding-target="harness-store" padding="lg">
         <div className="flex items-center gap-2 mb-4">
           <Package size={16} className="text-muted" />
-          <h2 className="text-sm font-semibold">编排商店</h2>
+          <h2 className="text-title font-semibold">编排商店</h2>
           <Badge variant="muted">{shownStore.length} 个</Badge>
         </div>
         {shownStore.length > 0 ? (

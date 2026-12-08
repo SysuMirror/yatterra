@@ -204,7 +204,7 @@ export default function DevLlm() {
           onChange={(e) => setProviderFind(e.target.value)}
           placeholder="筛选 Provider"
           aria-label="筛选 Provider"
-          className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+          className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
         />
       </div>
 
@@ -214,14 +214,14 @@ export default function DevLlm() {
       <Card data-onboarding-target="llm-table" padding="none" className="mb-6">
         <DataTable
           columns={[
-            { key: 'name', title: '名称', sortable: true, render: (r: any) => (
+            { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
               <div className="flex items-center gap-2">
-                <Bot size={14} className="text-accent" />
+                <Bot size={14} className="text-muted" />
                 <span className="font-medium">{r.name}</span>
                 {r.is_default && <Badge variant="ok" className="text-[10px] px-1.5 py-0">默认</Badge>}
               </div>
             )},
-            { key: 'type', title: '类型', sortable: true, render: (r: any) => (
+            { key: 'type', title: '类型', sortable: true, minWidth: 100, hideBelow: 'lg', priority: 'primary', mobileLabel: null, render: (r: any) => (
               <div className="flex items-center gap-1.5">
                 <Badge variant={typeBadge(r.type)}>{r.type || r.model || '-'}</Badge>
                 {Array.isArray(r.models) && r.models.length > 1 && (
@@ -229,10 +229,10 @@ export default function DevLlm() {
                 )}
               </div>
             )},
-            { key: 'base_url', title: 'Base URL', render: (r: any) => (
-              <span className="text-sm text-muted font-mono truncate max-w-[280px] inline-block">{r.base_url || '-'}</span>
+            { key: 'base_url', title: '地址', minWidth: 240, hideBelow: 'lg', priority: 'secondary', render: (r: any) => (
+              <span className="text-sm text-muted font-mono truncate max-w-[280px] inline-block" title={r.base_url || undefined}>{r.base_url || '-'}</span>
             )},
-            { key: 'actions', title: '', width: '160px', render: (r: any) => (
+            { key: 'actions', title: '', width: '160px', minWidth: 160, render: (r: any) => (
               <div className="flex items-center gap-1">
                 {!r.is_default && (
                   <Button variant="ghost" size="sm" onClick={() => defaultMut.mutate(r.id ?? r.name)} aria-label="设为默认">
@@ -272,8 +272,8 @@ export default function DevLlm() {
       {daily.length > 1 && (
         <Card data-onboarding-target="llm-trend" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
-            <BarChart3 size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">用量趋势</h2>
+            <BarChart3 size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">用量趋势</h2>
             <Badge variant="muted">{daily.length} 天</Badge>
           </div>
           <div className="h-48">
@@ -301,7 +301,7 @@ export default function DevLlm() {
         <Card data-onboarding-target="llm-components" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
             <Bot size={16} className="text-ok" />
-            <h2 className="text-sm font-semibold">按组件分布</h2>
+            <h2 className="text-title font-semibold">按组件分布</h2>
           </div>
           <div className="h-48">
             <ResponsiveContainer width="100%" height="100%">
@@ -325,14 +325,14 @@ export default function DevLlm() {
       {topUsers.length > 0 && (
         <Card data-onboarding-target="llm-top-users" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
-            <Users size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">用量排行</h2>
+            <Users size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">用量排行</h2>
             <Badge variant="muted">Top {shownTop.length}</Badge>
           </div>
           <div className="space-y-2">
             {shownTop.length === 0 && <p className="text-sm text-muted py-4 text-center">无匹配用量</p>}
             {shownTop.map((u: any, i: number) => (
-              <div key={u.user ?? i} className="flex items-center gap-3 p-2 rounded-xl hover:bg-black/[0.02] transition-colors">
+              <div key={u.user ?? i} className="flex items-center gap-3 p-2 rounded-md hover:bg-surface-2 transition-colors">
                 <span className="text-xs text-muted w-5 text-right tnum">{i + 1}</span>
                 <span className="text-sm font-medium flex-1 min-w-0 truncate">{u.user_label || u.user}</span>
                 <span className="text-xs text-muted tnum">{(u.tokens ?? 0).toLocaleString()} tokens</span>
@@ -348,12 +348,12 @@ export default function DevLlm() {
         <Card data-onboarding-target="llm-recent" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
             <Clock size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">最近请求</h2>
+            <h2 className="text-title font-semibold">最近请求</h2>
           </div>
           <div className="space-y-1.5">
             {shownRecent.length === 0 && <p className="text-sm text-muted py-4 text-center">无匹配请求</p>}
             {shownRecent.map((r: any, i: number) => (
-              <div key={i} className="flex items-center gap-3 p-2 rounded-lg hover:bg-black/[0.02] text-xs">
+              <div key={i} className="flex items-center gap-3 p-2 rounded-md hover:bg-surface-2 text-xs">
                 <span className="text-muted tnum w-[140px] flex-shrink-0">{formatDatetime(r.ts || r.time)}</span>
                 <span className="font-medium flex-1 min-w-0 truncate">{r.user_label || r.user || r.component || '—'}</span>
                 <Badge variant="muted" className="text-[10px]">{r.model || r.component || '-'}</Badge>

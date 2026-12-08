@@ -47,6 +47,8 @@ interface Pod {
   reason?: string
   node?: string
   node_effective?: string
+  node_actual?: string
+  pinned?: boolean
 }
 
 type ViewMode = 'table' | 'cards' | 'piles'
@@ -122,6 +124,9 @@ export default function PodList() {
       key: 'status',
       title: '状态',
       width: '90px',
+      minWidth: 90,
+      priority: 'primary',
+      mobileLabel: null,
       render: (p) => <Badge variant={
         p.status === 'Running' ? 'ok' : p.status === 'Failed' ? 'bad'
         : p.status === 'Pending' ? 'warn' : 'muted'
@@ -131,7 +136,9 @@ export default function PodList() {
       key: 'name',
       title: '名称',
       width: 'minmax(120px, 2fr)',
+      minWidth: 180,
       sortable: true,
+      priority: 'primary',
       render: (p) => (
         <span className="font-mono text-[13px] font-medium text-ink" title={p.name}>{p.name}</span>
       ),
@@ -140,13 +147,17 @@ export default function PodList() {
       key: 'node',
       title: '节点',
       width: '80px',
-      render: (p) => <NodeTag node={p.node_effective ?? p.node} />,
+      minWidth: 80,
+      priority: 'primary',
+      render: (p) => <NodeTag node={p.node_effective ?? p.node} actual={p.node_actual} pinned={p.pinned} />,
     },
 
     ...(showSpec ? [{
       key: 'cpu',
       title: '规格',
       width: 'minmax(100px, 1.2fr)',
+      minWidth: 110,
+      priority: 'primary' as const,
       render: (p: Pod) => (
         <span className="text-xs text-ink-2 tnum whitespace-nowrap">
           {formatSpec(p.cpu, p.mem, p.gpus?.length ?? 0, p.storage)}
@@ -157,6 +168,9 @@ export default function PodList() {
       key: 'owners',
       title: '负责人',
       width: 'minmax(80px, 1fr)',
+      minWidth: 120,
+      hideBelow: 'xl' as const,
+      priority: 'secondary' as const,
       render: (p: Pod) => (
         <span className="text-xs text-ink-2 truncate block max-w-[160px]" title={(p.owner_labels ?? p.owners)?.join('、')}>
           {(p.owner_labels ?? p.owners)?.join('、') || '—'}
@@ -166,16 +180,19 @@ export default function PodList() {
     }] : []),
     {
       key: 'my_role',
-      title: '我的角色',
+      title: '角色',
       width: '80px',
+      minWidth: 80,
+      hideBelow: 'lg',
+      priority: 'secondary',
       render: (p) => {
         const r = p.my_role_for_display ?? p.my_role
         return (
           <span className={cn(
-            'inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium',
-            r === 'owner' ? 'bg-ok/10 text-ok' :
-            r === 'admin' || r === 'super' ? 'bg-accent/10 text-accent-dark' :
-            'bg-black/[0.03] text-muted',
+            'inline-flex items-center px-2 py-0.5 rounded-xs text-xs font-medium',
+            r === 'owner' ? 'bg-ok-bg text-ok' :
+            r === 'admin' || r === 'super' ? 'bg-surface-3 text-ink' :
+            'bg-surface-2 text-muted',
           )}>
             {r ? (ROLE_LABELS[r] ?? r) : '—'}
           </span>
@@ -186,6 +203,7 @@ export default function PodList() {
       key: '_actions',
       title: '',
       width: '140px',
+      minWidth: 140,
       render: (p) => (
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
           <ActionBtn
@@ -216,7 +234,7 @@ export default function PodList() {
       <PageHeader title="Pod" count={data?.total} description="容器开发环境" doc={{ section: 'pods', item: 0, label: 'Pod 文档' }}>
         <div className="flex items-center gap-2">
           {isDesktop && (
-            <div data-onboarding-target="pods-view-toggle" className="flex items-center rounded-lg border-[0.5px] border-black/[0.08] overflow-hidden">
+            <div data-onboarding-target="pods-view-toggle" className="flex items-center rounded-xs border border-line overflow-hidden">
               <ViewBtn active={view === 'table'} onClick={() => setView('table')} label="列表" icon={<Rows3 size={14} />} />
               <ViewBtn active={view === 'cards'} onClick={() => setView('cards')} label="卡片" icon={<LayoutGrid size={14} />} />
               <ViewBtn active={view === 'piles'} onClick={() => setView('piles')} label="按状态" icon={<Box size={14} />} />
@@ -243,20 +261,20 @@ export default function PodList() {
       {/* Summary strip */}
       {!isLoading && data && (
         <div data-onboarding-target="pods-stats" className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3 mb-5">
-          <MetricCard icon={<Box size={15} className="text-ok" />} label="运行" value={pods.filter(p => p.status === 'Running').length} />
-          <MetricCard icon={<Box size={15} className="text-muted" />} label="已停止" value={pods.filter(p => p.status === 'Stopped').length} />
-          <MetricCard icon={<AlertTriangle size={15} className="text-bad" />} label="失败" value={pods.filter(p => p.status === 'Failed').length} />
-          <MetricCard icon={<Box size={15} className="text-accent" />} label="我的" value={pods.filter(isMine).length} />
+          <MetricCard icon={<Box size={15} />} label="运行" value={pods.filter(p => p.status === 'Running').length} />
+          <MetricCard icon={<Box size={15} />} label="已停止" value={pods.filter(p => p.status === 'Stopped').length} />
+          <MetricCard icon={<AlertTriangle size={15} />} label="失败" value={pods.filter(p => p.status === 'Failed').length} />
+          <MetricCard icon={<Box size={15} />} label="我的" value={pods.filter(isMine).length} />
         </div>
       )}
 
       {/* AI diagnostic hint for failed pods — 只在未筛出失败列表时提示，避免与筛选结果重复 */}
       {!isLoading && statusFilter !== 'Failed' && pods.some(p => p.status === 'Failed') && (
-        <div data-onboarding-target="pods-failed-hint" className="flex items-center gap-2 px-4 py-2 rounded-xl bg-accent/6 border border-accent/12 mb-5 text-sm">
-          <Bot size={15} className="text-accent" />
+        <div data-onboarding-target="pods-failed-hint" className="flex items-center gap-2 px-4 py-2.5 rounded-md border border-line bg-surface-2 mb-5 text-sm">
+          <Bot size={15} className="text-muted" />
           <span className="text-ink-2">有 Pod 失败，</span>
           <button
-            className="text-accent font-medium hover:underline"
+            className="text-accent-link font-medium hover:underline"
             onClick={() => setStatusFilter('Failed')}
           >
             查看失败 Pod → AI 诊断
@@ -299,12 +317,14 @@ export default function PodList() {
           {podPiles(visiblePods).map(({ status, pods: group }) => {
             return (
               <section key={status}>
-                <h2 className="mb-2 text-sm font-semibold">{podStatusLabel(status)} · {group.length}</h2>
+                <h2 className="mb-2 text-title font-semibold">{podStatusLabel(status)} · {group.length}</h2>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
                   {group.map((pod) => (
-                    <button key={pod.name} type="button" className="rounded-xl border border-black/10 px-3 py-2 text-left text-sm hover:bg-black/[0.03]" onClick={() => navigate(`/pods/${pod.name}`)}>
+                    <button key={pod.name} type="button" className="rounded-md border border-line px-3 py-2 text-left text-sm hover:bg-surface-2 transition-colors" onClick={() => navigate(`/pods/${pod.name}`)}>
                       <span className="font-mono">{pod.name}</span>
-                      <span className="mt-1 block text-xs text-muted">{pod.node_effective ?? pod.node ?? ''}</span>
+                      <span className="mt-1 block text-xs text-muted">
+                        {pod.pinned ? '📍' : '💨'} {pod.node_actual ?? pod.node_effective ?? pod.node ?? ''}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -313,7 +333,7 @@ export default function PodList() {
           })}
         </div>
       ) : view === 'table' ? (
-        <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="glass-card rounded-2xl">
+        <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="glass-card">
           <DataTable
             columns={columns}
             data={visiblePods}
@@ -338,6 +358,8 @@ export default function PodList() {
               members={pod.members?.length}
               role={pod.my_role_for_display ?? pod.my_role ?? undefined}
               node={pod.node_effective ?? pod.node}
+              actualNode={pod.node_actual}
+              pinned={pod.pinned}
               reason={pod.reason}
               onClick={() => navigate(`/pods/${pod.name}`)}
               onStart={() => act(pod, 'start', '启动中')}
@@ -374,7 +396,7 @@ function ViewBtn({ active, onClick, label, icon }: { active: boolean; onClick: (
       aria-pressed={active}
       className={cn(
         'flex items-center gap-1.5 px-3 h-9 text-xs font-medium transition-colors duration-100',
-        active ? 'bg-black/[0.06] text-ink' : 'text-muted hover:text-ink',
+        active ? 'bg-surface-3 text-ink' : 'text-muted hover:text-ink',
       )}
     >
       {icon}{label}
@@ -395,12 +417,12 @@ function ActionBtn({ icon, label, variant, onClick }: {
       title={label}
       onClick={onClick}
       className={cn(
-        'inline-flex items-center gap-1 px-2 h-7 rounded-lg text-[11px] font-semibold transition-colors duration-100',
+        'inline-flex items-center gap-1 px-2 h-7 rounded-xs text-[11px] font-semibold transition-colors duration-100',
         variant === 'danger'
-          ? 'text-muted hover:text-bad hover:bg-bad/10'
+          ? 'text-muted hover:text-bad hover:bg-bad-bg'
           : variant === 'start'
-          ? 'text-ok hover:bg-ok/10'
-          : 'text-muted hover:text-ink hover:bg-black/[0.05]',
+          ? 'text-ok hover:bg-ok-bg'
+          : 'text-muted hover:text-ink hover:bg-surface-2',
       )}
     >
       {icon}
@@ -528,7 +550,7 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
     <Dialog open={open} onClose={onClose} title="创建 Pod" description="配置新的容器开发环境" width="max-w-md">
       <div className="space-y-4">
         {scoped && caps && (
-          <div className="flex items-start gap-2 px-3 py-2 rounded-[10px] bg-warn-bg border border-warn/30 text-[12px] text-warn">
+          <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-warn-bg border border-line text-[12px] text-warn">
             <AlertTriangle size={14} className="mt-0.5 flex-shrink-0" />
             <span>
               活动资源上限：CPU ≤ {caps.cpu} 核 / 内存 ≤ {caps.mem} / 存储 ≤ {caps.storage}
@@ -553,10 +575,10 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
                 type="button"
                 onClick={() => switchType(t)}
                 className={cn(
-                  'px-3 py-2.5 rounded-[10px] text-sm text-left border-[0.5px] transition-all duration-100',
+                  'px-3 py-2.5 rounded-md text-sm text-left border transition-all duration-100',
                   type === t
-                    ? 'border-accent bg-accent-light text-accent-dark font-semibold shadow-[0_0_0_3px_rgba(10,132,255,0.12)]'
-                    : 'border-black/8 bg-white/62 text-ink-2 hover:bg-white/85',
+                    ? 'border-accent bg-accent-light text-accent-link font-semibold'
+                    : 'border-line bg-surface-2 text-ink-2 hover:bg-surface-3',
                 )}
               >
                 <span className="block">{POD_TYPES[t].label}</span>
@@ -581,10 +603,10 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
                     type="button"
                     onClick={() => switchNode(n)}
                     className={cn(
-                      'px-3 py-2 rounded-[10px] text-sm text-left border-[0.5px] transition-all duration-100',
+                      'px-3 py-2 rounded-md text-sm text-left border transition-all duration-100',
                       node === n
-                        ? 'border-accent bg-accent-light text-accent-dark font-semibold shadow-[0_0_0_3px_rgba(10,132,255,0.12)]'
-                        : 'border-black/8 bg-white/62 text-ink-2 hover:bg-white/85',
+                        ? 'border-accent bg-accent-light text-accent-link font-semibold'
+                        : 'border-line bg-surface-2 text-ink-2 hover:bg-surface-3',
                     )}
                   >
                     <span className="block">{n === 'auto' ? 'auto（自动）' : n}</span>
@@ -621,15 +643,15 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
                       type="button"
                       onClick={() => toggleGpu(idx)}
                       className={cn(
-                        'flex items-center gap-3 px-3 py-2 rounded-[10px] text-sm text-left border-[0.5px] transition-all duration-100',
+                        'flex items-center gap-3 px-3 py-2 rounded-md text-sm text-left border transition-all duration-100',
                         on
-                          ? 'border-accent bg-accent-light shadow-[0_0_0_3px_rgba(10,132,255,0.12)]'
-                          : 'border-black/8 bg-white/62 hover:bg-white/85',
+                          ? 'border-accent bg-accent-light text-accent-link'
+                          : 'border-line bg-surface-2 text-ink-2 hover:bg-surface-3',
                       )}
                     >
                       <span className={cn(
-                        'w-4 h-4 rounded-[5px] border flex items-center justify-center flex-shrink-0',
-                        on ? 'bg-accent border-accent text-white' : 'border-black/20',
+                        'w-4 h-4 rounded-xs border flex items-center justify-center flex-shrink-0',
+                        on ? 'bg-accent border-accent text-white' : 'border-line-strong',
                       )}>
                         {on && <Check size={12} strokeWidth={3} />}
                       </span>
