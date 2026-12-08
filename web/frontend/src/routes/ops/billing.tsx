@@ -128,7 +128,7 @@ export default function OpsBilling() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3"><SkeletonCard /><SkeletonCard /><SkeletonCard /><SkeletonCard /></div>
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
             <MetricCard icon={<Cpu size={15} className="text-accent" />} label="实测核时" value={(t?.core_hours ?? 0).toFixed(2)} suffix="核时" />
             <MetricCard icon={<Cpu size={15} className="text-muted" />} label="申请核时" value={(t?.request_core_hours ?? 0).toFixed(2)} suffix="核时" />
             <MetricCard icon={<Gauge size={15} className="text-ok" />} label="整体利用率"
@@ -137,11 +137,11 @@ export default function OpsBilling() {
             <MetricCard icon={<Zap size={15} className="text-accent" />} label="算力卡时" value={(t?.compute_card_hours ?? 0).toFixed(2)} suffix="卡时" />
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-            <MetricCard icon={<MemoryStick size={15} className="text-accent" />} label="内存" value={(t?.mem_gib_hours ?? 0).toFixed(2)} suffix="GiB·h" />
-            <MetricCard icon={<HardDrive size={15} className="text-accent" />} label="存储 · 组目录" value={(t?.storage_home_gib_hours ?? 0).toFixed(2)} suffix="GiB·h" />
-            <MetricCard icon={<HardDrive size={15} className="text-accent" />} label="存储 · 对象桶" value={(t?.storage_minio_gib_hours ?? 0).toFixed(2)} suffix="GiB·h" />
-            <MetricCard icon={<HardDrive size={15} className="text-muted" />} label="存储 · 配额" value={(t?.storage_quota_gib_hours ?? 0).toFixed(2)} suffix="GiB·h" />
+          <div className="flex items-center gap-3 mb-6 text-xs text-muted flex-wrap">
+            <span className="inline-flex items-center gap-1"><MemoryStick size={12} />内存 {(t?.mem_gib_hours ?? 0).toFixed(2)} GiB·h</span>
+            <span className="inline-flex items-center gap-1"><HardDrive size={12} />目录 {(t?.storage_home_gib_hours ?? 0).toFixed(2)} GiB·h</span>
+            <span>桶 {(t?.storage_minio_gib_hours ?? 0).toFixed(2)} GiB·h</span>
+            <span>配额 {(t?.storage_quota_gib_hours ?? 0).toFixed(2)} GiB·h</span>
           </div>
 
           <Card padding="lg" className="mb-6">
