@@ -85,7 +85,7 @@ function StaticPanel() {
   const { data: findings, isFetching } = useQuery<any>({
     queryKey: findingsKey,
     queryFn: () => {
-      const p = new URLSearchParams({ limit: '200' })
+      const p = new URLSearchParams({ limit: '200', confidence: 'rule' })
       if (sev) p.set('severity', sev)
       if (status) p.set('status', status)
       if (check) p.set('check', check)
@@ -125,11 +125,11 @@ function StaticPanel() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['scan-findings'] }),
   })
 
-  // 密钥文件（合规位置）折叠区：只在展开时才拉
+  // 备忘折叠区（合规位置密钥 + 语境降级）：只在展开时才拉
   const [showSecretFiles, setShowSecretFiles] = useState(false)
   const { data: secretFiles, isFetching: secretFetching } = useQuery<any>({
     queryKey: ['scan-secret-files'],
-    queryFn: () => api.get('/security/findings?confidence=secret-file&limit=150&status=open'),
+    queryFn: () => api.get('/security/findings?confidence=memo&limit=150&status=open'),
     enabled: showSecretFiles,
     staleTime: 30_000,
   })
@@ -354,11 +354,11 @@ function StaticPanel() {
         )}
       </Card>
 
-      {/* 密钥文件（合规位置）：.env/.conf/.json/*.key 等密钥本该住的地方，备忘不告警 */}
+      {/* 备忘区：密钥在合规位置(.env/.conf/*.key) + 语境复核降级(校验和用途的 md5 等)，均不算真告警 */}
       {(scan.secret_file_n ?? 0) > 0 && (
         <details className="group" onToggle={(e) => setShowSecretFiles((e.target as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer select-none text-sm text-muted flex items-center gap-2 w-fit">
-            <KeyRound size={15} />密钥文件 · 合规位置（{scan.secret_file_n}）
+            <KeyRound size={15} />备忘 · 合规位置与降级复核（{scan.secret_file_n}）
             <span className="text-xs text-muted/70 group-open:hidden">展开</span>
           </summary>
           <div className="mt-2 divide-y divide-line rounded-xl border border-line">
@@ -392,7 +392,7 @@ function StaticPanel() {
             )}
           </div>
           <div className="mt-1 text-xs text-muted/70">
-            密钥出现在 .env / .conf / .json / *.key 等密钥/配置文件里属合规存放，不按告警计；硬编码进源码才进入上方列表。
+            密钥出现在 .env / .conf / .json / *.key 等密钥/配置文件里属合规存放；md5/random 等未处口令/令牌语境的同形代码经语境复核降级为备忘——均不计入真告警，硬编码进源码才进入上方列表。
           </div>
         </details>
       )}

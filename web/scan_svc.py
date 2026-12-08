@@ -315,6 +315,49 @@ SECRET_RULES = [
        "疑似 base64/高熵密钥字面量。"),
 ]
 
+
+# ── 语境复核(误报二道闸)──────────────────────────────────────────────────────
+# 很多 L1 规则的字面写法在**特定语境**下是完全合规的:
+#   - md5/sha1 用于文件校验/去重/etag 合规,只有"给口令做哈希"才是弱点;
+#   - random.* 生成临时文件名/采样下标合规,只有生成 token/secret/盐才违规;
+#   - innerHTML 渲染静态/程序内字符串是前端常规写法,右值来自用户输入才是 XSS;
+#   - 拼接 SQL 若拼接的是内部常量/已校验 id,注入面存疑 → 降 low 由 LLM 复核。
+# 规则表只做字面命中,这里在行内找「安全敏感词」作为第二道闸;没有语境词的命中:
+#   demote  → 降 low + confidence=ctx-ok(备忘,不算真告警);
+#   strict  → 语境词在、但右值必须含输入标记(变量插值/请求来源)才算注入面。
+# 这套闸救的是"真问题被海量良性同形代码淹没"的召回质量。
+# 注意边界:右界用 (?![a-z]) 而非 \b,否则 pwd_hash/pass_hash/token_str 这类
+# 下划线复合名会因「下划线是字字符、\b 不成立」而漏判。左界同理排除前面紧贴字母数字。
+_CTX_PASS = re.compile(
+    r"(?i)(?<![a-z0-9])(password|passwd|pwd|passphrase|secret|token|api[_-]?key|"
+    r"access[_-]?key|credential|salt|otp|nonce|session|auth|login|jwt)(?![a-z])"
+)
+# XSS/eval 类的语境是「来源可疑」(用户输入/未消毒内容),不是凭证词:
+# 命中用户来源词,或右值含插值/拼接/请求对象,才算注入面。
+# 右侧不加边界:camelCase(userInput/userComment)和 username 这类紧贴续写
+# 都算命中;这类词域里多召回几个远比漏掉注入面安全。
+_CTX_USER = re.compile(
+    r"(?i)(?<![a-z0-9])(user|comment|message|msg|reply|feedback|input|form|param"
+    r"|query|search|filter|content|unsafe|raw|sanitiz|escape)"
+)
+# 右值"输入标记":模板插值/字符串拼接/请求对象,静态字面量右值不该按注入报。
+_CTX_INPUT = re.compile(
+    r"""(?i)(\$\{|\+ *['\"]|['\"] *\+|f['\"]|%s|\.format\(|\$req|req\.|request\.|"""
+    r"""props\.|state\.|data\.|params\.|query\.)"""
+)
+def _ctx_rhs_has_input(line):
+    return bool(_CTX_INPUT.search(line))
+
+_CTX_RULES = {
+    "danger/weak-hash": {"demote": "MD5/SHA1 此处未见口令/凭证语境(疑为校验和用途),降级备忘;若确用于口令请改 bcrypt/argon2。"},
+    "danger/random-secret": {"demote": "非密码学随机此处未见令牌/盐语境,降级备忘;生成安全令牌请用 secrets 模块。"},
+    # sql-concat / innerhtml / js-eval 走 strict:不看凭证词,
+    # 拼接/插值/用户来源词在场才算注入面,静态字面量右值直接跳过。
+    "danger/sql-concat": {"strict": True},
+    "danger/innerhtml": {"strict": True},
+    "danger/js-eval": {"strict": True},
+}
+
 # 2) 危险代码逻辑（category=danger）。exts=适用扩展名，None=全部文本。
 DANGER_RULES = [
     _R("danger/eval", "high", "动态执行 eval/exec",
@@ -691,13 +734,29 @@ def scan_code(roots=None):
             if check == "danger/bind-all" and os.path.abspath(path).startswith(
                     os.path.abspath(_GROUP_ROOT) + os.sep):
                 continue
-            key = (scope, check, secret_ctx)
+            conf = secret_ctx or "rule"
+            # 上下文复核(见 _ctx_pass 规则注册处的说明):weak-hash / random-secret /
+            # innerhtml / sql-concat 要求"安全敏感语境"才报,否则仅标 medium-info 备忘。
+            ctx_notes = _CTX_RULES.get(check)
+            if ctx_notes:
+                lo = line.lower()
+                if ctx_notes.get("strict"):
+                    # strict: 右值含输入标记(插值/拼接/请求对象)或行内出现
+                    # 用户来源词才算注入面;静态字面量右值直接跳过。
+                    if not (_ctx_rhs_has_input(line) or _CTX_USER.search(lo)):
+                        continue
+                elif not _CTX_PASS.search(lo):
+                    # demote: 降级备忘(confidence=ctx-ok),不计入真告警口径
+                    sev = "low"
+                    conf = "ctx-ok"
+                    why = ctx_notes["demote"]
+            key = (scope, check, conf)
             if counts.get(key, 0) >= _CAP_PER_CHECK:
                 continue
             counts[key] = counts.get(key, 0) + 1
-            conf = secret_ctx or "rule"
             findings.append(_mk(check, sev, title, path, ln_no, s, why, scope=scope,
                                 confidence=conf))
+    return findings
 
 
 # ── 集群巡检（k8s）────────────────────────────────────────────────────────
@@ -914,12 +973,14 @@ def scan_files(roots=None):
             findings.append(_mk("file/setuid", "medium", "setuid/setgid 文件", p, 1, oct(mode & 0o7777),
                                 "带 suid/sgid 位的可执行文件可能被用来提权。", scope=scope))
         if _sensitive_hit(p) and not _OK_SECRET_FILES.search(os.path.basename(p)):
-            world = mode & (stat.S_IRGRP | stat.S_IROTH)
-            sev = "high" if (scope != "platform" and world) else "medium"
-            findings.append(_mk("file/sensitive-name", sev, "发现敏感/凭据文件", p, 1,
-                                os.path.basename(p),
-                                "该路径含凭据/私钥类文件；确认不该提交/应移入密钥管理，权限收紧 600。",
-                                scope=scope))
+            # 权限已收紧(仅属主可读)的私钥/凭据文件在使用中是合规状态,
+            # 存在本身不构成风险 → 只有组/其他可读才报,否则静默。
+            if mode & (stat.S_IRGRP | stat.S_IROTH):
+                sev = "high" if scope != "platform" else "medium"
+                findings.append(_mk("file/sensitive-name", sev, "发现敏感/凭据文件", p, 1,
+                                    os.path.basename(p),
+                                    "该路径含凭据/私钥类文件且组/其他可读；应收紧 600 并移入密钥管理。",
+                                    scope=scope))
     return findings
 
 
@@ -1255,10 +1316,12 @@ def list_findings(severity=None, check=None, q=None, status=None, scope=None,
         where.append("scope=?"); args.append(scope)
     if category:
         where.append("category=?"); args.append(category)
-    if confidence == "secret-file":
-        where.append("COALESCE(confidence,'rule')='secret-file'")
+    # 备忘口径统一:confidence=memo 捞 secret-file(密钥在合规位置) + ctx-ok(语境降级);
+    # confidence=rule = 真告警(排除两类备忘)。
+    if confidence in ("secret-file", "memo"):
+        where.append("COALESCE(confidence,'rule') IN ('secret-file','ctx-ok')")
     elif confidence == "rule":
-        where.append("COALESCE(confidence,'rule')!='secret-file'")
+        where.append("COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok')")
     if source == "llm":
         # 被 LLM 处理过的行 source 为 'llm'（L3 新增）或 'static+llm'（L2 复核过），
         # 两种都要能被「LLM 审查」这个筛选项捞出来。
@@ -1322,15 +1385,15 @@ def summary():
     with _db() as db:
         rows = db.execute(
             "SELECT severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule')!='secret-file' "
+            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok') "
             "GROUP BY severity").fetchall()
         per_check = db.execute(
             "SELECT check_id, severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule')!='secret-file' "
+            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok') "
             "GROUP BY check_id, severity ORDER BY c DESC LIMIT 40").fetchall()
         files = db.execute(
             "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule')!='secret-file'").fetchone()["c"]
+            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok')").fetchone()["c"]
     by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for r in rows:
         by_sev[r["severity"]] = r["c"]
@@ -1338,10 +1401,10 @@ def summary():
     with _db() as db:
         r = db.execute(
             "SELECT COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule')='secret-file'").fetchone()
+            "AND COALESCE(confidence,'rule') IN ('secret-file','ctx-ok')").fetchone()
         secret_file_n = r["c"]
     return {"by_severity": by_sev, "total": sum(by_sev.values()),
-            "secret_file_n": secret_file_n,
+            "secret_file_n": secret_file_n,  # 现为备忘总数(密钥合规位置+语境降级)
             "files": files, "by_check": [dict(r) for r in per_check],
             "by_category": category_summary(), "by_scope": scope_summary(),
             "last_run": latest_run()}
