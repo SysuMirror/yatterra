@@ -8,7 +8,11 @@ Every group record may carry ``g["node"]``:
 Profiles below describe per-node facts that the manifest generator needs:
 GPU inventory, whether the host runs an MPS daemon, whether a host CUDA
 toolkit exists to mount, and how to run commands on that node (locally or
-via remote_hosts). Overridable via YATTERRA_NODES_JSON for other sites.
+via remote_hosts). Overridable via YATTERRA_NODES_JSON for other sites, and persistently via
+/opt/yatterra/nodes.json (per-key deep merge over _PROFILES). The data file
+is re-read on every _load(), so profile edits — e.g. the gpu_ids that
+node_label_sync writes from live probe data — are picked up by the running
+web process without a restart.
 
 Sampling is not a per-node list. Driver version, per-pod VRAM, network
 rates and disk IO rates are collected by fleet_probe.collect for every
@@ -18,6 +22,7 @@ Do not add a collector branch for that machine.
 """
 import json
 import os
+import re
 
 import siteconf
 
@@ -80,15 +85,74 @@ _PROFILES = {
 }
 
 
+_NAME_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}").fullmatch
+
+
+def _data_path():
+    return os.environ.get("YATTERRA_NODES_JSON_PATH",
+                          siteconf.path("nodes.json"))
+
+
 def _load():
+    """_PROFILES <- nodes.json (per-key merge) <- YATTERRA_NODES_JSON (env).
+
+    The data file is read fresh on every call: writers (node_label_sync,
+    node_join) update it and readers see the new profiles immediately.
+    """
     profiles = {k: dict(v) for k, v in _PROFILES.items()}
+    try:
+        with open(_data_path()) as stream:
+            on_disk = json.load(stream)
+    except (OSError, ValueError):
+        on_disk = {}
+    if isinstance(on_disk, dict):
+        for key, prof in on_disk.items():
+            if isinstance(prof, dict) and _NAME_OK(key):
+                merged = dict(profiles.get(key) or {})
+                merged.update(prof)
+                profiles[key] = merged
     raw = os.environ.get("YATTERRA_NODES_JSON", "")
     if raw:
         try:
-            profiles.update(json.loads(raw))
+            override = json.loads(raw)
+            if isinstance(override, dict):
+                profiles.update(override)
         except (ValueError, TypeError):
             pass
     return profiles
+
+
+def update_profiles(updates):
+    """Persistently merge profile keys into the nodes.json data file.
+
+    ``updates`` maps node name -> partial profile dict (e.g.
+    {"gpu_ids": [0, 1]}). Only listed keys are touched; unknown names create
+    a new entry. Returns (ok, path). Callers run as root (web master,
+    label-sync unit); the file is root-owned so group records and SSH names
+    in it cannot be edited by pod users.
+    """
+    if not isinstance(updates, dict) or not updates:
+        return False, "no updates"
+    path = _data_path()
+    try:
+        with open(path) as stream:
+            on_disk = json.load(stream)
+    except (OSError, ValueError):
+        on_disk = {}
+    if not isinstance(on_disk, dict):
+        on_disk = {}
+    for key, patch in updates.items():
+        if not _NAME_OK(key) or not isinstance(patch, dict):
+            return False, "invalid update"
+        merged = dict(on_disk.get(key) or {})
+        merged.update(patch)
+        on_disk[key] = merged
+    tmp = path + ".tmp"
+    with open(tmp, "w") as stream:
+        json.dump(on_disk, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    os.replace(tmp, path)
+    return True, path
 
 
 def names():

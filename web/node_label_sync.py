@@ -1,4 +1,6 @@
-"""node_label_sync — 把 fleet 探测到的 GPU 库存同步为 k8s 节点标签。
+"""node_label_sync — 把 fleet 探测到的 GPU 库存同步为 k8s 节点标签 +
+nodes.py profile(nVIDIA_VISIBLE_DEVICES 注入用的 gpu_ids)。
+
 
 数据流:fleet_probe.collect(每 15s,SSH 远端/本地同一探针)→ fleet_metrics.db
 → 本模块(定时)→ `kubectl label node`。补上了文档一直声称、但从未有代码
@@ -141,7 +143,40 @@ def tick():
                 changed += 1
             else:
                 log.error('%s: 清标签失败', node_name)
+    changed += _sync_profiles(inv)
     return changed
+
+
+def _sync_profiles(inv):
+    """把 online 主机的 GPU 数写进 nodes.json 的 gpu_ids(调库存→调度注入)。
+
+    与标签同语义:online 且有卡 → gpu_ids=[0..N-1];online 且无卡 → []
+    (防止调度器把 pod 注到已掉卡/已移除的索引上);offline 不动 —— 探针
+    死了不等于卡没了。只更新已注册的 profile 键,不凭探测数据新增节点
+    (新节点走 node_join)。gpu_ids 有变化才写,幂等。返回变更条数。
+    """
+    updates = {}
+    profiles = nodes._load()
+    for key, prof in profiles.items():
+        if prof.get("k8s_node"):
+            continue  # 放置别名(如 npu)不是机器,不参与库存对账
+        # 远端节点按 ssh_host 对 fleet 样本;平台节点用 local 样本。
+        fleet_name = prof.get("ssh_host") or ("local" if key == nodes.DEFAULT_NODE else None)
+        if not fleet_name or fleet_name not in inv or not inv[fleet_name]["online"]:
+            continue
+        want = list(range(inv[fleet_name]["count"]))
+        if "gpu_ids" in prof and list(prof["gpu_ids"]) == want:
+            continue
+        updates[key] = {"gpu_ids": want}
+    if not updates:
+        return 0
+    ok, path = nodes.update_profiles(updates)
+    if not ok:
+        log.error("nodes.json 写入失败: %s", path)
+        return 0
+    for key, patch in updates.items():
+        log.info("profile %s: gpu_ids -> %s", key, patch["gpu_ids"])
+    return len(updates)
 
 
 def main():
