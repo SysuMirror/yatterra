@@ -1,0 +1,11 @@
+[Unit]
+Description=YatTerra NVIDIA module reboot check
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/yatterra/web
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+EnvironmentFile=-/srv/yatterra/.env
+ExecStart=/usr/bin/python3 -c 'import module_reboot; module_reboot.tick()'
