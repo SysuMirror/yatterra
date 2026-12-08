@@ -30,6 +30,10 @@ systemctl cat yatterra-web
 | `yatterra-pwa-alert-monitor` | `web/pwa_alerts.py` | Pod 告警 → PWA 推送 |
 | `yatterra-pwa-alert-queue` | `web/pwa_alerts.py` | 推送队列 worker |
 | `mihomo-guard` | `host/mihomo-guard`（+ `.timer` 每 2min） | 宿主 mihomo 代理看门狗：真实链路探活 → 挂了切最快活节点 |
+| `yatterra-node-label-sync` | `web/node_label_sync.py`（+ `.timer` 每 5min） | fleet 探测 GPU 库存 → `yatterra/gpu.count`/`gpu.models` 节点标签 + `nodes.json` gpu_ids（GPU 加/换/掉卡自愈） |
+| `yatterra-feat-loop` | `web/feat_loop.py` | 时序特征底座采样（features.db） |
+| `yatterra-usage-meter` | `web/usage_meter.py` | 计费用量采样（usage_meter.db） |
+| `yatterra-module-reboot` | `web/module_reboot.py`（+ `.timer` 每 1min） | NVIDIA 内核模块落后于已安装驱动时，排到 48 小时内最近的北京时间 02:00 重启，并通知所有用户 |
 
 `yatterra-web` 还有一个 drop-in 副本：`yatterra-web.service.d/llm-concurrency.conf`
 （设 `LLM_MAX_CONCURRENCY`、`LLM_MAX_RETRIES`）。

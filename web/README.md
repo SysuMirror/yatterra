@@ -23,6 +23,10 @@ Flask 应用（`app.py`）+ 一组扁平的功能模块 + 前端 SPA。gunicorn 
 - `lifecycle.py` — 组的启动/停止/重启（kubectl 封装）
 - `deploys.py` — Git 仓库部署进 Pod，由 Pod 内 supervisord 托管
 - `scheduler.py` — GPU 调度
+- `nodes.py` — 节点注册表：`_PROFILES` 源码默认 + `../nodes.json` 数据文件热合并（GPU 注入/落位/远端命令的单一事实源）
+- `node_join.py` — CLI：`add-node`（探测→注册→装 k3s agent→标签+污点）/ `add-group`（包装 create_group）
+- `node_label_sync.py` — fleet GPU 库存 → k8s 标签 + nodes.json gpu_ids（timer 驱动，幂等自愈）
+- `node_install.py` — 新节点规划（plan-only，被 node_join 复用）
 
 **用户与权限**
 - `users.py` — 4 角色 + Pod 级 owner/member 权限；MySQL 存储；API Token
