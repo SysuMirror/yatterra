@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, AlertTriangle, Ban, Crosshair, Server, HardDrive, Database, Bot, Activity } from 'lucide-react'
+import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, AlertTriangle, Ban, Crosshair, Server, HardDrive, Database, Bot } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
@@ -88,6 +88,7 @@ export default function OpsOverview() {
         <AiInsightPanel
           page="ops"
           title="运维概览洞察"
+          defaultCollapsed
           context={`运维概览: 今日审计 ${(audit?.total ?? 0)} 条, 威胁 ${threat?.attacks ?? 0} 次攻击/${threat?.banned ?? 0} 封禁, 主机负载 ${host?.load?.load1 ?? '?'}\n最近审计:\n${(audit?.entries ?? []).slice(0, 10).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor ?? '?'} ${r.action ?? ''}`).join('\n')}`}
         />
         </div>
@@ -114,23 +115,28 @@ export default function OpsOverview() {
             <MetricCard icon={<FolderOpen size={15} className="text-ok" />} label="共享文件" value={sharedFiles.length} />
             <MetricCard icon={<Crosshair size={15} className="text-bad" />} label="攻击源" value={threat?.attacks ?? 0} />
             <MetricCard icon={<Ban size={15} className="text-warn" />} label="已封禁" value={threat?.banned ?? 0} />
+            <MetricCard
+              icon={<Swords size={15} className={((threat?.attacks ?? 0) > 100 ? 'text-bad' : (threat?.attacks ?? 0) > 10 ? 'text-warn' : 'text-ok')} />}
+              label="威胁等级"
+              value={(threat?.attacks ?? 0) > 100 ? '高' : (threat?.attacks ?? 0) > 10 ? '中' : '低'}
+            />
           </>
         )}
       </div>
 
-      {/* System health */}
-      {host && (
-        <Card data-onboarding-target="ops-health" padding="lg" className="mb-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Server size={16} className="text-ok" />
-              <h2 className="text-sm font-semibold">系统健康</h2>
-            </div>
-            <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
-              查看详情 <ChevronRight size={12} />
-            </Link>
+      {/* System health + services */}
+      <Card data-onboarding-target="ops-health" padding="lg" className="mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Server size={16} className="text-ok" />
+            <h2 className="text-sm font-semibold">系统与服务</h2>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+          <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+            查看详情 <ChevronRight size={12} />
+          </Link>
+        </div>
+        {host && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm mb-4">
             <div>
               <p className="text-xs text-muted mb-1">K3s 集群</p>
               <Badge variant={k3sReady ? 'ok' : 'bad'} dot>{k3sReady ? '正常' : '异常'}</Badge>
@@ -168,16 +174,8 @@ export default function OpsOverview() {
               <p className="font-medium tnum">{host.load?.load1?.toFixed(2) ?? '—'}</p>
             </div>
           </div>
-        </Card>
-      )}
-
-      {/* Service status */}
-      <Card data-onboarding-target="ops-services" padding="lg" className="mb-6">
-        <div className="flex items-center gap-2 mb-4">
-          <Activity size={16} className="text-accent" />
-          <h2 className="text-sm font-semibold">服务状态</h2>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        )}
+        <div data-onboarding-target="ops-services" className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-line/60 pt-4">
           <ServiceBadge name="MinIO" ready={storage?.status?.ready} deployed={storage?.status?.deployed} />
           <ServiceBadge name="MySQL" ready={databases?.status?.mysql?.ready} deployed={databases?.status?.mysql?.deployed} />
           <ServiceBadge name="Redis" ready={databases?.status?.redis?.ready} deployed={databases?.status?.redis?.deployed} />
@@ -261,29 +259,6 @@ export default function OpsOverview() {
         )}
       </Card>
 
-      {/* Threat summary */}
-      <Card data-onboarding-target="ops-threat" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Swords size={16} className="text-bad" />
-            <h2 className="text-sm font-semibold">攻防态势</h2>
-          </div>
-          <Link to="/threat-map" className="text-xs text-accent hover:underline flex items-center gap-1">
-            查看地图 <ChevronRight size={12} />
-          </Link>
-        </div>
-        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-          <Row label="攻击连接">{threat?.attacks ?? 0}</Row>
-          <Row label="正常访问">{threat?.normal ?? 0}</Row>
-          <Row label="已封禁">{threat?.banned ?? 0}</Row>
-          <Row label="威胁等级">
-            <Badge variant={(threat?.attacks ?? 0) > 100 ? 'bad' : (threat?.attacks ?? 0) > 10 ? 'warn' : 'ok'}>
-              {(threat?.attacks ?? 0) > 100 ? '高' : (threat?.attacks ?? 0) > 10 ? '中' : '低'}
-            </Badge>
-          </Row>
-        </dl>
-      </Card>
-
       {/* Quick actions */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {canApprove && (
@@ -306,15 +281,6 @@ function ServiceBadge({ name, ready, deployed }: { name: string; ready?: boolean
       <span className="text-xs text-muted">
         {ready ? '运行中' : deployed ? '启动中' : '未部署'}
       </span>
-    </div>
-  )
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <dt className="text-muted text-xs">{label}</dt>
-      <dd className="text-sm font-medium tnum">{children}</dd>
     </div>
   )
 }
