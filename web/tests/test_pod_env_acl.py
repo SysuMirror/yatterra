@@ -29,8 +29,22 @@ class PodEnvRouteTests(unittest.TestCase):
         app.secret_key = "test"
         app.register_blueprint(pods_api.pods_bp)
         self.client = app.test_client()
+        # api.pods binds ``groups`` at import time; later test modules swap
+        # sys.modules['groups'] for doubles (and pop it), so patching by name
+        # can hit a different module object than the route actually uses.
+        # Patch the bound object and pin it in sys.modules for call-time
+        # imports (api._auth.require_pod does ``import groups`` lazily).
+        prev_groups = sys.modules.get("groups")
+        sys.modules["groups"] = pods_api.groups
+        def _restore():
+            if prev_groups is None:
+                sys.modules.pop("groups", None)
+            else:
+                sys.modules["groups"] = prev_groups
+        self.addCleanup(_restore)
         self.patches = [
-            mock.patch("groups.load_state", return_value={"groups": {"develop-dev": SECRET_POD}}),
+            mock.patch.object(pods_api.groups, "load_state",
+                              return_value={"groups": {"develop-dev": SECRET_POD}}),
         ]
         for p in self.patches:
             p.start()

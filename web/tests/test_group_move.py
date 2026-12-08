@@ -39,6 +39,18 @@ class GroupMove(unittest.TestCase):
         self.addCleanup(env.stop)
         for mod in ("siteconf", "groups", "hdd_quota"):
             sys.modules.pop(mod, None)
+        # ``groups.py`` does ``import nodes``, binding the shared module. The
+        # stream/migrate tests below patch nodes.run_on / pipe_root /
+        # shares_group_storage on it and do not put the originals back, which
+        # poisons every later module in the discover order (StorageProbe here,
+        # pod_env_acl in the same CI run). Swap in a fresh nodes for the
+        # duration of this test instead.
+        self._previous_nodes = sys.modules.pop("nodes", None)
+        def _restore_nodes():
+            sys.modules.pop("nodes", None)
+            if self._previous_nodes is not None:
+                sys.modules["nodes"] = self._previous_nodes
+        self.addCleanup(_restore_nodes)
         self.siteconf = load("siteconf_move", "siteconf.py")
         self.audit = MagicMock()
         self.mods = patch.dict(sys.modules, {
@@ -60,6 +72,11 @@ class GroupMove(unittest.TestCase):
         # the rename job waits for the new pod's Ready condition; no cluster here
         self.groups._wait_pod_ready = lambda name, **kw: True
         self.groups._retarget_store_labels = lambda old, new: None
+        nodes = self.groups.nodes
+        saved = (nodes.run_on, nodes.shares_group_storage, nodes.pipe_root)
+        def _restore_nodes():
+            nodes.run_on, nodes.shares_group_storage, nodes.pipe_root = saved
+        self.addCleanup(_restore_nodes)
 
     def _group(self, name="alpha", node="wz8", gpus=None, type_="cpu"):
         home = os.path.join(self.data, name, "home")
@@ -77,6 +94,7 @@ class GroupMove(unittest.TestCase):
             "cpu": "2",
             "mem": "4Gi",
             "storage": "10Gi",
+            "password": "secret",
             "node": node,
             "owners": [],
             "members": [],
@@ -174,6 +192,77 @@ class GroupMove(unittest.TestCase):
             self.groups.migrate_group("alpha", "xfusion")
         self.assertEqual(piped, [])
         self.assertEqual(self._state()["alpha"]["node"], "xfusion")
+
+    def test_failed_copy_erases_the_partial_target(self):
+        self._write({"alpha": self._group()})
+        seen = []
+
+        def run_on(node, command, timeout=30):
+            seen.append((node, command))
+            return True, ""
+
+        self.groups.nodes.shares_group_storage = lambda src, dst: False
+        self.groups.nodes.pipe_root = lambda *a, **k: (False, "stream broke")
+        self.groups.nodes.run_on = run_on
+        import lifecycle
+        with patch.object(lifecycle, "stop_group", return_value={"ok": True}), \
+             patch.object(lifecycle, "start_group", return_value={"ok": True}):
+            with self.assertRaises(RuntimeError):
+                self.groups.migrate_group("alpha", "xfusion")
+        self.assertEqual(self._state()["alpha"]["node"], "wz8")
+        self.assertTrue(any(node == "xfusion" and "rm -rf" in command for node, command in seen))
+        self.assertFalse(any(node == "wz8" and "rm -rf" in command for node, command in seen))
+
+    def test_source_leftover_is_flagged_for_the_guard(self):
+        self._write({"alpha": self._group()})
+
+        def run_on(node, command, timeout=30):
+            if node == "wz8" and "rm -rf" in command:
+                return False, "busy"
+            return True, ""
+
+        self.groups.nodes.shares_group_storage = lambda src, dst: False
+        self.groups.nodes.pipe_root = lambda *a, **k: (True, "")
+        self.groups.nodes.run_on = run_on
+        import lifecycle
+        with patch.object(lifecycle, "stop_group", return_value={"ok": True}), \
+             patch.object(lifecycle, "start_group", return_value={"ok": True}):
+            got = self.groups.migrate_group("alpha", "xfusion")
+        self.assertEqual(got["node"], "xfusion")
+        self.assertEqual(self._state()["alpha"]["source_cleanup"], "wz8")
+
+    def test_resize_grows_storage_without_restart_and_refuses_shrink(self):
+        self._write({"alpha": self._group()})
+        self.groups.req_estimate.request_for = lambda g: ("100m", "128Mi", "1Gi")
+        self.groups.kubectl = lambda *a, **k: (_ for _ in ()).throw(AssertionError(a))
+        seen = []
+
+        def grow(name, storage, node=None):
+            seen.append((name, str(storage), node))
+            return "grew", "ok"
+
+        import hdd_quota
+        with patch.object(hdd_quota, "grow", grow):
+            g, info = self.groups.resize_group("alpha", "2", "4", storage=20)
+        self.assertEqual(g["storage"], "20Gi")
+        self.assertFalse(info["restarted"])
+        self.assertEqual(info["storage_action"], "grew")
+        self.assertIn("在线扩", info["message"])
+        self.assertEqual(seen[0][0], "alpha")
+        with self.assertRaises(ValueError):
+            self.groups.resize_group("alpha", None, None, storage=5)
+
+    def test_resize_cpu_restarts_and_same_number_does_not(self):
+        self._write({"alpha": self._group()})
+        calls = []
+        self.groups.kubectl = lambda *a, **k: calls.append(a)
+        _g, info = self.groups.resize_group("alpha", 2, "4Gi", storage="10Gi")
+        self.assertFalse(info["restarted"])
+        self.assertEqual(calls, [])
+        _g, info = self.groups.resize_group("alpha", 4, None, None)
+        self.assertTrue(info["restarted"])
+        self.assertEqual(self._state()["alpha"]["cpu"], 4)
+        self.assertTrue(any(c[0] == "rollout" for c in calls))
 
 
 class DeleteDisk(unittest.TestCase):

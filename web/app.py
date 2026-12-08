@@ -27,6 +27,8 @@ import oauth2_login
 import metrics, host_health, audit, lifecycle
 import insight
 import podwatch
+import group_guard
+group_guard.start()
 import remote_hosts
 import proxy_map
 import mcp_client
@@ -61,7 +63,9 @@ app.secret_key = load_secret_key()
 # --- session hardening ---
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = False  # served over frp http, not https
+# Default stays unset so the plain-HTTP frp entry (:24000) can still log in.
+# HTTPS entries (cloud.ssemarket.cn behind TLS) set Secure per request below.
+app.config["SESSION_COOKIE_SECURE"] = False
 app.config["SESSION_COOKIE_DOMAIN"] = (siteconf.SESSION_COOKIE_DOMAINS or [None])[0]
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400  # 1 day cache for /static/
 app.config["JSON_SORT_KEYS"] = False              # skip key sorting overhead
@@ -96,6 +100,24 @@ class _HostAwareSessionInterface(SecureCookieSessionInterface):
             # the browser would reject.
             return None
         return app.config.get("SESSION_COOKIE_DOMAIN")
+
+    def get_cookie_secure(self, app):
+        """Mark the cookie Secure only when this request arrived over HTTPS.
+
+        A global SESSION_COOKIE_SECURE would drop the session on the plain-HTTP
+        frp entry. cloud.ssemarket.cn terminates TLS in front of the app, so
+        trust X-Forwarded-Proto (and request.is_secure) for that entry.
+        """
+        try:
+            from flask import has_request_context, request
+        except Exception:  # pragma: no cover - import guard
+            return bool(app.config.get("SESSION_COOKIE_SECURE"))
+        if not has_request_context():
+            return bool(app.config.get("SESSION_COOKIE_SECURE"))
+        proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto == "https" or request.is_secure:
+            return True
+        return False
 
 
 app.session_interface = _HostAwareSessionInterface()
@@ -881,18 +903,26 @@ def _sio_connect():
     resume = request.args.get('resume', '')
     # 断线重连: token 命中且会话还活着 → 重绑 sid + 回放缓冲,不重建 shell
     if resume:
+        # The resume token is a query parameter, so it can land in proxy logs.
+        # Re-bind only for the user who opened the shell, and do not touch the
+        # live session when the check fails.
+        _uo = _session_user_obj()
+        who = (_uo or {}).get('username') or ''
         with _SESSIONS_LOCK:
             rec = _TERM_TOKENS.get(resume)
+            timer = None
             if rec is not None:
-                old_sid = rec.get('sid')
-                if old_sid and old_sid != request.sid:
-                    SESSIONS.pop(old_sid, None)
-                rec['sid'] = request.sid
-                SESSIONS[request.sid] = rec
-                timer = rec.get('cleanup_timer')
-                rec['cleanup_timer'] = None
-            else:
-                rec = None
+                opener = rec.get('user') or ''
+                if not opener or who != opener:
+                    rec = None
+                else:
+                    old_sid = rec.get('sid')
+                    if old_sid and old_sid != request.sid:
+                        SESSIONS.pop(old_sid, None)
+                    rec['sid'] = request.sid
+                    SESSIONS[request.sid] = rec
+                    timer = rec.get('cleanup_timer')
+                    rec['cleanup_timer'] = None
         if rec is not None:
             if timer:
                 try:
@@ -960,7 +990,8 @@ def _sio_connect():
         os.close(slave)  # fork 后父进程关闭 slave
     token = secrets.token_hex(16)
     rec = {'master': master, 'proc': proc, 'thread': None, 'token': token,
-           'sid': sid, 'buf': '', 'cleanup_timer': None}
+           'sid': sid, 'buf': '', 'cleanup_timer': None,
+           'user': (_uo or {}).get('username') or '', 'pod': name}
     t = threading.Thread(target=_term_reader, args=(rec, master), daemon=True)
     rec['thread'] = t
     with _SESSIONS_LOCK:

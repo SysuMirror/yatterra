@@ -120,6 +120,23 @@ if [ -e /shared/README.md ]; then
     fi
   done
 fi
+# Default shared modules (Claude Code) for every shell of this home.
+# The loader lives on the read-only /shared disk. Only the hook is written
+# into the persistent home, and only when it is missing. Put it above the
+# interactive-only return in ~/.bashrc so login shells pick it up too.
+HOOK_MARK="# >>> yatterra default modules >>>"
+if [ -r /shared/scripts/default-modules.sh ] && [ -f /home/cloud/.bashrc ] && ! grep -qF "$HOOK_MARK" /home/cloud/.bashrc; then
+  tmp=$(mktemp)
+  {
+    echo "$HOOK_MARK"
+    echo '[ -r /shared/scripts/default-modules.sh ] && . /shared/scripts/default-modules.sh'
+    echo "# <<< yatterra default modules <<<"
+    echo
+    cat /home/cloud/.bashrc
+  } > "$tmp"
+  mv "$tmp" /home/cloud/.bashrc
+  chown cloud:cloud /home/cloud/.bashrc 2>/dev/null || true
+fi
 su -l cloud -c "mkdir -p ~/deploy/programs ~/deploy/logs ~/logs"
 if [ ! -x /home/cloud/.local/bin/supervisord ]; then
   su -l cloud -c "pip install --user --break-system-packages -q supervisor" >/tmp/sup_install.log 2>&1 || true
@@ -347,7 +364,7 @@ def service_cluster_ip(name):
 # --- pod status cache (Redis L1 + in-process L2) ---
 import kvcache
 
-_pod_cache = {"statuses": {}, "pod_names": {}, "ts": 0}
+_pod_cache = {"statuses": {}, "pod_names": {}, "pod_nodes": {}, "ts": 0}
 _pod_cache_lock = threading.Lock()
 POD_CACHE_TTL = 5  # seconds
 
@@ -363,6 +380,7 @@ def _fetch_pod_statuses():
         return None, None
     statuses = {}
     pod_names = {}
+    pod_nodes = {}
     for item in data.get("items", []):
         labels = item.get("metadata", {}).get("labels", {})
         app = labels.get("app", "")
@@ -372,7 +390,10 @@ def _fetch_pod_statuses():
             pod_name = item.get("metadata", {}).get("name", "")
             statuses[name] = phase
             pod_names[name] = pod_name
-    return statuses, pod_names
+            node_actual = (item.get("spec") or {}).get("nodeName") or ""
+            if node_actual and name not in pod_nodes:
+                pod_nodes[name] = node_actual
+    return statuses, pod_names, pod_nodes
 
 
 def all_pod_statuses():
@@ -388,21 +409,25 @@ def all_pod_statuses():
     cached = kvcache.get("pod:statuses")
     if cached is not None:
         cached_names = kvcache.get("pod:names") or {}
+        cached_nodes = kvcache.get("pod:nodes") or {}
         with _pod_cache_lock:
             _pod_cache["statuses"] = cached
             _pod_cache["pod_names"] = cached_names
+            _pod_cache["pod_nodes"] = cached_nodes
             _pod_cache["ts"] = now
         return cached
     # Cache miss — call kubectl
-    statuses, pod_names = _fetch_pod_statuses()
+    statuses, pod_names, pod_nodes = _fetch_pod_statuses()
     if statuses is None:
         return _pod_cache["statuses"]  # return stale cache on failure
     # Write to both caches
     kvcache.set("pod:statuses", statuses, ttl=POD_CACHE_TTL)
     kvcache.set("pod:names", pod_names, ttl=POD_CACHE_TTL)
+    kvcache.set("pod:nodes", pod_nodes, ttl=POD_CACHE_TTL)
     with _pod_cache_lock:
         _pod_cache["statuses"] = statuses
         _pod_cache["pod_names"] = pod_names
+        _pod_cache["pod_nodes"] = pod_nodes
         _pod_cache["ts"] = now
     return statuses
 
@@ -411,6 +436,12 @@ def resolve_pod_name(group):
     """Get pod name for a group (uses batch cache). Returns '' if not found."""
     all_pod_statuses()  # ensure cache is warm
     return _pod_cache["pod_names"].get(group, "")
+
+
+def actual_node(group):
+    """Real k8s node the group's pod is running on (batch cache; '' if none)."""
+    all_pod_statuses()  # ensure cache is warm
+    return _pod_cache["pod_nodes"].get(group, "")
 
 
 def pod_status(name):
@@ -1834,30 +1865,137 @@ def reset_password(name):
     return state["groups"][name]
 
 
+_inflight = {}
+_inflight_lock = threading.Lock()
+
+
+def operation(name):
+    """Label of the resize/migrate/repair currently running for this group, or None."""
+    with _inflight_lock:
+        return _inflight.get(name)
+
+
+class _Op:
+    def __init__(self, name, label):
+        self.name = name
+        self.label = label
+
+    def __enter__(self):
+        with _inflight_lock:
+            current = _inflight.get(self.name)
+            if current:
+                raise RuntimeError(f"{self.name} 正在{current}，请等它结束再操作")
+            _inflight[self.name] = self.label
+        return self
+
+    def __exit__(self, *exc):
+        with _inflight_lock:
+            if _inflight.get(self.name) == self.label:
+                _inflight.pop(self.name, None)
+
+
+def group_operation(name, label):
+    """One mutating placement/resource operation per group."""
+    return _Op(name, label)
+
+
+def _cpu_milli(value):
+    s = str(value).strip()
+    if not s:
+        raise ValueError("CPU 不能为空")
+    if s.endswith("m"):
+        return int(round(float(s[:-1])))
+    return int(round(float(s) * 1000))
+
+
+def _qty_bytes(value):
+    import hdd_quota
+    return hdd_quota.storage_bytes(value)
+
+
 def resize_group(name, cpu, mem, storage=None):
+    """Change CPU, memory, and the /data cap. Returns ``(group, info)``.
+
+    CPU and memory limits are applied by a rollout restart. Storage only grows
+    the ext4 image online (the pod keeps running). A smaller /data is refused.
+    ``info`` tells the UI what actually changed.
+    """
     state = load_state()
     if name not in state["groups"]:
         raise ValueError(f"组 {name} 不存在")
-    g = state["groups"][name]
+    with group_operation(name, "调整资源"):
+        state = load_state()
+        g = state["groups"][name]
+        info = _resize_locked(name, state, g, cpu, mem, storage)
+    return g, info
+
+
+def _resize_locked(name, state, g, cpu, mem, storage):
     restart_needed = False
     manifest_changed = False
-    if cpu is not None and str(cpu) != str(g["cpu"]):
-        g["cpu"] = cpu; restart_needed = True; manifest_changed = True
+    notes = []
+    storage_action = "unchanged"
+    is_vm = g.get("type") in ("windows", "android")
+    if cpu is not None and _cpu_milli(cpu) != _cpu_milli(g["cpu"]):
+        if _cpu_milli(cpu) < 100:
+            raise ValueError("CPU 至少 0.1 核")
+        g["cpu"] = cpu
+        restart_needed = True
+        manifest_changed = True
+        notes.append(f"CPU 上限改为 {cpu} 核，Pod 会重启")
     if mem is not None and _norm_mem(mem) != g["mem"]:
-        g["mem"] = _norm_mem(mem); restart_needed = True; manifest_changed = True
-    if storage is not None and _norm_storage(storage) != g.get("storage"):
-        g["storage"] = _norm_storage(storage); manifest_changed = True
+        if _qty_bytes(_norm_mem(mem)) < 128 * 1024 ** 2:
+            raise ValueError("内存至少 128Mi")
+        g["mem"] = _norm_mem(mem)
+        restart_needed = True
+        manifest_changed = True
+        notes.append(f"内存上限改为 {g['mem']}，Pod 会重启")
+    if storage is not None:
+        new_storage = _norm_storage(storage)
+        old_b = _qty_bytes(g.get("storage") or DEFAULT_STORAGE)
+        new_b = _qty_bytes(new_storage)
+        if new_b < 1024 ** 3:
+            raise ValueError("存储至少 1Gi")
+        if new_b < old_b:
+            raise ValueError(
+                f"/data 不能缩小（当前 {g.get('storage')}，请求 {new_storage}）。"
+                "配额只增不减；要腾空间请删文件。")
+        if new_b != old_b:
+            g["storage"] = new_storage
+            manifest_changed = True
+            if is_vm:
+                storage_action = "recorded"
+                notes.append("虚拟机没有 /data 镜像，这个数字要等下次重建才写进调度上限，不会改变虚拟机磁盘文件")
+            else:
+                import hdd_quota
+                node = nodes.node_for(g)
+                status, _detail = hdd_quota.grow(name, new_storage, None if node == "auto" else node)
+                storage_action = status
+                if status == "grew":
+                    notes.append(f"/data 已在线扩到 {new_storage}，不用重启")
+                elif status == "created":
+                    notes.append(f"已新建 /data（{new_storage}）")
+                else:
+                    notes.append(f"/data 已经是 {new_storage}")
     if restart_needed:
         apply_group(g)
         kubectl("rollout", "restart", f"deployment/group-{name}")
     elif manifest_changed:
-        # Ephemeral-storage is not supported by Kubernetes in-place pod resize.
-        # Persist the desired storage limit/request into the manifest and state,
-        # but avoid restarting a healthy pod just for a storage-only edit.
+        # Ephemeral-storage is not an in-place resize, and the real cap is the
+        # ext4 image. Keep the manifest in sync for the next recreate, but do
+        # not restart a healthy pod for a storage-only edit.
         write_manifest(g)
+    if not notes:
+        notes.append("资源没有变化")
     save_state(state)
-    audit.record("resize_group", detail=f"{name} cpu={g['cpu']} mem={g['mem']} storage={g.get('storage')}")
-    return g
+    info = {
+        "restarted": restart_needed,
+        "storage_action": storage_action,
+        "message": "。".join(notes),
+    }
+    audit.record("resize_group",
+                 detail=f"{name} cpu={g['cpu']} mem={g['mem']} storage={g.get('storage')} {info['message']}")
+    return info
 
 
 # --- rename --------------------------------------------------------------- #
@@ -2163,63 +2301,132 @@ def _copy_tree(name, src, dst, exclude_weights):
         raise RuntimeError(f"目标 home 不存在: {out}")
 
 
-def migrate_group(name, new_node, exclude_weights=True):
+def migrate_group(name, new_node, exclude_weights=True, progress=None):
     """Move a group onto another node. Ports stay on the group's index.
 
     Shared disk: change ``g['node']`` and start there. No copy, no delete.
     A loop-backed ``data.img`` is unmounted on the source and mounted on the
     target so only one node has the ext4 image open. Otherwise stream home
     and data.img over SSH. The source directory is removed only after the
-    group starts on the target. A failure starts the group again on the old
-    node.
+    group starts on the target. A failure deletes the partial target copy
+    and starts the group again on the old node.
+
+    ``progress`` matches rename: a dict per step. Errors it raises are ignored.
     """
+    def _rep(key, label, status="running", node=None, pct=None, detail=""):
+        if progress is None:
+            return
+        try:
+            progress({"key": key, "label": label, "status": status,
+                      "node": node, "pct": pct, "detail": detail})
+        except Exception:
+            pass
+
     state = load_state()
     g = state["groups"].get(name)
     if not g:
         raise ValueError(f"组 {name} 不存在")
     old_node, new_node = _check_move_target(g, new_node)
+    with group_operation(name, "换节点"):
+        state = load_state()
+        g = state["groups"][name]
+        old_node, new_node = _check_move_target(g, new_node)
+        return _migrate_locked(name, state, g, old_node, new_node, exclude_weights, _rep)
+
+
+def _migrate_locked(name, state, g, old_node, new_node, exclude_weights, _rep):
     src = nodes.node_for(g)
     shared = nodes.shares_group_storage(src, new_node)
+    mode = "shared" if shared else "copy"
+    _rep("check", "确认目标与磁盘", "done", node=new_node, pct=8,
+         detail="目录已共享，只改调度" if shared else "需要停机拷贝 home 和 /data")
     import lifecycle
+    import hdd_quota
+    _rep("stop", "停止 Pod", "running", node=src, pct=15)
     res = lifecycle.stop_group(name)
     if not res.get("ok"):
+        _rep("stop", "停止 Pod", "error", node=src, detail=str(res.get("error") or "")[:300])
         raise RuntimeError(f"停止组失败: {res.get('error')}")
+    _rep("stop", "停止 Pod", "done", node=src, pct=25)
     image_moved = False
+    copied = False
     try:
         if not shared:
+            copied = True
+            weight = "不传权重" if exclude_weights else "包含权重"
+            _rep("copy", f"拷贝 home 和 /data（{weight}）", "running", node=f"{src}→{new_node}", pct=40)
             _copy_tree(name, src, new_node, exclude_weights)
-            import hdd_quota
             nodes.run_on(new_node, hdd_quota.ensure_script(name, g.get("storage") or DEFAULT_STORAGE), timeout=900)
+            _rep("copy", "拷贝完成", "done", node=new_node, pct=70)
         else:
+            _rep("handoff", "交接 data 镜像", "running", node=f"{src}→{new_node}", pct=40)
             image_moved = _handoff_data_image(name, src, new_node, g.get("storage") or DEFAULT_STORAGE)
+            _rep("handoff", "交接 data 镜像", "done", node=new_node, pct=70,
+                 detail="已在目标挂上" if image_moved else "没有 data.img，目录本身已共享")
         g["node"] = new_node
+        g.pop("source_cleanup", None)
         save_state(state)
+        _rep("schedule", "改调度并启动", "running", node=new_node, pct=80)
         apply_group(g)
         started = lifecycle.start_group(name)
         if not started.get("ok"):
             raise RuntimeError(f"目标节点启动失败: {started.get('error')}")
+        _rep("schedule", "已在目标节点启动", "done", node=new_node, pct=90)
+        cleanup_note = ""
         if not shared:
-            removed, leftover = nodes.run_on(src, f"rm -rf {GROUP_DATA_ROOT.rstrip('/')}/{name}", timeout=120)
-            if not removed:
+            _rep("cleanup", "删除源节点副本", "running", node=src, pct=94)
+            removed, leftover = nodes.run_on(src, hdd_quota.erase_script(name), timeout=180)
+            if removed:
+                g.pop("source_cleanup", None)
+                save_state(state)
+                _rep("cleanup", "已删除源节点副本", "done", node=src, pct=97)
+            else:
+                g["source_cleanup"] = src
+                save_state(state)
+                cleanup_note = f"源节点 {src} 上还有一份目录，后台会再删"
                 audit.record("migrate_source_leftover", detail=f"{name} {leftover[:300]}")
-    except Exception:
-        rollback_error = None
-        if image_moved:
-            try:
-                _handoff_data_image(name, new_node, src, g.get("storage") or DEFAULT_STORAGE)
-            except Exception as roll:
-                rollback_error = roll
-        g["node"] = old_node
-        save_state(state)
-        if rollback_error is None:
-            try:
-                apply_group(g)
-                lifecycle.start_group(name)
-            except Exception:
-                pass
+                _rep("cleanup", "源目录未删掉", "error", node=src, pct=97, detail=cleanup_note)
+    except Exception as e:
+        _rollback_migrate(name, state, g, old_node, new_node, src, shared,
+                          image_moved, copied, e, _rep)
         raise
-    audit.record("migrate_group", detail=f"{name} {old_node}->{new_node} mode={'shared' if shared else 'copy'}")
+    audit.record("migrate_group", detail=f"{name} {old_node}->{new_node} mode={mode}")
+    _rep("done", "换节点完成", "done", node=new_node, pct=100, detail=cleanup_note)
     return g
+
+
+def _rollback_migrate(name, state, g, old_node, new_node, src, shared,
+                      image_moved, copied, err, _rep):
+    """Drop a partial target copy and start the group on the old node again."""
+    import lifecycle
+    import hdd_quota
+    _rep("rollback", "失败，正在回到原节点", "running", node=old_node, detail=str(err)[:300])
+    if copied and not shared:
+        nodes.run_on(new_node, hdd_quota.erase_script(name), timeout=180)
+    rollback_error = None
+    if image_moved:
+        try:
+            _handoff_data_image(name, new_node, src, g.get("storage") or DEFAULT_STORAGE)
+        except Exception as roll:
+            rollback_error = roll
+    g["node"] = old_node
+    save_state(state)
+    restarted = False
+    try:
+        apply_group(g)
+        started = lifecycle.start_group(name)
+        restarted = bool(started.get("ok"))
+    except Exception:
+        restarted = False
+    if restarted:
+        tail = f"已回到 {old_node} 并重新启动"
+    else:
+        tail = f"回到 {old_node} 后没有启动成功，Pod 可能仍是停止的"
+    if rollback_error:
+        tail += f"；数据镜像交回失败: {rollback_error}"
+    _rep("rollback", tail, "error" if not restarted or rollback_error else "done",
+         node=old_node, detail=str(err)[:300])
+    raise RuntimeError(f"{err}。{tail}") from err
 
 
 # --- per-pod environment variables (admin-managed) ---
@@ -2250,7 +2457,7 @@ def set_env(name, key, value):
     apply_group(g)
     kubectl("rollout", "restart", f"deployment/group-{name}")
     save_state(state)
-    audit.record("env_set", detail=f"{name} {key}={value}")
+    audit.record("env_set", detail=f"{name} {key}=***")
     return g["env"]
 
 

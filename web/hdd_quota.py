@@ -153,12 +153,118 @@ def ensure(name, storage, node=None):
     """Create the capped image on the group's node. Returns (ok, output)."""
     import nodes
     script = ensure_script(name, storage)
+    return _run(node, script, timeout=900)
+
+
+def probe_script(name):
+    """Print ``SIZE <bytes>`` and ``MOUNTED 0|1`` for one group's image."""
+    img, mnt = paths(name)
+    return f"""size=0
+if [ -f {img} ]; then size=$(stat -c %s {img}); fi
+mounted=0
+if findmnt -n {mnt} >/dev/null 2>&1; then mounted=1; fi
+echo "SIZE $size"
+echo "MOUNTED $mounted"
+"""
+
+
+def grow_script(name, storage):
+    """Grow ``data.img`` up to ``storage``. Never shrinks. Idempotent.
+
+    A mounted ext4 image does not see a larger file until the loop device
+    rereads its size (``losetup -c``). ``resize2fs`` then grows the filesystem
+    while the pod still has ``/data`` open.
+    """
+    nbytes = storage_bytes(storage)
+    if nbytes < 1024 ** 3:
+        raise ValueError("HDD data volume must be at least 1Gi")
+    img, mnt = paths(name)
+    mount = ensure_script(name, storage)
+    return f"""set -euo pipefail
+img={img}
+mnt={mnt}
+want={nbytes}
+if [ ! -e "$img" ]; then
+{mount}
+  echo "STATUS created"
+  exit 0
+fi
+size=$(stat -c %s "$img")
+if [ "$size" -eq "$want" ]; then
+{mount}
+  echo "STATUS same"
+  exit 0
+fi
+if [ "$size" -gt "$want" ]; then
+  echo "STATUS shrink"
+  echo "DETAIL have=$size want=$want"
+  exit 2
+fi
+fallocate -l "$want" "$img"
+if findmnt -n "$mnt" >/dev/null 2>&1; then
+  src=$(findmnt -n -o SOURCE "$mnt")
+  losetup -c "$src"
+  resize2fs "$src"
+else
+  resize2fs -f "$img"
+fi
+{mount}
+echo "STATUS grew"
+"""
+
+
+def _run(node, script, timeout=900):
+    """Run a root script on ``node``. Returns (ok, combined output)."""
+    import nodes
     if nodes.is_local(node):
         try:
             r = subprocess.run(["bash", "-c", script], capture_output=True,
-                               text=True, timeout=900)
+                               text=True, timeout=timeout)
         except Exception as e:
             return False, str(e)
-        out = (r.stdout or "") + (r.stderr or "")
-        return r.returncode == 0, out
-    return nodes.run_on(node, script, timeout=900)
+        return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+    return nodes.run_on(node, script, timeout=timeout)
+
+
+def parse_probe(text):
+    """``{"image_bytes": int, "mounted": bool}`` from ``probe_script`` output."""
+    size, mounted = 0, False
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "SIZE":
+            try:
+                size = int(parts[1])
+            except ValueError:
+                size = 0
+        elif len(parts) == 2 and parts[0] == "MOUNTED":
+            mounted = parts[1] == "1"
+    return {"image_bytes": size, "mounted": mounted}
+
+
+def probe(name, node=None):
+    """Read image size and mount state. Returns the parse_probe dict.
+
+    A failed SSH call raises RuntimeError. A missing image is size 0, not an error.
+    """
+    ok, out = _run(node, probe_script(name), timeout=30)
+    if not ok and "SIZE" not in (out or ""):
+        raise RuntimeError((out or "probe failed").strip()[:300])
+    return parse_probe(out)
+
+
+def grow(name, storage, node=None):
+    """Grow or create the image. Returns ``(status, detail)``.
+
+    ``status`` is ``created``, ``same``, or ``grew``. A smaller request raises
+    ValueError. Any other failure raises RuntimeError.
+    """
+    ok, out = _run(node, grow_script(name, storage), timeout=900)
+    status = ""
+    for line in (out or "").splitlines():
+        if line.startswith("STATUS "):
+            status = line.split(None, 1)[1].strip()
+    if status == "shrink" or (not ok and "STATUS shrink" in (out or "")):
+        raise ValueError(f"/data 不能缩小（{out.strip()[:200]}）")
+    if not ok or status not in ("created", "same", "grew"):
+        raise RuntimeError(f"扩容 /data 失败: {(out or '').strip()[:400]}")
+    return status, (out or "").strip()[-400:]
