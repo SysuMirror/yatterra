@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
+import { StatusBanner } from '@/components/ui/Banner'
 import { useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CreditCard, ExternalLink, Copy, RefreshCw, Wallet, AlertTriangle, Receipt, Info, Layers, ArrowRightLeft } from 'lucide-react'
+import { CreditCard, ExternalLink, Copy, RefreshCw, Wallet, Receipt, Info, Layers, ArrowRightLeft } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { Card } from '@/components/ui/Card'
@@ -35,9 +36,9 @@ const POD_STATUS: Record<string, string> = {
 
 /** 三步说明 —— 让「钱怎么走」一眼看明白。 */
 const STEPS = [
-  { n: 1, t: '充值进钱包', d: '选一个金额档位下单，用微信小程序付款，付完钱进你自己的钱包（不用先挑组）。' },
-  { n: 2, t: '分配给 Pod', d: '在「我的 Pod 额度」把你钱包里的钱分配给你所属的某个 Pod；未分配的钱留着不动。' },
-  { n: 3, t: 'Pod 独立扣费', d: '平台按 CPU/GPU/内存/存储用量，每小时从该 Pod 的额度扣一次；额度耗尽会提醒并停机。' },
+  { n: 1, t: '充值进钱包', d: '选档位下单，微信付款。' },
+  { n: 2, t: '分配给 Pod', d: '把钱包的钱分给所属 Pod。' },
+  { n: 3, t: 'Pod 独立扣费', d: '按用量每小时扣，尽则停机。' },
 ]
 
 /** 钱包与额度 —— 个人钱包（充值入口）+ 给 Pod 分配额度。 */
@@ -184,19 +185,19 @@ export default function Billing() {
 
   // ── 表格列 ─────────────────────────────────────────────────────
   const podCols: Column<WalletPod>[] = [
-    { key: 'name', title: 'Pod', width: 'minmax(120px, 2fr)', render: (p) => (
-      <button className="text-left text-accent hover:underline" onClick={() => setOpenPod(p.name)}>{p.name}</button>
+    { key: 'name', title: 'Pod', width: 'minmax(140px, 2fr)', priority: 'primary', render: (p) => (
+      <button className="text-left text-accent-link hover:underline" onClick={() => setOpenPod(p.name)}>{p.name}</button>
     ) },
-    { key: 'my_role', title: '我的角色', width: '90px', render: (p) => <span className="text-xs text-muted">{p.my_role === 'owner' ? '创建者' : '成员'}</span> },
-    { key: 'balance_cents', title: 'Pod 额度', width: '110px', render: (p) => (
+    { key: 'my_role', title: '角色', width: '90px', hideBelow: 'lg', priority: 'secondary', render: (p) => <span className="text-xs text-muted">{p.my_role === 'owner' ? '创建者' : '成员'}</span> },
+    { key: 'balance_cents', title: '额度', width: '110px', minWidth: 110, priority: 'primary', render: (p) => (
       <span className={`tnum ${p.balance_cents <= 0 ? 'text-bad' : 'text-ink'}`}>{yuan(p.balance_cents)}</span>
     ) },
-    { key: 'status', title: '状态', width: '90px', render: (p) => (
+    { key: 'status', title: '状态', width: '90px', priority: 'primary', mobileLabel: null, render: (p) => (
       <span className={p.status === 'active' || !p.status ? 'text-ok' : 'text-bad'}>{POD_STATUS[p.status ?? 'active'] ?? p.status}</span>
     ) },
-    { key: 'op', title: '操作', width: '150px', render: (p) => (
+    { key: 'op', title: '操作', width: '150px', minWidth: 150, priority: 'primary', render: (p) => (
       <div className="flex items-center gap-3">
-        <button className="text-xs text-accent hover:underline" onClick={() => { setAllocFor(p); setAllocYuan('') }}>分配额度</button>
+        <button className="text-xs text-accent-link hover:underline" onClick={() => { setAllocFor(p); setAllocYuan('') }}>分配额度</button>
         {isAdmin && (
           <button className="text-xs text-muted hover:underline" onClick={() => { setReclaimFor(p); setReclaimYuan('') }}>收回</button>
         )}
@@ -205,34 +206,36 @@ export default function Billing() {
   ]
 
   const wLedgerCols: Column<WalletLedgerRow>[] = [
-    { key: 'created_at', title: '时间', width: 'minmax(130px, 1fr)', render: (r) => <span className="text-xs text-muted tnum">{r.created_at?.replace('T', ' ').slice(0, 16)}</span> },
-    { key: 'kind', title: '类型', width: '110px', render: (r) => KIND_LABEL[r.kind] ?? r.kind },
-    { key: 'note', title: '摘要', width: 'minmax(140px, 3fr)', render: (r) => (
-      <span className="text-xs">{r.note || (r.group_name ? `→ ${r.group_name}` : '—')}</span>
+    { key: 'note', title: '摘要', width: 'minmax(200px, 3fr)', priority: 'primary', render: (r) => (
+      <span className="block truncate text-xs" title={r.note || (r.group_name ? `→ ${r.group_name}` : '—')}>{r.note || (r.group_name ? `→ ${r.group_name}` : '—')}</span>
     ) },
-    { key: 'amount_cents', title: '金额', width: '100px', render: (r) => (
+    { key: 'kind', title: '类型', width: '110px', priority: 'primary', render: (r) => KIND_LABEL[r.kind] ?? r.kind },
+    { key: 'created_at', title: '时间', width: 'minmax(130px, 1fr)', hideBelow: 'xl', priority: 'secondary', render: (r) => <span className="text-xs text-muted tnum">{r.created_at?.replace('T', ' ').slice(0, 16)}</span> },
+    { key: 'amount_cents', title: '金额', width: '100px', minWidth: 100, priority: 'primary', render: (r) => (
       <span className={`tnum ${r.amount_cents < 0 ? 'text-bad' : 'text-ok'}`}>{r.amount_cents > 0 ? '+' : ''}{yuan(r.amount_cents)}</span>
     ) },
-    { key: 'balance_after', title: '变动后余额', width: '110px', render: (r) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
+    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
   ]
 
   const podLedgerCols: Column<LedgerRow>[] = [
-    { key: 'created_at', title: '时间', width: 'minmax(130px, 1fr)', render: (r) => <span className="text-xs text-muted tnum">{r.created_at?.replace('T', ' ').slice(0, 16)}</span> },
-    { key: 'kind', title: '类型', width: '120px', render: (r) => KIND_LABEL[r.kind] ?? r.kind },
-    { key: 'note', title: '摘要', width: 'minmax(140px, 3fr)', render: (r) => <span className="text-xs">{r.note || '—'}</span> },
-    { key: 'amount_cents', title: '金额', width: '100px', render: (r) => (
+    { key: 'note', title: '摘要', width: 'minmax(200px, 3fr)', priority: 'primary', render: (r) => (
+      <span className="block truncate text-xs" title={r.note || '—'}>{r.note || '—'}</span>
+    ) },
+    { key: 'kind', title: '类型', width: '120px', priority: 'primary', render: (r) => KIND_LABEL[r.kind] ?? r.kind },
+    { key: 'created_at', title: '时间', width: 'minmax(130px, 1fr)', hideBelow: 'xl', priority: 'secondary', render: (r) => <span className="text-xs text-muted tnum">{r.created_at?.replace('T', ' ').slice(0, 16)}</span> },
+    { key: 'amount_cents', title: '金额', width: '100px', minWidth: 100, priority: 'primary', render: (r) => (
       <span className={`tnum ${r.amount_cents < 0 ? 'text-bad' : 'text-ok'}`}>{r.amount_cents > 0 ? '+' : ''}{yuan(r.amount_cents)}</span>
     ) },
-    { key: 'balance_after', title: '变动后余额', width: '110px', render: (r: any) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
+    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r: any) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
   ]
 
   const orderCols: Column<PayOrder>[] = [
-    { key: 'out_trade_no', title: '订单号', width: 'minmax(140px, 2fr)', render: (o) => <span className="tnum text-xs">{o.out_trade_no}</span> },
-    { key: 'subject', title: '商品', width: 'minmax(100px, 2fr)' },
-    { key: 'amount_cents', title: '支付', width: '90px', render: (o) => <span className="tnum">{yuan(o.amount_cents)}</span> },
-    { key: 'credit_cents', title: '到账', width: '90px', render: (o) => <span className="tnum">{yuan(o.credit_cents)}</span> },
-    { key: 'status', title: '状态', width: '80px', render: (o) => <span className={o.status === 'paid' ? 'text-ok' : 'text-muted'}>{ORDER_STATUS[o.status] ?? o.status}</span> },
-    { key: 'created_at', title: '下单时间', width: 'minmax(130px, 1fr)', render: (o) => <span className="text-xs text-muted tnum">{o.created_at?.replace('T', ' ').slice(0, 16)}</span> },
+    { key: 'subject', title: '商品', width: 'minmax(120px, 2fr)', priority: 'primary' },
+    { key: 'out_trade_no', title: '订单号', width: 'minmax(160px, 2fr)', hideBelow: 'xl', priority: 'secondary', render: (o) => <span className="block truncate tnum text-xs" title={o.out_trade_no}>{o.out_trade_no}</span> },
+    { key: 'amount_cents', title: '支付', width: '90px', minWidth: 90, priority: 'primary', render: (o) => <span className="tnum">{yuan(o.amount_cents)}</span> },
+    { key: 'credit_cents', title: '到账', width: '90px', minWidth: 90, priority: 'primary', render: (o) => <span className="tnum">{yuan(o.credit_cents)}</span> },
+    { key: 'status', title: '状态', width: '80px', priority: 'primary', mobileLabel: null, render: (o) => <span className={o.status === 'paid' ? 'text-ok' : 'text-muted'}>{ORDER_STATUS[o.status] ?? o.status}</span> },
+    { key: 'created_at', title: '时间', width: 'minmax(130px, 1fr)', hideBelow: 'xl', priority: 'secondary', render: (o) => <span className="text-xs text-muted tnum">{o.created_at?.replace('T', ' ').slice(0, 16)}</span> },
   ]
 
   const aiContext = `钱包与额度\n钱包余额 ${yuan(balance)}，已分配到 Pod ${yuan(allocated)}`
@@ -253,8 +256,8 @@ export default function Billing() {
       </PageHeader>
 
       {/* 怎么用 —— 三步 */}
-      <Card padding="md" className="mb-5 bg-accent/[0.04] border-accent/20">
-        <div className="flex items-center gap-2 mb-3 text-sm font-semibold text-ink"><Info size={15} className="text-accent" /> 怎么用</div>
+      <Card padding="md" className="mb-5 bg-surface-2 border-line">
+        <div className="flex items-center gap-2 mb-3 text-title font-semibold text-ink"><Info size={15} className="text-muted" /> 怎么用</div>
         <div data-ux="ux-billing-step-jump" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {STEPS.map((s, i) => {
             const done = i < payStep
@@ -265,9 +268,9 @@ export default function Billing() {
                 type="button"
                 aria-current={current ? 'step' : undefined}
                 onClick={() => jumpPayStep(i)}
-                className={`flex gap-2 text-left rounded-lg p-1 transition-colors ${current ? 'bg-white/70 ring-1 ring-accent/30' : done ? 'hover:bg-white/60' : 'cursor-default'}`}
+                className={`flex gap-2 text-left rounded-md p-1 transition-colors ${current ? 'bg-surface-0 ring-1 ring-accent/30' : done ? 'hover:bg-surface-0' : 'cursor-default'}`}
               >
-                <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${current || done ? 'bg-accent' : 'bg-black/25'}`}>{s.n}</span>
+                <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${current || done ? 'bg-accent-solid' : 'bg-surface-3'}`}>{s.n}</span>
                 <span>
                   <span className="block text-sm font-medium text-ink">{s.t}</span>
                   <span className="block text-xs text-muted leading-relaxed">{s.d}</span>
@@ -284,38 +287,34 @@ export default function Billing() {
           {/* 钱包概览 */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
             <Card padding="md">
-              <div className="text-xs text-muted mb-1 flex items-center gap-1"><Wallet size={13} /> 钱包余额</div>
-              <div className={`text-2xl font-bold tnum ${balance <= 0 ? 'text-bad' : 'text-ink'}`}>{yuan(balance)}</div>
-              <div className="text-[10px] text-muted mt-0.5">已充值、尚未分配的钱</div>
+              <div className="text-xs text-muted mb-1 flex items-center gap-1" title="已充值、尚未分配的钱"><Wallet size={13} /> 钱包余额</div>
+              <div className={`text-num font-medium tnum ${balance <= 0 ? 'text-bad' : 'text-ink'}`}>{yuan(balance)}</div>
             </Card>
             <Card padding="md">
-              <div className="text-xs text-muted mb-1 flex items-center gap-1"><Layers size={13} /> 已分配到 Pod</div>
-              <div className="text-2xl font-bold tnum text-ink">{yuan(allocated)}</div>
-              <div className="text-[10px] text-muted mt-0.5">各 Pod 当前额度合计</div>
+              <div className="text-xs text-muted mb-1 flex items-center gap-1" title="各 Pod 当前额度合计"><Layers size={13} /> 已分配到 Pod</div>
+              <div className="text-num font-medium tnum text-ink">{yuan(allocated)}</div>
             </Card>
             <Card padding="md">
-              <div className="text-xs text-muted mb-1">可分配 Pod</div>
-              <div className="text-2xl font-bold tnum text-ink">{pods.length}</div>
-              <div className="text-[10px] text-muted mt-0.5">你是其创建者或成员</div>
+              <div className="text-xs text-muted mb-1" title="你是其创建者或成员">可分配 Pod</div>
+              <div className="text-num font-medium tnum text-ink">{pods.length}</div>
             </Card>
             <Card padding="md">
-              <div className="text-xs text-muted mb-1">待支付订单</div>
-              <div className="text-2xl font-bold tnum text-ink">{pendingCount}</div>
-              <div className="text-[10px] text-muted mt-0.5">下单后未付款的数量</div>
+              <div className="text-xs text-muted mb-1" title="下单后未付款的数量">待支付订单</div>
+              <div className="text-num font-medium tnum text-ink">{pendingCount}</div>
             </Card>
           </div>
 
           {account?.status && account.status !== 'active' && (
-            <div className="mb-5 flex items-center gap-2 rounded-xl bg-bad/10 border border-bad/25 px-4 py-3 text-sm text-bad">
-              <AlertTriangle size={16} /> 你的钱包已被{account.status === 'suspended' ? '冻结' : '关闭'}，暂不能分配额度。请联系管理员。
-            </div>
+            <StatusBanner className="mb-5">
+              你的钱包已被{account.status === 'suspended' ? '冻结' : '关闭'}，暂不能分配额度。请联系管理员。
+            </StatusBanner>
           )}
 
           {/* 待支付：小程序入口 */}
           {pending && (
-            <Card padding="md" className="mb-5 border-accent/30">
+            <Card padding="md" className="mb-5 border-line">
               <div className="flex flex-wrap items-center gap-3">
-                <CreditCard size={18} className="text-accent" />
+                <CreditCard size={18} className="text-muted" />
                 <div className="text-sm">
                   <div className="font-semibold text-ink">订单 {pending.no} 待支付</div>
                   <div className="text-xs text-muted">用微信小程序打开下方链接完成付款；支付成功后本页会自动刷新并进钱包。</div>
@@ -336,10 +335,9 @@ export default function Billing() {
           )}
 
           {/* 充值 */}
-          <h2 className="text-sm font-semibold text-ink mb-1">给钱包充值</h2>
-          <p className="text-xs text-muted mb-2">点击「充值」生成一个微信支付订单，付款成功后金额进入你的钱包（不再选择组）。</p>
+          <h2 className="text-title font-semibold text-ink mb-2">给钱包充值</h2>
           {!configured && (
-            <div className="mb-5 rounded-xl bg-warn/10 border border-warn/25 px-4 py-3 text-sm text-warn">
+            <div className="mb-5 rounded-md bg-warn/10 border border-warn/25 px-4 py-3 text-sm text-warn">
               支付功能尚未配置（缺少 PAY_APP_SECRET），暂时无法下单充值。请联系管理员。
             </div>
           )}
@@ -350,7 +348,7 @@ export default function Billing() {
               {items.map((it) => (
                 <Card key={it.item_key} padding="md" hover className="flex flex-col">
                   <div data-ux="ux-billing-amount" className="flex items-baseline gap-2">
-                    <span className="text-lg font-bold text-ink tnum">{yuan(it.credit_cents || it.amount_cents)}</span>
+                    <span className="text-title font-semibold text-ink tnum">{yuan(it.credit_cents || it.amount_cents)}</span>
                     <span className="text-[10px] text-muted">到账</span>
                   </div>
                   <div className="text-xs text-muted mb-3">
@@ -369,23 +367,22 @@ export default function Billing() {
 
           {/* 我的 Pod 额度 */}
           <Card padding="none" className="mb-5">
-            <div className="px-4 py-3 border-b border-black/[0.06]">
-              <div className="text-sm font-semibold text-ink">我的 Pod 额度</div>
-              <div className="text-xs text-muted">把你钱包的钱分配给你所属的 Pod，各 Pod 独立扣费、互不影响。分配需是 Pod 的创建者或成员。</div>
+            <div className="px-4 py-3 border-b border-line">
+              <div className="text-title font-semibold text-ink">我的 Pod 额度</div>
             </div>
             <div className="p-2">
               <DataTable columns={podCols} data={pods} keyFn={(p) => p.name}
                          empty={<EmptyState icon={<Layers size={20} />} title="还没有可分配的 Pod"
-                                            description="你目前不是任何 Pod 的成员（或尚未创建）。加入或创建一个 Pod 后即可在这里分配额度。" />} />
+                                            description="加入或创建 Pod 后即可分配额度。" />} />
             </div>
           </Card>
 
           {/* 选中 Pod 的额度明细 */}
           {openPod && (
-            <Card padding="none" className="mb-5 border-accent/30">
-              <div className="px-4 py-3 border-b border-black/[0.06] flex flex-wrap items-center gap-3">
+            <Card padding="none" className="mb-5 border-line">
+              <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-3">
                 <div>
-                  <div className="text-sm font-semibold text-ink">Pod「{openPod}」额度明细</div>
+                  <div className="text-title font-semibold text-ink">Pod「{openPod}」额度明细</div>
                   <div className="text-xs text-muted">
                     当前额度 {podLoading ? '…' : yuan(podAccount?.balance_cents ?? 0)}
                     {podAccount?.status && podAccount.status !== 'active' ? ` · ${POD_STATUS[podAccount.status] ?? podAccount.status}` : ''}
@@ -397,7 +394,7 @@ export default function Billing() {
               </div>
               <div className="p-2">
                 <DataTable columns={podLedgerCols} data={podLedger as any} keyFn={(r: any) => String(r.id)}
-                           empty={<EmptyState icon={<Receipt size={20} />} title="暂无记录" description="分配额度或产生用量后这里会出现记录。" />} />
+                           empty={<EmptyState icon={<Receipt size={20} />} title="暂无记录" description="分配额度或产生用量后出现。" />} />
               </div>
             </Card>
           )}
@@ -405,20 +402,18 @@ export default function Billing() {
           {/* 钱包流水 + 充值订单 */}
           <div className="space-y-5">
             <Card padding="none">
-              <div className="px-4 py-3 border-b border-black/[0.06]">
-                <div className="text-sm font-semibold text-ink">钱包流水</div>
-                <div className="text-xs text-muted">充值入账、分配出去、收回退回的记录；负数为分配给 Pod，正数为充值/退回。</div>
+              <div className="px-4 py-3 border-b border-line">
+                <div className="text-title font-semibold text-ink">钱包流水</div>
               </div>
               <div className="p-2">
                 <DataTable columns={wLedgerCols} data={wLedger as any} keyFn={(r: any) => String(r.id)}
-                           empty={<EmptyState icon={<Receipt size={20} />} title="暂无流水" description="充值或分配后这里会出现记录。" />} />
+                           empty={<EmptyState icon={<Receipt size={20} />} title="暂无流水" description="去上方选档位充值。" />} />
               </div>
             </Card>
 
             <Card padding="none">
-              <div className="px-4 py-3 border-b border-black/[0.06]">
-                <div className="text-sm font-semibold text-ink">充值订单</div>
-                <div className="text-xs text-muted">你为钱包下的所有充值单（含未付款的）。</div>
+              <div className="px-4 py-3 border-b border-line">
+                <div className="text-title font-semibold text-ink">充值订单</div>
               </div>
               <div className="p-2">
                 <DataTable columns={orderCols} data={orders} keyFn={(o) => o.out_trade_no}

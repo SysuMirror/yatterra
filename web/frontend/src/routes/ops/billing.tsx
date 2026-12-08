@@ -105,8 +105,8 @@ export default function OpsBilling() {
             data-assistant-label={`计费区间 ${r.label}`}
             data-assistant-actions="inspect click"
             aria-pressed={range === r.key}
-            className={'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ' +
-              (range === r.key ? 'bg-accent/10 text-accent' : 'text-muted hover:text-ink hover:bg-black/[0.05]')}>
+            className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
+              (range === r.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
             {r.label}
           </button>
         ))}
@@ -117,8 +117,8 @@ export default function OpsBilling() {
             data-assistant-label={`汇总粒度 ${b.label}`}
             data-assistant-actions="inspect click"
             aria-pressed={bucket === b.key}
-            className={'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ' +
-              (bucket === b.key ? 'bg-accent/10 text-accent' : 'text-muted hover:text-ink hover:bg-black/[0.05]')}>
+            className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
+              (bucket === b.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
             {b.label}
           </button>
         ))}
@@ -129,12 +129,12 @@ export default function OpsBilling() {
       ) : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
-            <MetricCard icon={<Cpu size={15} className="text-accent" />} label="实测核时" value={(t?.core_hours ?? 0).toFixed(2)} suffix="核时" />
+            <MetricCard icon={<Cpu size={15} className="text-muted" />} label="实测核时" value={(t?.core_hours ?? 0).toFixed(2)} suffix="核时" />
             <MetricCard icon={<Cpu size={15} className="text-muted" />} label="申请核时" value={(t?.request_core_hours ?? 0).toFixed(2)} suffix="核时" />
             <MetricCard icon={<Gauge size={15} className="text-ok" />} label="整体利用率"
               value={t?.cpu_utilization == null ? '—' : (t.cpu_utilization * 100).toFixed(1)} suffix="%"
               percent={t?.cpu_utilization == null ? undefined : t.cpu_utilization * 100} />
-            <MetricCard icon={<Zap size={15} className="text-accent" />} label="算力卡时" value={(t?.compute_card_hours ?? 0).toFixed(2)} suffix="卡时" />
+            <MetricCard icon={<Zap size={15} className="text-muted" />} label="算力卡时" value={(t?.compute_card_hours ?? 0).toFixed(2)} suffix="卡时" />
           </div>
 
           <div className="flex items-center gap-3 mb-6 text-xs text-muted flex-wrap">
@@ -146,8 +146,8 @@ export default function OpsBilling() {
 
           <Card padding="lg" className="mb-6">
             <div className="flex items-center gap-2 mb-3">
-              <Receipt size={15} className="text-accent" />
-              <h2 className="text-sm font-semibold">平台核时走势：实测 vs 申请</h2>
+              <Receipt size={15} className="text-muted" />
+              <h2 className="text-title font-semibold">平台核时走势：实测 vs 申请</h2>
             </div>
             {chartSeries.length === 0 ? (
               <p className="text-sm text-muted py-10 text-center">该区间暂无用量记录</p>
@@ -171,16 +171,27 @@ export default function OpsBilling() {
           <Card padding="none">
             <DataTable
               columns={[
-                { key: 'group_name', title: '组', sortable: true, render: (r: any) => <span className="font-medium text-sm">{r.group_name}</span> },
-                { key: 'core_hours', title: '实测核时', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.core_hours.toFixed(3)}</span> },
-                { key: 'request_core_hours', title: '申请核时', sortable: true, render: (r: any) => <span className="font-mono text-xs text-muted">{r.request_core_hours.toFixed(3)}</span> },
-                { key: 'gap_core_hours', title: '浪费核时', sortable: true, render: (r: any) => <span className={'font-mono text-xs ' + (r.gap_core_hours > 0 ? 'text-warn' : 'text-muted')}>{r.gap_core_hours.toFixed(3)}</span> },
-                { key: 'cpu_utilization', title: '利用率', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.cpu_utilization == null ? '—' : `${(r.cpu_utilization * 100).toFixed(0)}%`}</span> },
-                { key: 'gpu_mem_gib_hours', title: 'GPU 显存 GiB·h', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.gpu_mem_gib_hours.toFixed(3)}</span> },
-                { key: 'compute_card_hours', title: '算力卡时', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.compute_card_hours.toFixed(3)}</span> },
-                { key: 'mem_gib_hours', title: '内存 GiB·h', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.mem_gib_hours.toFixed(3)}</span> },
-                { key: 'storage_home_gib_hours', title: '存储·目录', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.storage_home_gib_hours.toFixed(3)}</span> },
-                { key: 'storage_minio_gib_hours', title: '存储·桶', sortable: true, render: (r: any) => <span className="font-mono text-xs">{r.storage_minio_gib_hours.toFixed(3)}</span> },
+                { key: 'group_name', title: '组', sortable: true, width: 'minmax(140px, 2fr)', priority: 'primary', render: (r: any) => <span className="font-medium text-sm">{r.group_name}</span> },
+                { key: 'core_hours', title: '核时', sortable: true, width: '150px', minWidth: 150, priority: 'primary', mobileLabel: '核时', render: (r: any) => (
+                  <span className="flex flex-col leading-tight">
+                    <span className="font-mono text-xs tnum">{r.core_hours.toFixed(3)}</span>
+                    <span className="font-mono text-[10px] tnum text-muted">申 {r.request_core_hours.toFixed(2)} · 浪 <span className={r.gap_core_hours > 0 ? 'text-warn' : ''}>{r.gap_core_hours.toFixed(2)}</span></span>
+                  </span>
+                ) },
+                { key: 'cpu_utilization', title: '利用率', sortable: true, width: '80px', minWidth: 80, priority: 'primary', render: (r: any) => <span className="font-mono text-xs">{r.cpu_utilization == null ? '—' : `${(r.cpu_utilization * 100).toFixed(0)}%`}</span> },
+                { key: 'gpu_mem_gib_hours', title: 'GPU', sortable: true, width: '130px', minWidth: 130, priority: 'secondary', render: (r: any) => (
+                  <span className="flex flex-col leading-tight">
+                    <span className="font-mono text-xs tnum">{r.gpu_mem_gib_hours.toFixed(3)} GiB·h</span>
+                    <span className="font-mono text-[10px] tnum text-muted">{r.compute_card_hours.toFixed(3)} 卡时</span>
+                  </span>
+                ) },
+                { key: 'mem_gib_hours', title: '内存', sortable: true, width: '90px', minWidth: 90, hideBelow: 'lg', priority: 'secondary', render: (r: any) => <span className="font-mono text-xs tnum">{r.mem_gib_hours.toFixed(3)}</span> },
+                { key: 'storage', title: '存储', width: '120px', minWidth: 120, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
+                  <span className="flex flex-col leading-tight">
+                    <span className="font-mono text-xs tnum">{r.storage_home_gib_hours.toFixed(3)}</span>
+                    <span className="font-mono text-[10px] tnum text-muted">{r.storage_minio_gib_hours.toFixed(3)}</span>
+                  </span>
+                ) },
               ]}
               data={perGroup}
               keyFn={(r: any) => r.group_name}
