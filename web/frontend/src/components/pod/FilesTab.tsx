@@ -221,9 +221,9 @@ export function FilesTab({ podName }: { podName: string }) {
                 </button>
                 {downloading === e.path && dlProgress[e.path] && (
                   <span className="flex-shrink-0 text-xs font-mono text-accent tabular-nums">
-                    {dlProgress[e.path].pct >= 0
-                      ? `${Math.round(dlProgress[e.path].pct)}%`
-                      : `${fmtBytes(dlProgress[e.path].received ?? 0)}`}
+                    {dlProgress[e.path]!.pct >= 0
+                      ? `${Math.round(dlProgress[e.path]!.pct)}%`
+                      : `${fmtBytes(dlProgress[e.path]!.received ?? 0)}`}
                   </span>
                 )}
                 <button
@@ -248,7 +248,7 @@ export function FilesTab({ podName }: { podName: string }) {
               {/* 下载进度条 */}
               {downloading === e.path && dlProgress[e.path] && (
                 <Progress
-                  value={Math.max(0, dlProgress[e.path].pct)}
+                  value={Math.max(0, dlProgress[e.path]!.pct)}
                   size="sm"
                   className="pb-2"
                 />

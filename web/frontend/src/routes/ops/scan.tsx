@@ -458,7 +458,7 @@ function PatrolPanel() {
       </div>
 
       <div className="flex items-center gap-2">
-        <Input value={q} onChange={(v) => setQ(v)} placeholder="按 Pod 名过滤…" className="w-56" />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="按 Pod 名过滤…" className="w-56" />
         <Button variant="ghost" size="sm" onClick={() => qc.invalidateQueries({ queryKey: ['patrol'] })}>
           <RefreshCw size={14} className="mr-1" />刷新
         </Button>

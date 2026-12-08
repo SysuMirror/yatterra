@@ -37,7 +37,7 @@ export async function downloadPodFile(
       // 卡在 99:收完还有拼 blob/存盘一步,别提前报满
       onProgress(Math.min(99, (received / total) * 100), received)
     }
-    blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'application/octet-stream' })
+    blob = new Blob(chunks as BlobPart[], { type: res.headers.get('Content-Type') || 'application/octet-stream' })
     onProgress(100, received)
   } else if (onProgress && res.body) {
     // 无 Content-Length:不定长,只报已收字节
@@ -51,7 +51,7 @@ export async function downloadPodFile(
       received += value.length
       onProgress(-1, received)
     }
-    blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'application/octet-stream' })
+    blob = new Blob(chunks as BlobPart[], { type: res.headers.get('Content-Type') || 'application/octet-stream' })
     onProgress(100, received)
   } else {
     blob = await res.blob()
