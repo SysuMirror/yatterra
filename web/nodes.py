@@ -56,11 +56,14 @@ _PROFILES = {
         "ssh_host": None,          # commands run on the platform node (local)
         "k8s_node": "wz8",
     },
-    # Joined as tainted agents. Empty gpu_ids: inventory is not probed here,
-    # so placement must not claim devices that were not registered.
+    # Joined as tainted agents. xfusion: 2×RTX 3090 inventoried 2026-12-08
+    # (label yatterra/gpu.count=2); earlier "empty inventory" registration
+    # predates the GPU being wired up. egress keeps empty gpu_ids — inventory
+    # is not probed there, so placement must not claim devices that were
+    # never registered.
     "xfusion": {
         "arch": "amd64",
-        "gpu_ids": [],
+        "gpu_ids": [0, 1],
         "mps": False,
         "cuda_host": None,
         "ssh_host": "xfusion",
