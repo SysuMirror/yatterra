@@ -3,10 +3,10 @@ import { NavLink, Link, useLocation } from 'react-router'
 import { motion, AnimatePresence, useMotionValue, animate } from 'framer-motion'
 import { useDrag } from '@use-gesture/react'
 import {
-  LayoutDashboard, Box, Server, HardDrive, Database, Globe, Monitor, Network,
+  LayoutDashboard, Box, Server, HardDrive, Database, Globe, Monitor,
   Workflow, Plug, Bot, Code2, ShieldCheck, FolderOpen, Users, User,
-  BookOpen, Swords, ChevronLeft, ChevronRight, X, ShieldQuestion, Receipt, ScanSearch,
-  Wallet, Coins, CreditCard, BarChart3,
+  BookOpen, Swords, ChevronLeft, ChevronRight, X, ShieldQuestion, ScanSearch,
+  Wallet, Coins, BarChart3,
 } from 'lucide-react'
 import { useSidebarStore } from '@/stores/sidebar'
 import { openPodPicker } from '@/ide/PodPicker'
@@ -44,7 +44,6 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/infra/host', icon: <Server size={18} />, label: '机器', perm: 'infra.host.view' },
       { to: '/infra/gpu', icon: <Monitor size={18} />, label: '加速器', perm: 'infra.host.view' },
-      { to: '/infra/fleet', icon: <Network size={18} />, label: '对比', perm: 'infra.host.view' },
       { to: '/infra/storage', icon: <HardDrive size={18} />, label: '存储', perm: 'infra.storage.read' },
       { to: '/infra/databases', icon: <Database size={18} />, label: '数据库', perm: 'infra.db.read' },
       { to: '/infra/proxy', icon: <Globe size={18} />, label: '子域名', perm: 'infra.proxy' },
@@ -65,7 +64,6 @@ const navGroups: NavGroup[] = [
     to: '/ops',
     items: [
       { to: '/ops/audit', icon: <ShieldCheck size={18} />, label: '审计', perm: 'ops.audit' },
-      { to: '/ops/billing', icon: <BarChart3 size={18} />, label: '用量', perm: 'ops.audit' },
       { to: '/ops/approvals', icon: <ShieldQuestion size={18} />, label: 'AI 审批', perm: ['admin.users'] },
       { to: '/ops/shared', icon: <FolderOpen size={18} />, label: '共享', perm: 'ops.shared.read' },
       { to: '/ops/scan', icon: <ScanSearch size={18} />, label: '安全巡检', perm: 'ops.scan.read' },
@@ -74,12 +72,11 @@ const navGroups: NavGroup[] = [
   },
   {
     label: '计费',
-    to: '/billing/overview',
+    to: '/billing',
     items: [
-      { to: '/billing/overview', icon: <Receipt size={18} />, label: '计费总览', perm: ['billing.pay', 'billing.price', 'billing.account'] },
       { to: '/billing', icon: <Wallet size={18} />, label: '钱包与额度', perm: 'billing.pay' },
-      { to: '/ops/pricing', icon: <Coins size={18} />, label: '计费设置', perm: ['billing.price', 'billing.account'] },
-      { to: '/ops/orders', icon: <CreditCard size={18} />, label: '充值商品', perm: ['billing.price', 'billing.account'] },
+      { to: '/ops/pricing', icon: <Coins size={18} />, label: '计费运营', perm: ['billing.price', 'billing.account'] },
+      { to: '/ops/billing', icon: <BarChart3 size={18} />, label: '用量', perm: 'ops.audit' },
     ],
   },
   {
@@ -117,7 +114,7 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
     <nav className="flex-1 py-3" aria-label="主导航">
       {!collapsed && (
         <div className="px-3 pb-2">
-          <input data-ux="ux-nav-filter" data-tap="ux-nav-filter-tap" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} placeholder="筛选导航" aria-label="筛选导航" className="h-8 w-full rounded-md border border-black/10 bg-transparent px-2 text-xs" />
+          <input data-ux="ux-nav-filter" data-tap="ux-nav-filter-tap" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} placeholder="筛选导航" aria-label="筛选导航" className="h-8 w-full rounded-xs border border-line bg-transparent px-2 text-xs" />
         </div>
       )}
       {filteredGroups.map((group, gi) => (
@@ -158,11 +155,11 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
                 title={collapsed ? item.label : undefined}
                 className={({ isActive: active }) =>
                   cn(
-                    'flex items-center rounded-md text-sm font-medium transition-all duration-150',
+                    'flex items-center rounded-xs text-sm font-medium transition-all duration-150',
                     collapsed ? 'justify-center mx-2 w-10 h-10' : 'gap-3 mx-2 px-2.5 py-2',
                     active || isActive
-                      ? 'bg-accent/10 text-accent font-semibold ring-1 ring-inset ring-accent/10'
-                      : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink active:bg-black/[0.08] active:scale-[0.97]',
+                      ? 'bg-accent-light text-accent-link font-semibold'
+                      : 'text-ink-2 hover:bg-surface-2 hover:text-ink active:bg-surface-3 active:scale-[0.97]',
                   )
                 }
               >
@@ -174,7 +171,7 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
             )
           })}
           {gi < filteredGroups.length - 1 && group.label && (
-            <div className={cn('mx-4 my-2 h-px bg-black/[0.06] transition-opacity duration-150', collapsed && 'opacity-0')} />
+            <div className={cn('mx-4 my-2 h-px bg-line transition-opacity duration-150', collapsed && 'opacity-0')} />
           )}
         </div>
       ))}
@@ -218,10 +215,8 @@ export default function Sidebar({ forceMobile = false }: { forceMobile?: boolean
         className="hidden md:flex h-full z-[var(--z-chrome)] flex-col flex-shrink-0 overflow-y-auto overflow-x-hidden"
         style={{
           background: 'var(--surface-1)',
-          backdropFilter: 'blur(var(--blur-sm)) saturate(160%)',
-          WebkitBackdropFilter: 'blur(var(--blur-sm)) saturate(160%)',
           borderRight: '1px solid var(--line)',
-          boxShadow: '0 8px 24px rgba(15, 23, 42, 0.03)',
+          boxShadow: 'var(--shadow-1)',
         }}
         animate={{ width: collapsed ? 56 : 220 }}
         transition={{ type: 'spring', stiffness: 400, damping: 35 }}
@@ -232,7 +227,7 @@ export default function Sidebar({ forceMobile = false }: { forceMobile?: boolean
           aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
           aria-expanded={!collapsed}
           title={collapsed ? '展开侧栏' : '收起侧栏'}
-          className="flex items-center justify-center h-10 mx-2 mb-2 rounded-lg text-muted hover:bg-black/[0.05] hover:text-ink active:bg-black/[0.08] active:scale-95 transition-all duration-100"
+          className="flex items-center justify-center h-10 mx-2 mb-2 rounded-xs text-muted hover:bg-surface-2 hover:text-ink active:bg-surface-3 active:scale-95 transition-all duration-100"
         >
           {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </button>
@@ -324,8 +319,8 @@ function MobileDrawer({ open, onClose, forceMobile = false }: { open: boolean; o
               x,
               width: DRAWER_W,
               paddingTop: 'var(--sat)',
-              borderRight: '1px solid rgba(0,0,0,0.1)',
-              boxShadow: '4px 0 24px rgba(0,0,0,0.12)',
+              borderRight: '1px solid var(--line-strong)',
+              boxShadow: 'var(--shadow-2)',
             }}
             initial={{ x: -DRAWER_W }}
             animate={{ x: 0 }}
@@ -333,12 +328,12 @@ function MobileDrawer({ open, onClose, forceMobile = false }: { open: boolean; o
             transition={{ type: 'spring', stiffness: 300, damping: 30 }}
             {...motionBind(bind())}
           >
-            <div className="flex items-center justify-between h-12 px-4 border-b border-black/[0.08] flex-shrink-0">
+            <div className="flex items-center justify-between h-12 px-4 border-b border-line flex-shrink-0">
               <span className="text-sm font-bold tracking-tight">YatTerra</span>
               <button
                 onClick={() => { haptic('light'); onClose() }}
                 aria-label="关闭菜单"
-                className="flex items-center justify-center w-10 h-10 rounded-lg text-muted hover:bg-black/[0.05] hover:text-ink active:bg-black/[0.08] active:scale-95 transition-all duration-100"
+                className="flex items-center justify-center w-10 h-10 rounded-xs text-muted hover:bg-surface-2 hover:text-ink active:bg-surface-3 active:scale-95 transition-all duration-100"
               >
                 <X size={18} />
               </button>

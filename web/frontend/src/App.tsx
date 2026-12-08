@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Routes, Route, Outlet, useNavigate, useLocation } from 'react-router'
+import { Routes, Route, Outlet, useNavigate, useLocation, Navigate, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import AuthLayout from './routes/_auth.layout'
 import MainLayout from './routes/_layout'
@@ -31,13 +31,10 @@ const InfraOverview = lazy(() => import('./routes/infra/index'))
 const DevOverview = lazy(() => import('./routes/dev/index'))
 const OpsOverview = lazy(() => import('./routes/ops/index'))
 const GpuPage = lazy(() => import('./routes/infra/gpu'))
-const FleetPage = lazy(() => import('./routes/infra/fleet'))
 const AuditPage = lazy(() => import('./routes/ops/audit'))
 const BillingPage = lazy(() => import('./routes/ops/billing'))
 const BillingUserPage = lazy(() => import('./routes/billing'))
-const BillingOverviewPage = lazy(() => import('./routes/billingOverview'))
 const PricingPage = lazy(() => import('./routes/ops/pricing'))
-const OrdersPage = lazy(() => import('./routes/ops/orders'))
 const ApprovalsPage = lazy(() => import('./routes/ops/approvals'))
 const SharedPage = lazy(() => import('./routes/ops/shared'))
 const ScanPage = lazy(() => import('./routes/ops/scan'))
@@ -210,6 +207,33 @@ function RequirePerm({ perms, children }: { perms?: string[]; children: React.Re
   return <>{children}</>
 }
 
+// ── 合并页面的旧路由 redirect(通知深链不砸:原 query 只增不减)──
+
+/** /ops/orders → /ops/pricing?tab=orders(原 query 透传合并)。 */
+function OrdersRedirect() {
+  const [params] = useSearchParams()
+  const merged = new URLSearchParams(params)
+  merged.set('tab', 'orders')
+  const qs = merged.toString()
+  return <Navigate to={`/ops/pricing${qs ? `?${qs}` : ''}`} replace />
+}
+
+/** /infra/fleet → /infra/host?tab=fleet(原 query 含 machine= 透传)。 */
+function FleetRedirect() {
+  const [params] = useSearchParams()
+  const merged = new URLSearchParams(params)
+  merged.set('tab', 'fleet')
+  const qs = merged.toString()
+  return <Navigate to={`/infra/host${qs ? `?${qs}` : ''}`} replace />
+}
+
+/** /billing/overview → /billing(原 query 透传,如 ?group=)。 */
+function BillingOverviewRedirect() {
+  const [params] = useSearchParams()
+  const qs = params.toString()
+  return <Navigate to={`/billing${qs ? `?${qs}` : ''}`} replace />
+}
+
 export default function App() {
   // Hydrate auth from sessionStorage on first render
   const hydrate = useAuthStore((s) => s.hydrate)
@@ -240,7 +264,7 @@ export default function App() {
             <Route path="/infra" element={<RequirePerm perms={['infra.host.view', 'infra.storage', 'infra.db', 'infra.scheduler', 'infra.proxy']}><InfraOverview /></RequirePerm>} />
             <Route path="/infra/host" element={<RequirePerm perms={['infra.host.view']}><HostPage /></RequirePerm>} />
             <Route path="/infra/gpu" element={<RequirePerm perms={['infra.host.view']}><GpuPage /></RequirePerm>} />
-            <Route path="/infra/fleet" element={<RequirePerm perms={['infra.host.view']}><FleetPage /></RequirePerm>} />
+            <Route path="/infra/fleet" element={<RequirePerm perms={['infra.host.view']}><FleetRedirect /></RequirePerm>} />
             <Route path="/infra/storage" element={<RequirePerm perms={['infra.storage']}><StoragePage /></RequirePerm>} />
             <Route path="/infra/databases" element={<RequirePerm perms={['infra.db']}><DatabasesPage /></RequirePerm>} />
             <Route path="/infra/proxy" element={<RequirePerm perms={['infra.proxy']}><ProxyPage /></RequirePerm>} />
@@ -252,9 +276,9 @@ export default function App() {
             <Route path="/ops/audit" element={<RequirePerm perms={['ops.audit']}><AuditPage /></RequirePerm>} />
             <Route path="/ops/billing" element={<RequirePerm perms={['ops.audit']}><BillingPage /></RequirePerm>} />
             <Route path="/ops/pricing" element={<RequirePerm perms={['billing.price', 'billing.account']}><PricingPage /></RequirePerm>} />
-            <Route path="/ops/orders" element={<RequirePerm perms={['billing.price', 'billing.account']}><OrdersPage /></RequirePerm>} />
+            <Route path="/ops/orders" element={<RequirePerm perms={['billing.price', 'billing.account']}><OrdersRedirect /></RequirePerm>} />
             <Route path="/billing" element={<RequirePerm perms={['billing.pay']}><BillingUserPage /></RequirePerm>} />
-            <Route path="/billing/overview" element={<RequirePerm perms={['billing.pay', 'billing.price', 'billing.account']}><BillingOverviewPage /></RequirePerm>} />
+            <Route path="/billing/overview" element={<RequirePerm perms={['billing.pay', 'billing.price', 'billing.account']}><BillingOverviewRedirect /></RequirePerm>} />
             <Route path="/ops/approvals" element={<RequirePerm perms={['admin.users']}><ApprovalsPage /></RequirePerm>} />
             <Route path="/ops/shared" element={<RequirePerm perms={['ops.shared.read', 'ops.shared.write']}><SharedPage /></RequirePerm>} />
             <Route path="/ops/scan" element={<RequirePerm perms={['ops.scan.read']}><ScanPage /></RequirePerm>} />
