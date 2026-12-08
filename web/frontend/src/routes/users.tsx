@@ -9,7 +9,15 @@ import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
-import { DataTable } from '@/components/ui/DataTable'
+import { DataTable, type Column } from '@/components/ui/DataTable'
+
+/** 响应式列扩展(Z2 DataTable 契约): priority/hideBelow/minWidth/mobileLabel, 旧 DataTable 下为无害多余字段 */
+type Col<T> = Column<T> & {
+  priority?: 'primary' | 'secondary' | 'tertiary'
+  hideBelow?: 'lg' | 'xl'
+  minWidth?: number
+  mobileLabel?: string | null
+}
 import { Dialog } from '@/components/ui/Dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Input } from '@/components/ui/Input'
@@ -143,22 +151,22 @@ export default function Users() {
         <Card data-onboarding-target="users-table" padding="none" className="min-w-0 flex-1">
         <DataTable
           columns={[
-            { key: 'username', title: '用户名', sortable: true, render: (r: any) => {
+            { key: 'username', title: '用户名', sortable: true, minWidth: 220, priority: 'primary', render: (r: any) => {
               const name = r.username || r.user
-              // 昵称(sse_序号) — 外部登录账号用昵称优先显示，括号内保留真实账号
+              // 昵称(sse_序号) — 外部登录账号用昵称优先显示; 真实账号移入 title 提示, 避免双名同排截断
               const shown = r.label || r.display_name || name
               const isCurrent = name === current
               return (
-                <div className="flex items-center gap-2">
-                  <div className={`w-7 h-7 rounded-full flex items-center justify-center ${isCurrent ? 'bg-ok-bg' : 'bg-accent-light'}`}>
-                    <User size={14} className={isCurrent ? 'text-ok' : 'text-accent'} />
+                <div className="flex items-center gap-2" title={name}>
+                  <div className={`w-7 h-7 rounded-full flex items-center justify-center ${isCurrent ? 'bg-ok-bg' : 'bg-surface-3'}`}>
+                    <User size={14} className={isCurrent ? 'text-ok' : 'text-ink'} />
                   </div>
-                  <span className="min-w-0"><span className="font-medium block truncate">{shown}</span>{r.display_name && r.display_name !== name && <span className="text-xs text-muted block truncate">{name}</span>}</span>
+                  <span className="min-w-0"><span className="font-medium block truncate">{shown}</span></span>
                   {isCurrent && <Badge variant="ok" className="text-[10px] px-1.5 py-0">你</Badge>}
                 </div>
               )
             }},
-            { key: 'role', title: '角色', sortable: true, width: 'minmax(150px, auto)', render: (r: any) => (
+            { key: 'role', title: '角色', sortable: true, width: 'minmax(150px, auto)', minWidth: 150, priority: 'primary', mobileLabel: '角色', render: (r: any) => (
               <Select
                 onboardingTarget="users-role"
                 value={r.role}
@@ -167,7 +175,7 @@ export default function Users() {
                 className="w-[150px]"
               />
             )},
-            { key: 'actions', title: '', width: '90px', render: (r: any) => {
+            { key: 'actions', title: '', width: '90px', minWidth: 90, render: (r: any) => {
               const name = r.username || r.user
               if (name === current) return null
               return (
@@ -186,15 +194,21 @@ export default function Users() {
           keyFn={(r: any) => r.user_id || r.username || r.user}
           onRowClick={(r: any) => setSelectedUser(r.username || r.user)}
           isRowActive={(r: any) => (r.username || r.user) === selectedUser}
-          empty={<p className="text-sm text-muted text-center py-8">暂无用户</p>}
+          empty={
+            <EmptyState
+              icon={<User size={22} />}
+              title="还没有用户"
+              action={canManage ? <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建用户</Button> : undefined}
+            />
+          }
         />
       </Card>
       <Card className="lg:w-80">
         {picked ? (
           <div className="space-y-3 text-sm">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full flex items-center justify-center bg-accent-light">
-                <User size={15} className="text-accent" />
+              <div className="w-8 h-8 rounded-full flex items-center justify-center bg-surface-3 border border-line">
+                <User size={15} className="text-muted" />
               </div>
               <div className="min-w-0">
                 <h2 className="font-semibold truncate">{picked.label || picked.display_name || picked.username || picked.user}</h2>
@@ -210,7 +224,7 @@ export default function Users() {
               </Badge>
               {(picked.username || picked.user) === current && <Badge variant="ok">当前账号</Badge>}
             </div>
-            <div className="flex gap-2 pt-1 border-t border-black/[0.06] pt-3">
+            <div className="flex gap-2 pt-1 border-t border-line pt-3">
               <Button size="sm" variant="secondary" onClick={() => { setResetUser(picked.username || picked.user); setNewPassword(''); setResetOpen(true) }}><Key size={14} /> 重置密码</Button>
               {(picked.username || picked.user) !== current && (
                 <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(picked.username || picked.user)}><Trash2 size={14} /> 删除</Button>
@@ -222,7 +236,6 @@ export default function Users() {
           <EmptyState
             icon={<User size={20} />}
             title="未选择用户"
-            description="在表格中选择一行，即可在这里处理角色、重置密码和删除。"
             className="py-10"
           />
         )}
@@ -281,7 +294,7 @@ export default function Users() {
       {/* API Tokens */}
       <Card data-onboarding-target="users-tokens" className="mt-6" padding="none">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
+          <h2 className="text-title font-semibold flex items-center gap-2">
             <Key size={16} /> API Token
           </h2>
           <Button data-onboarding-target="users-token" size="sm" onClick={() => { setTokenOpen(true); setCreatedToken(''); setTokenDesc('') }}>
@@ -290,19 +303,19 @@ export default function Users() {
         </div>
         <DataTable
           columns={[
-            { key: 'description', title: '描述', sortable: true, render: (r: any) => (
+            { key: 'description', title: '描述', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
               <span className="font-medium">{r.description || r.name || '-'}</span>
             )},
-            { key: 'prefix', title: '前缀', width: '100px', render: (r: any) => (
+            { key: 'prefix', title: '前缀', width: '100px', minWidth: 100, hideBelow: 'lg', priority: 'secondary', render: (r: any) => (
               <code className="text-xs font-mono text-muted">{r.prefix || (r.token ? r.token.slice(0, 8) + '…' : '-')}</code>
             )},
-            { key: 'created', title: '创建时间', sortable: true, render: (r: any) => (
+            { key: 'created', title: '创建', sortable: true, minWidth: 140, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
               <span className="text-sm text-muted">{r.created_at || r.created || '-'}</span>
             )},
-            { key: 'last_used', title: '最后使用', render: (r: any) => (
+            { key: 'last_used', title: '近用', minWidth: 140, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
               <span className="text-sm text-muted">{r.last_used_at || r.last_used || '-'}</span>
             )},
-            { key: 'actions', title: '', width: '60px', render: (r: any) => (
+            { key: 'actions', title: '', width: '60px', minWidth: 60, render: (r: any) => (
               <Button data-onboarding-target="users-token-delete" variant="ghost" size="sm" onClick={() => setDeleteTokenTarget(r.id ?? r.name)}>
                 <Trash2 size={14} />
               </Button>

@@ -10,7 +10,15 @@ import { MetricCard } from '@/components/domain/MetricCard'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
-import { DataTable } from '@/components/ui/DataTable'
+import { DataTable, type Column } from '@/components/ui/DataTable'
+
+/** 响应式列扩展(Z2 DataTable 契约): priority/hideBelow/minWidth/mobileLabel, 旧 DataTable 下为无害多余字段 */
+type Col<T> = Column<T> & {
+  priority?: 'primary' | 'secondary' | 'tertiary'
+  hideBelow?: 'lg' | 'xl'
+  minWidth?: number
+  mobileLabel?: string | null
+}
 import { SearchBar } from '@/components/ui/SearchBar'
 import { Select } from '@/components/ui/Select'
 import { SkeletonCard } from '@/components/ui/Skeleton'
@@ -25,6 +33,43 @@ const actionColor = (dark: boolean, i: number) =>
 
 /** Actors that are subsystems rather than people (audit.record(module=...)). */
 const MODULE_ACTORS = new Set(['proxy_map', 'minio_svc', 'db_svc', 'deploys', 'scheduler', 'platform', 'webhook', 'app', 'agent', 'harness', 'subagent', 'system'])
+
+/** 审计表列(响应式预算: 桌面 750, 手机卡片 标题=操作者+操作徽标, 折叠 时间/详情) */
+const auditColumns: Col<any>[] = [
+  {
+    key: 'time', title: '时间', sortable: true, width: '150px',
+    minWidth: 150, hideBelow: 'xl', priority: 'secondary', mobileLabel: '时间',
+    render: (r: any) => <span className="text-xs text-muted">{formatDatetime(r.ts || r.time)}</span>,
+  },
+  {
+    key: 'actor', title: '操作者', sortable: true, minWidth: 200, priority: 'primary', mobileLabel: null,
+    render: (r: any) => {
+      const a = r.actor || r.user || '—'
+      // Subsystem entries carry the module name as actor and put the
+      // real operator in detail as `by=<user>`; render them distinctly.
+      const isModule = MODULE_ACTORS.has(a)
+      // 人类操作者显示 昵称(sse_序号)，模块名保持原样
+      const shown = isModule ? a : (r.actor_label || a)
+      return (
+        <span className="inline-flex items-center gap-1.5">
+          <span className="font-medium">{shown}</span>
+          {isModule && <Badge variant="muted" className="text-[10px]">模块</Badge>}
+        </span>
+      )
+    },
+  },
+  {
+    key: 'action', title: '操作', minWidth: 120, priority: 'primary', mobileLabel: null,
+    render: (r: any) => {
+      const a = r.action || r.type
+      return <Badge variant={actionVariant(a)}>{a}</Badge>
+    },
+  },
+  {
+    key: 'detail', title: '详情', minWidth: 280, priority: 'secondary', mobileLabel: '详情',
+    render: (r: any) => <span className="text-muted text-xs truncate max-w-[300px] block">{r.detail || r.target || '—'}</span>,
+  },
+]
 
 const LIMIT_OPTIONS = [
   { value: '50', label: '最近 50' },
@@ -132,7 +177,7 @@ export default function OpsAudit() {
           Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
         ) : (
           <>
-            <MetricCard icon={<ShieldCheck size={15} className="text-accent" />} label="事件总数" value={total} />
+            <MetricCard icon={<ShieldCheck size={15} className="text-muted" />} label="事件总数" value={total} />
             <MetricCard icon={<AlertTriangle size={15} className="text-bad" />} label="失败/删除" value={stats.failCount} />
             <MetricCard icon={<LogIn size={15} className="text-ok" />} label="登录事件" value={stats.loginCount} />
             <MetricCard icon={<Users size={15} className="text-muted" />} label="活跃用户" value={stats.uniqueUsers} />
@@ -144,8 +189,8 @@ export default function OpsAudit() {
       {stats.actionDist.length > 0 && (
         <Card data-onboarding-target="audit-dist" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
-            <BarChart3 size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">操作类型分布</h2>
+            <BarChart3 size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">操作类型分布</h2>
           </div>
           <div className="h-40">
             <ResponsiveContainer width="100%" height="100%">
@@ -169,24 +214,24 @@ export default function OpsAudit() {
       {stats.maxHour > 0 && (
         <Card data-onboarding-target="audit-heatmap" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-3">
-            <h2 className="text-sm font-semibold">24 小时活动热力图</h2>
+            <h2 className="text-title font-semibold">24 小时活动热力图</h2>
           </div>
           <div className="flex gap-0.5">
             {stats.hourBuckets.map((count, h) => {
               const intensity = count / stats.maxHour
               const bg = intensity === 0
-                ? 'bg-black/[0.03]'
+                ? 'bg-surface-2'
                 : intensity > 0.75
-                  ? 'bg-accent/80'
+                  ? 'bg-ink'
                   : intensity > 0.5
-                    ? 'bg-accent/50'
+                    ? 'bg-ink-2'
                     : intensity > 0.25
-                      ? 'bg-accent/25'
-                      : 'bg-accent/10'
+                      ? 'bg-line-strong'
+                      : 'bg-surface-3'
               return (
                 <div
                   key={h}
-                  className={`flex-1 ${bg} rounded-sm h-8 flex items-end justify-center`}
+                  className={`flex-1 ${bg} rounded-xs h-8 flex items-end justify-center`}
                   title={`${h}:00 — ${count} 事件`}
                 >
                   <span className="text-[8px] text-muted mb-0.5">{h}</span>
@@ -238,30 +283,20 @@ export default function OpsAudit() {
       {/* Audit table */}
       <Card data-onboarding-target="audit-table" padding="none">
         <DataTable
-          columns={[
-            { key: 'time', title: '时间', sortable: true, width: '180px', render: (r: any) => (
-              <span className="text-xs text-muted">{formatDatetime(r.ts || r.time)}</span>
-            )},
-            { key: 'actor', title: '操作者 / 模块', sortable: true, render: (r: any) => {
+          columns={auditColumns}
+          {...({
+            // 手机卡片头: 操作者 + 操作徽标 拼接(列预算 E); 旧 DataTable 忽略此 prop
+            cardTitle: (r: any) => {
               const a = r.actor || r.user || '—'
-              // Subsystem entries carry the module name as actor and put the
-              // real operator in detail as `by=<user>`; render them distinctly.
-              const isModule = MODULE_ACTORS.has(a)
-              // 人类操作者显示 昵称(sse_序号)，模块名保持原样
-              const shown = isModule ? a : (r.actor_label || a)
+              const shown = MODULE_ACTORS.has(a) ? a : (r.actor_label || a)
               return (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="font-medium">{shown}</span>
-                  {isModule && <Badge variant="muted" className="text-[10px]">模块</Badge>}
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">{shown}</span>
+                  <Badge variant={actionVariant(r.action || r.type)}>{r.action || r.type}</Badge>
                 </span>
               )
-            }},
-            { key: 'action', title: '操作', render: (r: any) => {
-              const a = r.action || r.type
-              return <Badge variant={actionVariant(a)}>{a}</Badge>
-            }},
-            { key: 'detail', title: '详情', render: (r: any) => <span className="text-muted text-xs truncate max-w-[300px] block">{r.detail || r.target || '—'}</span> },
-          ]}
+            },
+          } as any)}
           data={visibleItems}
           keyFn={(r: any) => r.id || r.time || Math.random().toString()}
           empty={<p className="text-sm text-muted text-center py-8">暂无审计记录</p>}

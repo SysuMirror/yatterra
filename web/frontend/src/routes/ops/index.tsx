@@ -1,16 +1,15 @@
 import { useState } from 'react'
+import { StatusBanner } from '@/components/ui/Banner'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, AlertTriangle, Ban, Crosshair, Server, HardDrive, Database, Bot } from 'lucide-react'
+import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, Server, HardDrive, Database, Bot } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
-import { MetricCard } from '@/components/domain/MetricCard'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { Badge } from '@/components/ui/Badge'
 import { Progress } from '@/components/ui/Progress'
-import { SkeletonCard } from '@/components/ui/Skeleton'
 import { Button } from '@/components/ui/Button'
 import { api } from '@/api/client'
 import { useAuth } from '@/hooks/useAuth'
@@ -96,42 +95,19 @@ export default function OpsOverview() {
 
       {/* Error state */}
       {auditError && (
-        <Card padding="lg" className="mb-6">
-          <div className="flex items-center gap-3 flex-wrap">
-            <AlertTriangle size={16} className="text-bad flex-shrink-0" />
-            <span className="text-sm text-bad font-medium">运维数据加载失败：{(auditError as any)?.message || '网络异常'}</span>
-            <Button variant="secondary" size="sm" className="ml-auto" onClick={() => refetchAudit()}>重试</Button>
-          </div>
-        </Card>
+        <StatusBanner className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchAudit()}>重试</Button>}>
+          运维数据加载失败：{(auditError as any)?.message || '网络异常'}
+        </StatusBanner>
       )}
-
-      {/* Core metrics */}
-      <div data-onboarding-target="ops-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
-        {auditLoading ? (
-          Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
-        ) : (
-          <>
-            <MetricCard icon={<ShieldCheck size={15} className="text-accent" />} label="今日事件" value={auditTotal} />
-            <MetricCard icon={<FolderOpen size={15} className="text-ok" />} label="共享文件" value={sharedFiles.length} />
-            <MetricCard icon={<Crosshair size={15} className="text-bad" />} label="攻击源" value={threat?.attacks ?? 0} />
-            <MetricCard icon={<Ban size={15} className="text-warn" />} label="已封禁" value={threat?.banned ?? 0} />
-            <MetricCard
-              icon={<Swords size={15} className={((threat?.attacks ?? 0) > 100 ? 'text-bad' : (threat?.attacks ?? 0) > 10 ? 'text-warn' : 'text-ok')} />}
-              label="威胁等级"
-              value={(threat?.attacks ?? 0) > 100 ? '高' : (threat?.attacks ?? 0) > 10 ? '中' : '低'}
-            />
-          </>
-        )}
-      </div>
 
       {/* System health + services */}
       <Card data-onboarding-target="ops-health" padding="lg" className="mb-6">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <Server size={16} className="text-ok" />
-            <h2 className="text-sm font-semibold">系统与服务</h2>
+            <h2 className="text-title font-semibold">系统与服务</h2>
           </div>
-          <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+          <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent-link hover:underline">
             查看详情 <ChevronRight size={12} />
           </Link>
         </div>
@@ -188,10 +164,10 @@ export default function OpsOverview() {
         <Card data-onboarding-target="ops-llm" padding="lg" className="mb-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
-              <Bot size={16} className="text-accent" />
-              <h2 className="text-sm font-semibold">LLM 用量</h2>
+              <Bot size={16} className="text-muted" />
+              <h2 className="text-title font-semibold">LLM 用量</h2>
             </div>
-            <Link to="/dev/llm" className="text-xs text-accent hover:underline flex items-center gap-1">
+            <Link to="/dev/llm" className="text-xs text-accent-link hover:underline flex items-center gap-1">
               查看详情 <ChevronRight size={12} />
             </Link>
           </div>
@@ -220,11 +196,11 @@ export default function OpsOverview() {
       <Card data-onboarding-target="ops-recent-audit" padding="lg" className="mb-6">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
-            <ShieldCheck size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">最近审计</h2>
+            <ShieldCheck size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">最近审计</h2>
             <Badge variant="muted">今日 {auditTotal} 条</Badge>
           </div>
-          <Link to="/ops/audit" className="text-xs text-accent hover:underline flex items-center gap-1">
+          <Link to="/ops/audit" className="text-xs text-accent-link hover:underline flex items-center gap-1">
             查看全部 <ChevronRight size={12} />
           </Link>
         </div>
@@ -243,7 +219,7 @@ export default function OpsOverview() {
         {shownAudit.length > 0 ? (
           <div className="space-y-2">
             {shownAudit.map((entry: any, i: number) => (
-              <div key={i} className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-black/[0.02] transition-colors">
+              <div key={i} className="flex items-center gap-3 p-2.5 rounded-md hover:bg-surface-2 transition-colors">
                 <span className="text-xs text-muted tnum w-[140px] flex-shrink-0">
                   {formatDatetime(entry.ts || entry.time)}
                 </span>
@@ -259,14 +235,14 @@ export default function OpsOverview() {
         )}
       </Card>
 
-      {/* Quick actions */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Quick actions (纯 perm 过滤链接 hub; data-ux 属性保留) */}
+      <section data-onboarding-target="ops-stats" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {canApprove && (
-          <QuickAction icon={<ShieldQuestion size={18} />} label="审批队列" desc="AI 高危写动作审批" to="/ops/approvals" />
+          <QuickAction icon={<ShieldQuestion size={18} />} label="审批队列" to="/ops/approvals" />
         )}
-        <QuickAction icon={<ShieldCheck size={18} />} label="查看审计" desc="完整操作审计日志" to="/ops/audit" />
-        <QuickAction icon={<FolderOpen size={18} />} label="浏览共享" desc="跨 Pod 共享文件" to="/ops/shared" />
-        <QuickAction icon={<Swords size={18} />} label="攻防地图" desc="实时威胁态势" to="/threat-map" />
+        <QuickAction icon={<ShieldCheck size={18} />} label="查看审计" to="/ops/audit" />
+        <QuickAction icon={<FolderOpen size={18} />} label="浏览共享" to="/ops/shared" />
+        <QuickAction icon={<Swords size={18} />} label="攻防地图" to="/threat-map" />
       </section>
     </>
   )
@@ -274,7 +250,7 @@ export default function OpsOverview() {
 
 function ServiceBadge({ name, ready, deployed }: { name: string; ready?: boolean; deployed?: boolean }) {
   return (
-    <div className="flex items-center gap-2 p-2 rounded-xl bg-black/[0.02]">
+    <div className="flex items-center gap-2 p-2 rounded-md bg-surface-2">
       <Badge variant={ready ? 'ok' : deployed ? 'warn' : 'bad'} dot className="text-[10px]">
         {name}
       </Badge>
@@ -285,19 +261,18 @@ function ServiceBadge({ name, ready, deployed }: { name: string; ready?: boolean
   )
 }
 
-function QuickAction({ icon, label, desc, to }: { icon: React.ReactNode; label: string; desc: string; to: string }) {
+function QuickAction({ icon, label, to }: { icon: React.ReactNode; label: string; to: string }) {
   return (
     <Link
       data-onboarding-target={`goto-${to}`}
       to={to}
-      className="glass-card rounded-2xl p-4 flex items-center gap-4 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group"
+      className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
     >
-      <div className="w-10 h-10 rounded-xl bg-accent/10 flex items-center justify-center text-accent flex-shrink-0">
+      <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
         {icon}
       </div>
       <div className="min-w-0">
-        <span className="text-sm font-semibold group-hover:text-accent transition-colors">{label}</span>
-        <p className="text-xs text-muted">{desc}</p>
+        <span className="text-sm font-semibold group-hover:text-ink transition-colors">{label}</span>
       </div>
       <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
     </Link>

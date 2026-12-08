@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ShieldAlert, ShieldCheck, ScanSearch, RefreshCw, Swords, Search,
-  Play, Pause, Plus, ExternalLink, GitBranch, AlertTriangle, Radar,
+  Play, Pause, Plus, GitBranch, AlertTriangle, Radar,
   Activity, HardDrive, KeyRound,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
@@ -214,7 +214,7 @@ function StaticPanel() {
             </Button>
             <div className="ml-auto flex items-center gap-2">
               {overview?.running && (
-                <span className="text-xs text-accent flex items-center gap-1">
+                <span className="text-xs text-muted flex items-center gap-1">
                   <RefreshCw size={13} className="animate-spin" />巡检进行中…
                 </span>
               )}
@@ -295,59 +295,68 @@ function StaticPanel() {
         ) : (
           <div className="divide-y divide-line">
             {(findings.items as any[]).map((f) => (
-              <div key={f.fingerprint} className="p-4 flex items-start gap-3">
-                <Badge variant={sevVariant(f.severity)}>{sevHint(f.severity)}</Badge>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-medium text-ink">{f.title}</span>
-                    <span className="text-xs text-muted font-mono">{f.check_id}</span>
-                    {f.scope && f.scope !== 'platform' && (
-                      <button
-                        type="button"
-                        className="text-xs text-muted hover:text-ink underline decoration-dotted"
-                        onClick={() => setScope(f.scope)}
-                      >
-                        {f.scope === 'host' ? '主机' : f.scope}
-                      </button>
-                    )}
-                    {f.category && <Badge variant="muted">{f.category}</Badge>}
-                    {f.source === 'llm' && <Badge variant="accent">LLM 审查</Badge>}
-                  </div>
-                  <div className="text-sm text-muted mt-0.5 break-all font-mono">
+              <div key={f.fingerprint} className="p-3 flex flex-col gap-1">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <Badge variant={sevVariant(f.severity)}>{sevHint(f.severity)}</Badge>
+                  <span className="font-medium text-ink truncate">{f.title}</span>
+                  <span className="text-xs text-muted font-mono truncate min-w-0">
                     {f.file}{f.line ? `:${f.line}` : ''}
+                  </span>
+                  <div className="ml-auto flex items-center gap-2 shrink-0">
+                    {f.status !== 'resolved' && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!canRun}
+                        onClick={() => setFindingStatus.mutate({ fp: f.fingerprint, st: 'resolved' })}
+                      >
+                        已解决
+                      </Button>
+                    )}
+                    {f.status !== 'ignored' && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!canRun}
+                        onClick={() => setFindingStatus.mutate({ fp: f.fingerprint, st: 'ignored' })}
+                      >
+                        忽略
+                      </Button>
+                    )}
+                    {f.status !== 'open' && (
+                      <Badge variant="muted">{f.status === 'resolved' ? '已解决' : '已忽略'}</Badge>
+                    )}
                   </div>
-                  {f.snippet && (
-                    <pre className="mt-1.5 text-xs bg-surface-2 rounded p-2 overflow-x-auto text-muted">
-                      {f.snippet}
-                    </pre>
-                  )}
-                  {f.detail && <div className="text-xs text-muted mt-1">{f.detail}</div>}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {f.status !== 'resolved' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!canRun}
-                      onClick={() => setFindingStatus.mutate({ fp: f.fingerprint, st: 'resolved' })}
-                    >
-                      已解决
-                    </Button>
-                  )}
-                  {f.status !== 'ignored' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!canRun}
-                      onClick={() => setFindingStatus.mutate({ fp: f.fingerprint, st: 'ignored' })}
-                    >
-                      忽略
-                    </Button>
-                  )}
-                  {f.status !== 'open' && (
-                    <Badge variant="muted">{f.status === 'resolved' ? '已解决' : '已忽略'}</Badge>
-                  )}
-                </div>
+                {(f.snippet || f.detail || f.category || f.source === 'llm' || (f.scope && f.scope !== 'platform')) && (
+                  <details className="group">
+                    <summary className="text-xs text-muted cursor-pointer list-none inline-flex items-center gap-1 min-h-[44px]">
+                      详情
+                    </summary>
+                    <div className="pb-1 space-y-1.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs text-muted font-mono">{f.check_id}</span>
+                        {f.scope && f.scope !== 'platform' && (
+                          <button
+                            type="button"
+                            className="text-xs text-muted hover:text-ink underline decoration-dotted"
+                            onClick={() => setScope(f.scope)}
+                          >
+                            {f.scope === 'host' ? '主机' : f.scope}
+                          </button>
+                        )}
+                        {f.category && <Badge variant="muted">{f.category}</Badge>}
+                        {f.source === 'llm' && <Badge variant="accent">LLM 审查</Badge>}
+                      </div>
+                      {f.snippet && (
+                        <pre className="text-xs bg-surface-2 rounded p-2 overflow-x-auto text-muted">
+                          {f.snippet}
+                        </pre>
+                      )}
+                      {f.detail && <div className="text-xs text-muted">{f.detail}</div>}
+                    </div>
+                  </details>
+                )}
               </div>
             ))}
           </div>
@@ -361,7 +370,10 @@ function StaticPanel() {
             <KeyRound size={15} />备忘 · 合规位置与降级复核（{scan.secret_file_n}）
             <span className="text-xs text-muted/70 group-open:hidden">展开</span>
           </summary>
-          <div className="mt-2 divide-y divide-line rounded-xl border border-line">
+          <div className="mt-2 text-xs text-muted/70">
+            密钥出现在 .env / .conf / .json / *.key 等密钥/配置文件里属合规存放；md5/random 等未处口令/令牌语境的同形代码经语境复核降级为备忘——均不计入真告警，硬编码进源码才进入上方列表。
+          </div>
+          <div className="mt-2 divide-y divide-line rounded-md border border-line">
             {secretFetching && <div className="p-3 text-xs text-muted">加载中…</div>}
             {((secretFiles?.items || []) as any[]).slice(0, 60).map((f) => (
               <div key={f.fingerprint} className="p-3 flex items-start gap-3">
@@ -390,9 +402,6 @@ function StaticPanel() {
                 仅显示前 60 条，共 {secretFiles.total} 条（含已忽略/已解决）
               </div>
             )}
-          </div>
-          <div className="mt-1 text-xs text-muted/70">
-            密钥出现在 .env / .conf / .json / *.key 等密钥/配置文件里属合规存放；md5/random 等未处口令/令牌语境的同形代码经语境复核降级为备忘——均不计入真告警，硬编码进源码才进入上方列表。
           </div>
         </details>
       )}
@@ -473,7 +482,7 @@ function PatrolPanel() {
         <div className="space-y-3">
           {pods.map((p: any) => (
             <Card key={p.pod} padding="none">
-              <Link to={`/pods/${encodeURIComponent(p.pod)}`} className="block hover:bg-black/[0.02] transition-colors">
+              <Link to={`/pods/${encodeURIComponent(p.pod)}`} className="block hover:bg-surface-2 transition-colors">
               <div className="p-4">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-ink">{p.pod}</span>
@@ -847,11 +856,6 @@ function ArtexPanel() {
           </div>
         )}
       </Card>
-
-      <div className="text-xs text-muted flex items-center gap-1">
-        <ExternalLink size={12} />
-        ARTEX 平台自带 Web 界面与更细的报告；本页为运维板内的聚合视图。
-      </div>
     </div>
   )
 }
