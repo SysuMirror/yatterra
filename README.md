@@ -13,7 +13,8 @@ every group gets a real Ubuntu container on Kubernetes, and the cluster takes ca
 
 [English](README.md) ·
 [简体中文](docs/README.zh.md) ·
-[繁體中文（香港）](docs/README.hk.md)
+[繁體中文（香港）](docs/README.hk.md)  
+*深度指南部分提供中英文版：[安装](docs/install.zh.md) · [多节点与 GPU 自动化](docs/multi-node-and-gpu.zh.md)*
 
 </div>
 
@@ -131,10 +132,10 @@ GPU automation: **[docs/multi-node-and-gpu.md](docs/multi-node-and-gpu.md)**
 
 | Guide | Contents |
 |---|---|
-| [Installation](docs/install.md) | Prerequisites, K3s + platform setup, relay configuration, verification, troubleshooting |
+| [Installation](docs/install.md) · [🇨🇳](docs/install.zh.md) · [🇭🇰](docs/install.hk.md) | Prerequisites, K3s + platform setup, relay configuration, verification, troubleshooting |
 | [Configuration](docs/configuration.md) | Complete `.env` reference, port arithmetic, node profile layering |
 | [Architecture](docs/architecture.md) | Components, data flows, core concepts, request lifecycle |
-| [Multi-node & GPU automation](docs/multi-node-and-gpu.md) | Joining nodes, the inventory pipeline, placement, troubleshooting |
+| [Multi-node & GPU automation](docs/multi-node-and-gpu.md) · [🇨🇳](docs/multi-node-and-gpu.zh.md) · [🇭🇰](docs/multi-node-and-gpu.hk.md) | Joining nodes, the inventory pipeline, placement, troubleshooting |
 | [Operations](docs/operations.md) | Background services, monitoring, backups, billing, security, FAQ |
 
 ## Repository layout

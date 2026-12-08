@@ -1,5 +1,7 @@
 # Installation guide
 
+[English](install.md) · [简体中文](install.zh.md) · [繁體中文（香港）](install.hk.md)
+
 End-to-end walkthrough for a production YatTerra deployment. The reference
 topology is one **platform node**, one **relay host** (public), and any number
 of **agent nodes** — but you can start with just the platform node and add the

@@ -4,6 +4,9 @@
 
 [English](../README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
 
+> 深入指南（英文）：[安装](install.md) · [配置](configuration.md) · [架构](architecture.md) · [多节点与 GPU 自动化](multi-node-and-gpu.md) · [运维](operations.md)
+> 已翻译：[安装（简体）](install.zh.md) · [多节点与 GPU 自动化（简体）](multi-node-and-gpu.zh.md)
+
 YatTerra 跑在轻量 K3s 集群上。每个**组**（一支学生队伍、一个实验室项目、一期工作坊学员）被开成一个隔离的 Ubuntu 24.04 Pod，拥有独立持久存储、SSH 访问、Web 入口、可选 GPU 直通和 Git 推送即部署的流水线。基于 Flask 的控制面提供管理界面、REST API、实时监控、内嵌 AI 助手，以及一组后台守护进程，负责维护节点、Pod、GPU 库存和计费 —— 几乎零人工值守。
 
 它为小型异构集群设计：一个平台节点 + 任意数量可 SSH 到达的 agent 节点（包括 GPU 机器和统一内存设备），一条命令即可入群。

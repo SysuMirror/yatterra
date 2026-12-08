@@ -1,5 +1,7 @@
 # Multi-node clusters & GPU automation
 
+[English](multi-node-and-gpu.md) · [简体中文](multi-node-and-gpu.zh.md) · [繁體中文（香港）](multi-node-and-gpu.hk.md)
+
 The design goal: **GPU inventory is discovered, never hand-maintained.**
 
 ## Joining a node
