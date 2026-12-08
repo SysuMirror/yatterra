@@ -1,7 +1,10 @@
+import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { Link, useSearchParams } from 'react-router'
+import { StatusBanner } from '@/components/ui/Banner'
+import { Link, useSearchParams, type SetURLSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Server, Cpu, HardDrive, Monitor, Info, HardDriveDownload, MemoryStick, Container, ChevronRight, Clock, Activity, AlertTriangle } from 'lucide-react'
+import { Server, Cpu, HardDrive, Monitor, Info, HardDriveDownload, MemoryStick, Container, ChevronRight, Clock, Activity, WifiOff } from 'lucide-react'
+import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
@@ -12,6 +15,7 @@ import { Progress } from '@/components/ui/Progress'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { CodeChip } from '@/components/ui/CodeChip'
 import { Button } from '@/components/ui/Button'
+import { EmptyState } from '@/components/ui/EmptyState'
 import { api } from '@/api/client'
 import { formatBytes } from '@/lib/format'
 import InfraNav from '@/components/infra/InfraNav'
@@ -19,13 +23,16 @@ import { archLabel, fleetCards } from '@/lib/fleetMachines'
 import { machineVitals } from '@/lib/machineVitals'
 import { hostHistorySeries } from '@/lib/hostCharts'
 import { ClusterMetrics, type ClusterMetricsData } from '@/components/domain/ClusterMetrics'
+import { useThemeStore } from '@/stores/theme'
+import { piePalette, chartTooltip } from '@/lib/chartColors'
 
 function bytesRate(value: number | null) {
   return value == null ? '未上报' : `${formatBytes(value)}/s`
 }
 
 export default function InfraHost() {
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab')
   const machine = params.get('machine') || 'local'
   const fleet = useQuery<any>({
     queryKey: ['infra-fleet'],
@@ -75,6 +82,16 @@ export default function InfraHost() {
       `运行时间: ${uptimeH ?? '?'}, Pod 数: ${host.pods?.count ?? '?'} (运行 ${host.pods?.running ?? '?'})`
     : '暂无主机数据'
 
+  if (tab === 'fleet') {
+    return (
+      <>
+        <InfraNav />
+        <HostTabRow tab={tab} setParams={setParams} machine={machine} />
+        <FleetCompare />
+      </>
+    )
+  }
+
   if (picked && picked.id !== 'local') {
     const vitals = machineVitals(picked.data)
     const cards = fleetCards([picked]).filter((card) => !card.empty)
@@ -83,8 +100,9 @@ export default function InfraHost() {
     return (
       <>
         <InfraNav />
+        <HostTabRow tab={tab} setParams={setParams} machine={machine} />
         <PageHeader title={picked.name || picked.id} description={`${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || '处理器未上报'} · ${picked.hardware?.product || '机型未上报'}`} doc={{ section: 'infra', item: 0, label: '主机监控文档' }} />
-        <Link className="mb-4 inline-block text-xs text-accent" to="/infra/host">返回本机</Link>
+        <Link className="mb-4 inline-block text-xs text-accent-link" to="/infra/host">返回本机</Link>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           <MetricCard icon={<Cpu size={18} />} label="负载 (1m)" value={vitals.load1 == null ? '—' : vitals.load1.toFixed(2)} />
           <MetricCard icon={<MemoryStick size={18} />} label="内存" value={vitals.memPct == null ? '—' : Math.round(vitals.memPct)} suffix={vitals.memPct == null ? undefined : '%'} percent={vitals.memPct ?? undefined} />
@@ -93,8 +111,8 @@ export default function InfraHost() {
         </div>
         <Card padding="lg" className="mb-4">
           <div className="flex items-center gap-2 mb-4">
-            <Info size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">系统信息</h2>
+            <Info size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">系统信息</h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1">
@@ -117,7 +135,7 @@ export default function InfraHost() {
               </div>
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-black/[0.06]">
+          <div className="mt-4 pt-3 border-t border-line">
             <p className="text-xs text-muted mb-2">负载均值</p>
             <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
               <div className="flex items-center gap-2"><span className="text-xs text-muted">1 min</span><Badge variant={(vitals.load1 ?? 0) > 4 ? 'warn' : 'ok'}>{loadBadge(vitals.load1)}</Badge></div>
@@ -126,12 +144,12 @@ export default function InfraHost() {
             </div>
           </div>
           {(vitals.swapUsed != null || vitals.swapTotal != null) && (
-            <div className="mt-3 pt-3 border-t border-black/[0.06] flex items-center gap-4">
+            <div className="mt-3 pt-3 border-t border-line flex items-center gap-4">
               <span className="text-xs text-muted">Swap</span>
               <span className="text-sm font-medium">{vitals.swapUsed ?? '—'} <span className="text-muted">/</span> {vitals.swapTotal ?? '—'}</span>
             </div>
           )}
-          <div className="mt-3 pt-3 border-t border-black/[0.06] grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="mt-3 pt-3 border-t border-line grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <p className="text-xs text-muted">驱动</p>
               <p className="text-sm font-medium">{vitals.driver ?? '未上报'}</p>
@@ -154,7 +172,7 @@ export default function InfraHost() {
         <Card id="host-disks" padding="lg" className="mb-4">
           <div className="flex items-center gap-2 mb-4">
             <HardDriveDownload size={16} className="text-ok" />
-            <h2 className="text-sm font-semibold">磁盘使用</h2>
+            <h2 className="text-title font-semibold">磁盘使用</h2>
           </div>
           {shownRemote.length ? (
             <div className="space-y-4">
@@ -178,11 +196,11 @@ export default function InfraHost() {
           ) : <p className="text-xs text-muted">没有磁盘采样</p>}
         </Card>
         <Card padding="lg">
-          <h2 className="mb-2 text-sm font-semibold">加速器</h2>
+          <h2 className="mb-2 text-title font-semibold">加速器</h2>
           {cards.length ? cards.map((card) => (
             <p key={card.cardKey} className="text-sm">{card.name} · {card.util == null ? '利用率未上报' : `${card.util}%`} · {card.memTotalMiB == null ? (card.unified ? '统一内存' : '显存未上报') : `${Math.round(card.memUsedMiB ?? 0)} / ${Math.round(card.memTotalMiB)} MiB`}</p>
           )) : <p className="text-sm text-muted">这台机器没有上报加速器</p>}
-          <Link className="mt-3 inline-block text-xs text-accent" to={`/infra/gpu?host=${encodeURIComponent(picked.id)}`}>在加速器页打开这台机器</Link>
+          <Link className="mt-3 inline-block text-xs text-accent-link" to={`/infra/gpu?host=${encodeURIComponent(picked.id)}`}>在加速器页打开这台机器</Link>
         </Card>
       </>
     )
@@ -191,6 +209,7 @@ export default function InfraHost() {
   return (
     <>
       <InfraNav />
+      <HostTabRow tab={tab} setParams={setParams} machine={machine} />
       <PageHeader title="机器" description={picked ? `${picked.name || '本机'} · ${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || ''}` : '平台所在机器的健康与集群节点'} doc={{ section: 'infra', item: 0, label: '主机监控文档' }}>
         <PageAiAssistant page="host" context={aiContext} />
       </PageHeader>
@@ -203,13 +222,9 @@ export default function InfraHost() {
       )}
 
       {hostError ? (
-        <Card padding="lg" className="mb-6">
-          <div className="flex items-center gap-3 flex-wrap">
-            <AlertTriangle size={16} className="text-bad flex-shrink-0" />
-            <span className="text-sm text-bad font-medium">主机数据加载失败：{(hostError as any)?.message || '网络异常'}</span>
-            <Button variant="secondary" size="sm" className="ml-auto" onClick={() => refetchHost()}>重试</Button>
-          </div>
-        </Card>
+        <StatusBanner className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchHost()}>重试</Button>}>
+          主机数据加载失败：{(hostError as any)?.message || '网络异常'}
+        </StatusBanner>
       ) : isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} height={100} />)}
@@ -239,8 +254,8 @@ export default function InfraHost() {
       {/* System Info */}
       <Card data-onboarding-target="host-info" padding="lg" className="mb-4">
         <div className="flex items-center gap-2 mb-4">
-          <Info size={16} className="text-accent" />
-          <h2 className="text-sm font-semibold">系统信息</h2>
+          <Info size={16} className="text-muted" />
+          <h2 className="text-title font-semibold">系统信息</h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="space-y-1">
@@ -274,7 +289,7 @@ export default function InfraHost() {
         </div>
         {/* Load averages */}
         {host?.load && (
-          <div className="mt-4 pt-3 border-t border-black/[0.06]">
+          <div className="mt-4 pt-3 border-t border-line">
             <p className="text-xs text-muted mb-2">负载均值</p>
             <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
               <div className="flex items-center gap-2">
@@ -294,7 +309,7 @@ export default function InfraHost() {
         )}
         {/* Swap */}
         {host?.swap && (
-          <div className="mt-3 pt-3 border-t border-black/[0.06] flex items-center gap-4">
+          <div className="mt-3 pt-3 border-t border-line flex items-center gap-4">
             <span className="text-xs text-muted">Swap</span>
             <span className="text-sm font-medium">{host.swap.used_h ?? '0 B'} <span className="text-muted">/</span> {host.swap.total_h ?? '0 B'}</span>
           </div>
@@ -304,7 +319,7 @@ export default function InfraHost() {
       {/* Infra Metrics — proper charts instead of raw JSON */}
       {metrics && Object.keys(metrics).length > 0 && (
         <div className="mb-6">
-          <h2 data-onboarding-target="host-metrics" className="text-sm font-semibold mb-3">集群指标</h2>
+          <h2 data-onboarding-target="host-metrics" className="text-title font-semibold mb-3">集群指标</h2>
           <ClusterMetrics data={metrics as ClusterMetricsData} />
         </div>
       )}
@@ -314,7 +329,7 @@ export default function InfraHost() {
         <Card id="host-disks" data-onboarding-target="host-disks" padding="lg" className="mb-4 scroll-mt-24">
           <div className="flex items-center gap-2 mb-4">
             <HardDriveDownload size={16} className="text-ok" />
-            <h2 className="text-sm font-semibold">磁盘使用</h2>
+            <h2 className="text-title font-semibold">磁盘使用</h2>
           </div>
           <div className="space-y-4">
             {shownDisks.map((d: any, i: number) => {
@@ -341,13 +356,13 @@ export default function InfraHost() {
       {host?.k3s?.nodes?.length > 0 && (
         <Card id="host-k3s" data-onboarding-target="host-k3s" padding="lg" className="mb-4 scroll-mt-24">
           <div className="flex items-center gap-2 mb-4">
-            <Container size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">K3s 节点</h2>
+            <Container size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">K3s 节点</h2>
             <Badge variant="accent" className="ml-auto">{host.k3s.count} 节点</Badge>
           </div>
           <div className="space-y-3">
             {host.k3s.nodes.map((n: any, i: number) => (
-              <div key={i} className="p-3 rounded-xl bg-black/[0.02] space-y-2">
+              <div key={i} className="p-3 rounded-md bg-surface-2 space-y-2">
                 <div className="flex items-center gap-3">
                   <span className="text-sm font-semibold">{n.name}</span>
                   <Badge variant={n.ready === 'True' ? 'ok' : 'bad'} dot>{n.ready === 'True' ? 'Ready' : 'NotReady'}</Badge>
@@ -373,14 +388,14 @@ export default function InfraHost() {
         <Link
           data-onboarding-target="host-gpu"
           to="/infra/gpu?host=local"
-          className="glass-card rounded-2xl p-4 mb-4 flex items-center gap-4 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group"
+          className="glass-card p-4 mb-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
         >
-          <div className="w-10 h-10 rounded-xl bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
+          <div className="w-10 h-10 rounded-md bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
             <Monitor size={18} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold group-hover:text-accent transition-colors">GPU</span>
+              <span className="text-sm font-semibold group-hover:text-ink transition-colors">GPU</span>
               <Badge variant="muted" className="text-[10px]">驱动 {host.nvidia.driver_version}</Badge>
             </div>
             <p className="text-xs text-muted mt-0.5">{host.nvidia.gpus.length} 块本机加速器 · 3090 和 Spark 在加速器页按机器查看</p>
@@ -393,16 +408,16 @@ export default function InfraHost() {
       {host?.frpc && (
         <Card data-onboarding-target="host-frp" padding="lg" className="mb-4">
           <div className="flex items-center gap-2 mb-2">
-            <Activity size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">FRP 连接</h2>
+            <Activity size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">FRP 连接</h2>
           </div>
           <div className="flex items-center gap-4">
             <div className="space-y-1">
               <p className="text-xs text-muted">运行中 / 总数</p>
               <div className="flex items-center gap-2">
-                <span className="text-lg font-bold">{host.frpc.running}</span>
+                <span className="text-title font-semibold tnum">{host.frpc.running}</span>
                 <span className="text-muted">/</span>
-                <span className="text-lg font-bold">{host.frpc.total}</span>
+                <span className="text-title font-semibold tnum">{host.frpc.total}</span>
               </div>
             </div>
             <div className="flex-1">
@@ -417,13 +432,13 @@ export default function InfraHost() {
 
       {/* Other machines live on their own page. This list only points at them. */}
       <div id="host-remote" data-onboarding-target="host-remote" className="space-y-3 scroll-mt-24">
-        <h2 className="text-sm font-semibold">其它机器</h2>
+        <h2 className="text-title font-semibold">其它机器</h2>
         {fleetHosts.filter((item: any) => item.id !== 'local').map((item: any) => {
           const cards = fleetCards([item]).filter((card) => !card.empty)
           const relay = (remoteHosts ?? []).find((rh: any) => rh.name === item.id || rh.name === item.name)
           const vllm = relay?.data?.vllm
           return (
-            <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card rounded-2xl p-4 block hover:bg-black/[0.02]">
+            <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card p-4 block hover:bg-surface-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold">{item.name || item.id}</span>
                 <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
@@ -438,7 +453,7 @@ export default function InfraHost() {
           <Card key={rh.name} padding="lg">
             <div className="flex items-center gap-2">
               <Server size={16} className="text-muted" />
-              <h3 className="text-sm font-semibold">{rh.name || rh.host}</h3>
+              <h3 className="text-title font-semibold">{rh.name || rh.host}</h3>
               <Badge variant={rh.data?.error ? 'bad' : 'muted'} dot>{rh.data?.error ? '采集失败' : (rh.data?.kernel_os?.machine || '架构未知')}</Badge>
             </div>
             <p className="mt-1 text-xs text-muted">{rh.desc || '不在集群采样里'}</p>
@@ -448,6 +463,237 @@ export default function InfraHost() {
           <Card padding="lg"><p className="text-sm text-muted">暂无其它机器</p></Card>
         )}
       </div>
+    </>
+  )
+}
+
+/** 机器 / 对比 标签切换(?tab=fleet 驱动, 原 query 只增不减)。 */
+function HostTabRow({ tab, setParams, machine }: { tab: string | null; setParams: SetURLSearchParams; machine: string }) {
+  const items = [
+    { key: 'host', label: '机器', active: tab !== 'fleet' },
+    { key: 'fleet', label: '对比', active: tab === 'fleet' },
+  ]
+  return (
+    <div data-ux="ux-host-tabs" className="mb-4 flex flex-wrap gap-1">
+      {items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          aria-pressed={item.active}
+          onClick={() => {
+            setParams((prev) => {
+              const next = new URLSearchParams(prev)
+              if (item.key === 'fleet') {
+                next.set('tab', 'fleet')
+              } else {
+                next.delete('tab')
+                if (machine === 'local') next.delete('machine')
+              }
+              return next
+            }, { replace: true })
+          }}
+          className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs ${item.active ? 'bg-accent/15 text-accent font-medium' : 'text-muted hover:bg-black/[0.04]'}`}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/* ── 机器对比(原 /infra/fleet 页, 迁入为 ?tab=fleet 标签) ── */
+
+const FLEET_RANGES = ['15m', '1h', '6h', '24h', '7d'] as const
+const fleetNum = (v: any) => typeof v === 'number' && Number.isFinite(v) ? v : null
+const fleetDataOf = (s: any) => s?.data ?? {}
+const fleetBucketOf = (ts: any) => Math.floor(Number(ts || 0) / 60) * 60
+const fleetBytesToGiB = (v: any) => fleetNum(v) == null ? null : Number(v) / (1024 ** 3)
+const fleetFmt = (v: any, u = '') => fleetNum(v) == null ? '—' : `${Number(v).toFixed(1)}${u}`
+
+function fleetDisksOf(data: any): any[] {
+  if (Array.isArray(data?.disks)) return data.disks
+  if (Array.isArray(data?.disk)) return data.disk
+  return []
+}
+
+function fleetDiskPct(disk: any) {
+  return fleetNum(disk?.usage_pct ?? disk?.used_pct)
+}
+
+function fleetDiskUsed(disk: any) {
+  if (disk?.used_h) return disk.used_h
+  return fleetNum(disk?.used_bytes) == null ? '—' : formatBytes(disk.used_bytes)
+}
+
+function fleetDiskTotal(disk: any) {
+  if (disk?.total_h) return disk.total_h
+  return fleetNum(disk?.total_bytes) == null ? '—' : formatBytes(disk.total_bytes)
+}
+
+function FleetDiskRows({ data }: { data: any }) {
+  const disks = fleetDisksOf(data)
+  if (!disks.length) return <p className="mt-3 text-xs text-muted">无磁盘数据</p>
+  return (
+    <div className="mt-3 space-y-2">
+      {disks.map((disk, i) => {
+        const pct = fleetDiskPct(disk)
+        const color = pct != null && pct > 90 ? 'bad' : pct != null && pct > 70 ? 'warn' : 'ok'
+        return (
+          <div key={`${disk.mount}-${i}`}>
+            <div className="flex items-center justify-between gap-2 text-xs text-muted">
+              <span className="font-mono truncate">{disk.mount}</span>
+              <span className="tnum shrink-0">
+                {disk.error ? disk.error : `${fleetDiskUsed(disk)} / ${fleetDiskTotal(disk)}${pct == null ? '' : ` · ${Math.round(pct)}%`}`}
+              </span>
+            </div>
+            {disk.error || pct == null ? null : <Progress value={pct} size="sm" color={color} />}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function FleetChart({ title, rows, keys, unit = '' }: any) {
+  const dark = useThemeStore((s) => s.resolved) === 'dark'
+  const colors = piePalette(dark)
+  return (
+    <Card padding="md" className="min-w-0">
+      <div className="flex flex-wrap justify-between gap-2 mb-3">
+        <h2 className="text-title font-semibold">{title}</h2>
+        <div className="flex flex-wrap gap-3 text-xs text-muted">
+          {keys.map((k: string, i: number) => (
+            <span key={k}><i className="inline-block h-2 w-2 rounded-full mr-1" style={{ background: colors[i % colors.length] }} />{k}</span>
+          ))}
+        </div>
+      </div>
+      <div className="h-56 min-w-0">
+        <ResponsiveContainer>
+          <LineChart data={rows}>
+            <CartesianGrid stroke="var(--border-subtle,#e5e7eb)" strokeDasharray="3 3" />
+            <XAxis dataKey="label" tick={{ fontSize: 10 }} />
+            <YAxis tick={{ fontSize: 10 }} />
+            <Tooltip {...chartTooltip(dark)} formatter={(v: any, n: any) => [v == null ? '—' : `${Number(v).toFixed(1)}${unit}`, n]} />
+            {keys.map((k: string, i: number) => (
+              <Line key={k} dataKey={k} name={k} stroke={colors[i % colors.length]} strokeWidth={2} dot={false} connectNulls={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </Card>
+  )
+}
+
+function FleetCompare() {
+  const [range, setRange] = useState<(typeof FLEET_RANGES)[number]>('15m')
+  const fleet = useQuery<any>({ queryKey: ['infra-fleet'], queryFn: () => api.get('/infra/fleet'), refetchInterval: 30000 })
+  const hosts = fleet.data?.hosts ?? []
+  const histories = useQuery<any[]>({
+    queryKey: ['fleet-history', range, hosts.map((h: any) => h.id)],
+    enabled: hosts.length > 0,
+    queryFn: () => Promise.all(hosts.map(async (h: any) => ({ id: h.id, ...await api.get<any>(`/infra/fleet/${encodeURIComponent(h.id)}/history?range=${range}`) }))),
+  })
+  const hostIds = hosts.map((h: any) => h.id)
+  const metricRows = (metric: string) => {
+    const map = new Map<number, any>()
+    ;(histories.data ?? []).forEach((h: any) => h.samples?.forEach((s: any) => {
+      const d = fleetDataOf(s)
+      const bucket = fleetBucketOf(s.timestamp)
+      const row = map.get(bucket) ?? { ts: bucket, label: new Date(bucket * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      row[h.id] = fleetNum(metric === 'cpu' ? d.cpu?.usage_pct : metric === 'memory' ? d.memory?.usage_pct : d.cpu?.load1)
+      map.set(bucket, row)
+    }))
+    return [...map.values()].sort((a, b) => a.ts - b.ts)
+  }
+  const gpuBlock = (hostId: string) => {
+    const samples = (histories.data ?? []).find((h: any) => h.id === hostId)?.samples ?? []
+    const gpuIds = [...new Set<string>(samples.flatMap((s: any) => (fleetDataOf(s).gpus ?? []).map((g: any) => String(g.id ?? g.index))))]
+    const gpuRows = (key: string) => samples.map((s: any) => {
+      const row: any = { label: new Date((s.timestamp || 0) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      ;(fleetDataOf(s).gpus ?? []).forEach((g: any) => {
+        const id = String(g.id ?? g.index)
+        row[id] = key === 'memory_used_bytes' ? fleetBytesToGiB(g[key]) : fleetNum(g[key])
+      })
+      return row
+    })
+    return { samples, gpuIds, gpuRows }
+  }
+  const aiContext = hosts.map((h: any) => {
+    const d = fleetDataOf(h)
+    const disks = fleetDisksOf(d).map((disk) => disk.error ? `${disk.mount} ${disk.error}` : `${disk.mount} ${fleetFmt(fleetDiskPct(disk), '%')}`).join(', ')
+    return `${h.name || h.id}: 状态 ${h.status || 'unknown'}, CPU ${fleetFmt(d.cpu?.usage_pct, '%')}, 内存 ${fleetFmt(d.memory?.usage_pct, '%')}, 负载 ${fleetFmt(d.cpu?.load1)}, 磁盘 ${disks || '无'}`
+  }).join('\n')
+  if (fleet.isLoading) return <><PageHeader title="机器对比" /><Skeleton height={180} /></>
+  if (fleet.isError) return (
+    <>
+      <PageHeader title="机器对比" />
+      <StatusBanner actions={<Button data-ux="ux-fleet-retry" variant="secondary" size="sm" onClick={() => fleet.refetch()}>重试</Button>}>
+        集群数据加载失败
+      </StatusBanner>
+    </>
+  )
+  return (
+    <>
+      <PageHeader title="机器对比" description={`${hosts.length} 台机器的曲线`} doc={{ section: 'infra', item: 0, label: '集群文档' }} actions={
+        <>
+          <PageAiAssistant page="fleet" context={aiContext} />
+        </>
+      } />
+      {aiContext && <div data-onboarding-target="fleet-insight" className="mb-5"><AiInsightPanel page="fleet" context={aiContext} title="集群健康洞察" /></div>}
+      {!hosts.length ? (
+        <Card padding="lg">
+          <EmptyState icon={<Server size={20} />} title="暂无节点数据" description="集群节点上报后这里会显示机器对比。" />
+        </Card>
+      ) : (
+        <>
+          <div data-onboarding-target="fleet-hosts" className="mb-5 space-y-4">
+            {hosts.map((active: any) => (
+              <Card key={active.id}>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <b className="text-sm">{active.name || active.id}</b>
+                  <Badge variant={active.status === 'online' && !active.stale ? 'ok' : active.status === 'offline' ? 'bad' : 'warn'} dot>{active.status || '未知'}</Badge>
+                </div>
+                <p className="mb-2 text-xs text-muted">{archLabel(active.hardware?.arch)} · {active.hardware?.cpu_model || '处理器未上报'} · {active.hardware?.product || '机型未上报'}</p>
+                <p className="mb-2 text-xs">{(fleetDataOf(active).gpus ?? []).map((gpu: any) => gpu.name).filter(Boolean).join('、') || '无加速器'}</p>
+                <div className="mb-2 flex flex-wrap gap-3 text-xs">
+                  <Link className="text-accent-link" to={`/infra/host?machine=${encodeURIComponent(active.id)}`}>打开这台机器</Link>
+                  <Link className="text-accent-link" to={`/infra/gpu?host=${encodeURIComponent(active.id)}`}>打开加速器</Link>
+                </div>
+                <div className="grid grid-cols-3 text-xs text-muted">
+                  <span>CPU {fleetFmt(fleetDataOf(active).cpu?.usage_pct, '%')}</span>
+                  <span>内存 {fleetFmt(fleetDataOf(active).memory?.usage_pct, '%')}</span>
+                  <span>负载 {fleetFmt(fleetDataOf(active).cpu?.load1)}</span>
+                </div>
+                <FleetDiskRows data={fleetDataOf(active)} />
+              </Card>
+            ))}
+          </div>
+          <div data-onboarding-target="fleet-charts" className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4 mb-5">
+            <FleetChart title="CPU 使用率" rows={metricRows('cpu')} keys={hostIds} unit="%" />
+            <FleetChart title="内存使用率" rows={metricRows('memory')} keys={hostIds} unit="%" />
+            <FleetChart title="系统负载" rows={metricRows('load')} keys={hostIds} />
+          </div>
+          <div className="mb-3 flex flex-wrap gap-1">
+            {FLEET_RANGES.map(r => (
+              <button data-onboarding-target="fleet-range" type="button" key={r} aria-pressed={range === r} onClick={() => setRange(r)} className={`px-2 py-1 text-xs rounded focus-visible:outline focus-visible:outline-2 ${range === r ? 'bg-accent-solid text-white' : 'bg-surface-2'}`}>{r}</button>
+            ))}
+          </div>
+          {histories.isError ? <Card><WifiOff size={16} className="inline mr-2 text-bad" />历史数据加载失败</Card> : hosts.map((host: any) => {
+            const block = gpuBlock(host.id)
+            if (!block.samples.length) return <Card key={host.id} className="mb-4"><span className="text-sm text-muted">{host.name || host.id} 该范围暂无历史数据</span></Card>
+            return (
+              <div key={host.id} className="mb-6">
+                <b className="mb-3 block text-sm">{host.name || host.id} 加速器曲线</b>
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4">
+                  <FleetChart title="GPU 利用率" rows={block.gpuRows('utilization_pct')} keys={block.gpuIds} unit="%" />
+                  <FleetChart title="GPU 显存使用" rows={block.gpuRows('memory_used_bytes')} keys={block.gpuIds} unit=" GiB" />
+                  <FleetChart title="GPU 温度" rows={block.gpuRows('temperature_c')} keys={block.gpuIds} unit="°C" />
+                </div>
+              </div>
+            )
+          })}
+        </>
+      )}
     </>
   )
 }

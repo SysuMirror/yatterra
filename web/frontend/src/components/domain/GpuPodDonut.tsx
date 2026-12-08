@@ -86,9 +86,9 @@ export function GpuPodDonut({ gpu }: { gpu: GpuLike }) {
   return (
     <div data-onboarding-target="gpu-pod-donut">
       <p className="text-[11px] text-muted mb-1.5">按 Pod 实际占用</p>
-      <div className="grid grid-cols-1 md:grid-cols-[minmax(140px,180px)_1fr] gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(140px,180px)_minmax(0,1fr)] gap-4">
         {/* VRAM donut */}
-        <div className="relative h-[170px]">
+        <div className="relative h-[170px] min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Pie
@@ -121,14 +121,14 @@ export function GpuPodDonut({ gpu }: { gpu: GpuLike }) {
         </div>
 
         {/* Legend / detail table */}
-        <div className="max-h-[190px] overflow-auto -mx-1 px-1">
-          <table className="w-full text-xs min-w-[230px]">
+        <div className="max-h-[190px] overflow-auto -mx-1 px-1 min-w-0 @container">
+          <table className="w-full text-xs table-fixed min-w-0">
             <thead>
               <tr className="border-b border-black/[0.06]">
                 <th className="text-left py-1.5 pr-2 text-[10px] text-muted font-medium">Pod</th>
                 <th className="text-right py-1.5 px-2 text-[10px] text-muted font-medium">显存</th>
-                <th className="text-right py-1.5 px-2 text-[10px] text-muted font-medium">占比</th>
-                <th className="text-right py-1.5 pl-2 text-[10px] text-muted font-medium">利用率</th>
+                <th className="text-right py-1.5 px-2 text-[10px] text-muted font-medium hidden @[380px]:table-cell">占比</th>
+                <th className="text-right py-1.5 pl-2 text-[10px] text-muted font-medium hidden @[380px]:table-cell">利用率</th>
               </tr>
             </thead>
             <tbody>
@@ -144,10 +144,10 @@ export function GpuPodDonut({ gpu }: { gpu: GpuLike }) {
                     </div>
                   </td>
                   <td className="text-right py-1.5 px-2 tnum">{formatBytes(mbToBytes(r.mem))}</td>
-                  <td className="text-right py-1.5 px-2 tnum text-muted">
+                  <td className="text-right py-1.5 px-2 tnum text-muted hidden @[380px]:table-cell">
                     {used > 0 ? ((r.mem / used) * 100).toFixed(0) : 0}%
                   </td>
-                  <td className="py-1.5 pl-2">
+                  <td className="py-1.5 pl-2 hidden @[380px]:table-cell">
                     {r.util == null ? (
                       <span className="text-muted">—</span>
                     ) : (

@@ -105,7 +105,7 @@ export default function InfraProxy() {
       {/* FRP + Mapping stats */}
       <div data-onboarding-target="proxy-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
         <MetricCard
-          icon={<Globe size={15} className="text-accent" />}
+          icon={<Globe size={15} className="text-muted" />}
           label="映射总数"
           value={mappings.length}
           suffix={`${enabledCount} 启用`}
@@ -134,7 +134,7 @@ export default function InfraProxy() {
         <Card data-onboarding-target="proxy-frp" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-3">
             <Wifi size={16} className={frpc.running ? 'text-ok' : 'text-bad'} />
-            <h2 className="text-sm font-semibold">FRP 连接状态</h2>
+            <h2 className="text-title font-semibold">FRP 连接状态</h2>
             <Badge variant={frpc.running ? 'ok' : 'bad'} dot className="ml-auto">
               {frpc.running ? '正常' : '异常'}
             </Badge>
@@ -162,33 +162,33 @@ export default function InfraProxy() {
 
       {/* Proxy mapping table */}
       <Card data-onboarding-target="proxy-table" padding="none" className="mb-6">
-        <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
           <input
             data-ux="ux-proxy-find"
             value={mappingQuery}
             onChange={(e) => setMappingQuery(e.target.value)}
             placeholder="按主机、子域名或 Pod 筛选"
             aria-label="筛选反代映射"
-            className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
           />
         </div>
         <DataTable
           columns={[
-            { key: 'subdomain', title: '子域名', sortable: true, render: (r: any) => (
+            { key: 'subdomain', title: '子域名', sortable: true, priority: 'primary', minWidth: 160, render: (r: any) => (
               <div className="flex items-center gap-2">
                 <Globe size={14} className="text-muted" />
                 <span className="font-medium">{r.subdomain}</span>
               </div>
             )},
-            { key: 'port', title: '端口', sortable: true, render: (r: any) => <CodeChip code={String(r.port)} /> },
-            { key: 'pod', title: '所属 Pod', render: (r: any) => r.pod
+            { key: 'port', title: '端口', sortable: true, priority: 'primary', minWidth: 90, mobileLabel: '端口', render: (r: any) => <CodeChip code={String(r.port)} /> },
+            { key: 'pod', title: 'Pod', priority: 'secondary', minWidth: 110, render: (r: any) => r.pod
               ? <Badge variant="accent">{r.pod}</Badge>
               : <Badge variant="muted">未归属</Badge> },
-            { key: 'enabled', title: '状态', render: (r: any) => (
+            { key: 'enabled', title: '状态', priority: 'primary', minWidth: 80, mobileLabel: null, render: (r: any) => (
               <Switch checked={r.enabled !== false} onChange={(v) => toggleMut.mutate({ id: r.id, enabled: v })} />
             )},
-            { key: 'note', title: '备注', render: (r: any) => <span className="text-muted">{r.note || '—'}</span> },
-            { key: 'actions', title: '', render: (r: any) => (
+            { key: 'note', title: '备注', priority: 'secondary', minWidth: 140, hideBelow: 'xl', render: (r: any) => <span className="text-muted truncate" title={r.note}>{r.note || '—'}</span> },
+            { key: 'actions', title: '', minWidth: 130, render: (r: any) => (
               <Button variant="ghost" size="sm" aria-label="删除映射" onClick={() => setDeleteTarget(r)}>
                 <Trash2 size={14} />
               </Button>
@@ -204,13 +204,13 @@ export default function InfraProxy() {
       {remoteHosts && remoteHosts.length > 0 && (
         <Card data-onboarding-target="proxy-remote" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-4">
-            <Server size={16} className="text-accent" />
-            <h2 className="text-sm font-semibold">远程主机</h2>
+            <Server size={16} className="text-muted" />
+            <h2 className="text-title font-semibold">远程主机</h2>
             <Badge variant="muted">{remoteHosts.length} 台</Badge>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {remoteHosts.map((h: any, i: number) => (
-              <div key={i} className="p-3 rounded-xl bg-black/[0.02] space-y-2">
+              <div key={i} className="p-3 rounded-md bg-surface-2 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium">{h.hostname || h.name || `主机 ${i + 1}`}</span>
                   <Badge variant={h.online !== false ? 'ok' : 'bad'} dot className="text-[10px]">
@@ -252,7 +252,7 @@ export default function InfraProxy() {
                 </div>
                 {/* vLLM status */}
                 {h.vllm && (
-                  <div className="mt-1 pt-1 border-t border-black/[0.04]">
+                  <div className="mt-1 pt-1 border-t border-line">
                     <div className="flex items-center gap-1.5">
                       <Badge variant={h.vllm.healthy ? 'ok' : 'bad'} dot className="text-[10px]">vLLM</Badge>
                       {h.vllm.model && <span className="text-[10px] text-muted truncate">{h.vllm.model}</span>}
@@ -261,7 +261,7 @@ export default function InfraProxy() {
                 )}
                 {/* NVIDIA info */}
                 {h.nvidia && h.nvidia.count > 0 && (
-                  <div className="mt-1 pt-1 border-t border-black/[0.04]">
+                  <div className="mt-1 pt-1 border-t border-line">
                     <div className="flex items-center gap-1.5">
                       <Monitor size={10} className="text-warn" />
                       <span className="text-[10px] text-muted">{h.nvidia.count} GPU · 驱动 {h.nvidia.driver_version}</span>

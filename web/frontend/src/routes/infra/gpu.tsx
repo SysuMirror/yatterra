@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
+import { StatusBanner } from '@/components/ui/Banner'
 import { Link, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import InfraNav from '@/components/infra/InfraNav'
 import { archLabel, fleetCards } from '@/lib/fleetMachines'
 import { acceleratorSeries, attributionForCard, type PodReport } from '@/lib/acceleratorSeries'
 import { Select } from '@/components/ui/Select'
-import { Monitor, Thermometer, Zap, Box, Activity, MemoryStick, AlertTriangle } from 'lucide-react'
+import { Monitor, Thermometer, Zap, Box, Activity, MemoryStick } from 'lucide-react'
 import {
   ResponsiveContainer, AreaChart, Area, YAxis, Tooltip,
 } from 'recharts'
@@ -166,13 +167,9 @@ export default function InfraGpu() {
 
       {/* Error state */}
       {gpuError && (
-        <Card data-onboarding-target="gpu-error" padding="lg" className="mb-6">
-          <div className="flex items-center gap-3 flex-wrap">
-            <AlertTriangle size={16} className="text-bad flex-shrink-0" />
-            <span className="text-sm text-bad font-medium">GPU 数据加载失败：{(gpuError as any)?.message || '网络异常'}</span>
-            <Button variant="secondary" size="sm" className="ml-auto" onClick={() => refetchGpu()}>重试</Button>
-          </div>
-        </Card>
+        <StatusBanner onboardingTarget="gpu-error" className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchGpu()}>重试</Button>}>
+          GPU 数据加载失败：{(gpuError as any)?.message || '网络异常'}
+        </StatusBanner>
       )}
 
       {/* Overview metric cards */}
@@ -182,7 +179,7 @@ export default function InfraGpu() {
         ) : (
           <>
             <MetricCard icon={<Monitor size={15} className="text-warn" />} label="GPU 总数" value={totalGpu} suffix="块" />
-            <MetricCard icon={<Activity size={15} className="text-accent" />} label="平均利用率" value={avgUtil.toFixed(1)} suffix="%" percent={avgUtil} />
+            <MetricCard icon={<Activity size={15} className="text-muted" />} label="平均利用率" value={avgUtil.toFixed(1)} suffix="%" percent={avgUtil} />
             <MetricCard icon={<MemoryStick size={15} className="text-ok" />} label="总显存" value={memoryRows.length ? formatBytes(totalMemUsed * 1024 * 1024) : '—'} suffix={memoryRows.length ? `/ ${formatBytes(totalMemTotal * 1024 * 1024)}` : undefined} />
             <MetricCard icon={<Thermometer size={15} className={maxTemp > 80 ? 'text-bad' : maxTemp > 65 ? 'text-warn' : 'text-ok'} />} label="最高温度" value={maxTemp} suffix="°C" />
           </>
@@ -226,7 +223,7 @@ export default function InfraGpu() {
             <Link to={`/infra/host?machine=${encodeURIComponent(group.id)}`} className="text-sm font-semibold hover:underline">{group.cards[0]?.hostName}</Link>
             <span className="text-xs text-muted">{archLabel(group.cards[0]?.arch)}{group.cards[0]?.cpuModel ? ` · ${group.cards[0].cpuModel}` : ''} · 驱动 {group.cards.find((card) => card.driver)?.driver || '未上报'} · {group.cards.length} 块</span>
           </div>
-          <div className={focus == null ? 'grid grid-cols-1 lg:grid-cols-2 gap-4' : ''}>
+          <div className={focus == null ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4' : ''}>
         {group.cards.map((gpu) => {
           const pool = cardMemory(gpu, hosts)
           const memUsed = pool?.used ?? null
@@ -253,7 +250,7 @@ export default function InfraGpu() {
           const donutTotal = memTotal ?? namedSum
 
           return (
-            <Card key={gpu.cardKey} padding="lg">
+            <Card key={gpu.cardKey} padding="lg" className="min-w-0">
               {/* Header */}
               <div className="flex items-start justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
@@ -274,7 +271,7 @@ export default function InfraGpu() {
               </div>
 
               {/* Utilization + Memory bars */}
-              <div className="grid grid-cols-2 gap-4 mb-4">
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 mb-4">
                 <div>
                   <div className="flex items-center justify-between text-xs mb-1">
                     <span className="text-muted">利用率</span>
@@ -292,7 +289,7 @@ export default function InfraGpu() {
               </div>
 
               {/* Both charts stay on every card, including a flat line when history is missing. */}
-              <div data-onboarding-target="gpu-trend" className="grid grid-cols-2 gap-4 mb-4">
+              <div data-onboarding-target="gpu-trend" className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 mb-4">
                   <div>
                       <p className="text-[11px] text-muted mb-1">利用率趋势</p>
                       <div className="h-16">

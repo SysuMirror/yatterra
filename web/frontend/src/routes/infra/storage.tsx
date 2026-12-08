@@ -33,18 +33,18 @@ function MaskedSecret({ value }: { value: string }) {
   }
 
   return (
-    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/[0.04] border-[0.5px] border-black/[0.06] font-mono text-xs text-ink-2 max-w-full">
+    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-surface-2 border-line font-mono text-xs text-ink-2 max-w-full">
       <code className="select-all break-all min-w-0">{display}</code>
       <button
         onClick={handleCopy}
-        className="w-8 h-8 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors"
+        className="w-8 h-8 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-2 transition-colors"
         title="复制"
       >
         {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
       </button>
       <button
         onClick={() => setRevealed(!revealed)}
-        className="w-8 h-8 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors"
+        className="w-8 h-8 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-2 transition-colors"
         title={revealed ? '隐藏' : '显示'}
       >
         {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -228,15 +228,14 @@ export default function InfraStorage() {
       {/* In-cluster Endpoint */}
       {data?.status?.deployed && (
         <Card data-onboarding-target="storage-endpoint-card" padding="lg" className="mb-6">
-          <h2 className="text-sm font-semibold mb-3">Pod 内连接端点</h2>
-          <p className="text-xs text-muted mb-2">供集群内 pod 访问 MinIO，组内代码使用此地址</p>
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/[0.04] border-[0.5px] border-black/[0.06] font-mono text-xs text-ink-2 max-w-full">
+          <h2 className="text-title font-semibold mb-3">Pod 内连接端点</h2>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-surface-2 border-line font-mono text-xs text-ink-2 max-w-full">
             <code className="select-all break-all min-w-0">{CLUSTER_ENDPOINT}</code>
             <button
               data-onboarding-target="storage-endpoint"
               onClick={handleCopyEndpoint}
               data-ux="ux-storage-copy-tap"
-              className="rounded flex items-center justify-center text-xs text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors"
+              className="rounded flex items-center justify-center text-xs text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-2 transition-colors"
               title="复制"
             >
               {endpointCopied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
@@ -249,7 +248,7 @@ export default function InfraStorage() {
       {data?.conf && (
         <Card data-onboarding-target="storage-root" padding="lg" className="mb-6">
           <div className="flex items-center gap-2 mb-3">
-            <h2 className="text-sm font-semibold">Root 凭证</h2>
+            <h2 className="text-title font-semibold">Root 凭证</h2>
             <Badge variant="muted">仅管理员</Badge>
           </div>
           <div className="space-y-3">
@@ -268,14 +267,14 @@ export default function InfraStorage() {
       {/* Buckets */}
       <Card data-onboarding-target="storage-buckets" padding="lg" className="mb-6">
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold">存储桶</h2>
+          <h2 className="text-title font-semibold">存储桶</h2>
           <input
             data-ux="ux-storage-buckets"
             value={bucketQuery}
             onChange={(e) => setBucketQuery(e.target.value)}
             placeholder="按名称筛选桶"
             aria-label="按名称筛选桶"
-            className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
           />
         </div>
         {visibleBuckets.length ? (
@@ -283,7 +282,7 @@ export default function InfraStorage() {
             {visibleBuckets.map((b: any, i: number) => {
               const name = typeof b === 'string' ? b : b.name
               return (
-                <div key={i} className="flex flex-col gap-2 p-4 rounded-xl border-[0.5px] border-black/[0.06] bg-black/[0.02] hover:bg-black/[0.04] transition-colors">
+                <div key={i} className="flex flex-col gap-2 p-4 rounded-md border-line bg-surface-2 hover:bg-surface-2 transition-colors">
                   <div className="flex items-center gap-2">
                     <HardDrive size={14} className="text-muted shrink-0" />
                     <span className="font-medium text-sm truncate" title={name}>{name}</span>
@@ -308,16 +307,15 @@ export default function InfraStorage() {
       {/* Access Keys */}
       <Card data-onboarding-target="storage-keys" padding="lg" className="mb-6">
         <div className="flex items-center justify-between gap-2 mb-3">
-          <h2 className="text-sm font-semibold">访问密钥</h2>
+          <h2 className="text-title font-semibold">访问密钥</h2>
           {canManage && <Button data-onboarding-target="storage-key" size="sm" onClick={() => { setKeyFormOpen(true); if (bucketOptions.length && !keyBucket) setKeyBucket(bucketOptions[0].value) }}>
             <Plus size={14} /> 发密钥
           </Button>}
         </div>
-        <p className="text-xs text-muted mb-3">每把密钥绑一个桶 + 权限，桶级隔离。组内用它而非 root 凭证。</p>
 
         {/* Key creation form */}
         {keyFormOpen && (
-          <div className="p-4 rounded-xl border-[0.5px] border-black/[0.06] bg-black/[0.02] mb-4 space-y-4">
+          <div className="p-4 rounded-md border-line bg-surface-2 mb-4 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <Input label="标签" value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder="如 group-A" />
@@ -356,7 +354,7 @@ export default function InfraStorage() {
         {data?.keys?.length ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {data.keys.map((k: any, i: number) => (
-              <div key={i} className="p-4 rounded-xl border-[0.5px] border-black/[0.06] bg-black/[0.02]">
+              <div key={i} className="p-4 rounded-md border-line bg-surface-2">
                 <div className="flex items-center gap-2 mb-3 flex-wrap">
                   <span className="text-sm font-semibold">{k.label || `key-${i}`}</span>
                   {k.bucket && (
@@ -389,8 +387,8 @@ export default function InfraStorage() {
       {/* Python connection example */}
       {data?.status?.deployed && (
         <Card data-onboarding-target="storage-example" padding="lg">
-          <h2 className="text-sm font-semibold mb-3">Python 连接示例</h2>
-          <pre className="p-3 rounded-lg bg-[#3a3329] text-[#d9d2c8] text-xs overflow-auto font-mono leading-relaxed">
+          <h2 className="text-title font-semibold mb-3">Python 连接示例</h2>
+          <pre className="p-3 rounded-md bg-[#3a3329] text-[#d9d2c8] text-xs overflow-auto font-mono leading-relaxed">
             <code>{PYTHON_EXAMPLE}</code>
           </pre>
         </Card>

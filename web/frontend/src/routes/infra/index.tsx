@@ -8,8 +8,6 @@ import { MetricCard } from '@/components/domain/MetricCard'
 import { Badge } from '@/components/ui/Badge'
 import { Progress } from '@/components/ui/Progress'
 import { SkeletonCard } from '@/components/ui/Skeleton'
-import { CpuRequestPie, MemRequestPie } from '@/components/domain/CpuRequestPie'
-import { CpuUsagePie, MemUsagePie } from '@/components/domain/LiveUsagePie'
 import { api } from '@/api/client'
 import InfraNav from '@/components/infra/InfraNav'
 import { archLabel, fleetCards } from '@/lib/fleetMachines'
@@ -103,22 +101,21 @@ export default function InfraOverview() {
       )}
 
       <section className="mb-6">
-        <h2 className="mb-3 text-sm font-semibold">机器</h2>
+        <h2 className="mb-3 text-title font-semibold">机器</h2>
         {(fleet?.hosts ?? []).length === 0 && <p className="text-sm text-muted">还没有机器采样</p>}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
           {(fleet?.hosts ?? []).map((item: any) => {
             const own = machineCards.filter((card) => card.hostId === item.id && !card.empty)
             const data = item.data ?? {}
             const diskList = Array.isArray(data.disks) ? data.disks : []
             return (
-              <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card rounded-2xl p-4 hover:bg-black/[0.02]">
+              <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card p-4 hover:bg-surface-2 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-sm">{item.name || item.id}</span>
                   <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
                 </div>
-                <p className="mt-1 text-xs text-muted">{archLabel(item.hardware?.arch)}{item.hardware?.cpu_model ? ` · ${item.hardware.cpu_model}` : ''}{item.hardware?.product ? ` · ${item.hardware.product}` : ''}</p>
-                <p className="mt-1 text-xs">{own.length ? own.map((card) => card.name).join('、') : '无加速器'}</p>
-                <p className="mt-2 text-xs text-muted">CPU {data.cpu?.usage_pct ?? '—'}% · 内存 {data.memory?.usage_pct ?? '—'}%{diskList.length ? ` · ${diskList.length} 块盘` : ''}</p>
+                <p className="mt-1 text-xs text-muted truncate">{archLabel(item.hardware?.arch)}{item.hardware?.cpu_model ? ` · ${item.hardware.cpu_model}` : ''}</p>
+                <p className="mt-1 text-xs text-muted">CPU {data.cpu?.usage_pct ?? '—'}% · 内存 {data.memory?.usage_pct ?? '—'}%{diskList.length ? ` · ${diskList.length} 块盘` : ''} · {own.length ? own.map((card) => card.name).join('、') : '无加速器'}</p>
               </Link>
             )
           })}
@@ -129,25 +126,23 @@ export default function InfraOverview() {
         <Link
           data-onboarding-target="infra-gpu"
           to="/infra/gpu"
-          className="glass-card rounded-2xl p-4 mb-6 flex items-center gap-4 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group"
+          className="glass-card p-4 mb-6 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
         >
-          <div className="w-10 h-10 rounded-xl bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
+          <div className="w-10 h-10 rounded-md bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
             <Monitor size={18} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold group-hover:text-accent transition-colors">加速器</span>
+              <span className="text-sm font-semibold group-hover:text-ink transition-colors">加速器</span>
               <Badge variant="muted" className="text-[10px]">{accelCards.length} 块</Badge>
             </div>
-            <p className="text-xs text-muted mt-0.5">
-              每台机器的加速器分开看 · 已上报利用率的平均 {fleetAvgUtil}%
-            </p>
+            <p className="text-xs text-muted mt-0.5">平均利用率 {fleetAvgUtil}%</p>
           </div>
           <ChevronRight size={16} className="text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
         </Link>
       )}
 
-      <h2 className="mb-3 text-sm font-semibold">平台服务</h2>
+      <h2 className="mb-3 text-title font-semibold">平台服务</h2>
       {/* Service status grid */}
       <div data-onboarding-target="infra-services" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {/* Host */}
@@ -191,7 +186,7 @@ export default function InfraOverview() {
 
         {/* Databases */}
         <ServiceCard
-          icon={<Database size={18} className="text-accent" />}
+          icon={<Database size={18} className="text-muted" />}
           title="数据库"
           to="/infra/databases"
           ok={databasesOk}
@@ -213,7 +208,7 @@ export default function InfraOverview() {
 
         {/* Proxy */}
         <ServiceCard
-          icon={<Globe size={18} className="text-accent" />}
+          icon={<Globe size={18} className="text-muted" />}
           title="子域名"
           to="/infra/proxy"
           ok={proxyOk}
@@ -229,33 +224,18 @@ export default function InfraOverview() {
       {( !storageOk || !databasesOk || !proxyOk ) && (
       <section data-onboarding-target="infra-quick" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {!storageOk && (
-          <QuickAction
-            icon={<HardDriveDownload size={18} />}
-            label="初始化存储"
-            desc="部署 MinIO 服务"
-            to="/infra/storage"
-          />
+          <QuickAction icon={<HardDriveDownload size={18} />} label="初始化存储" to="/infra/storage" />
         )}
         {!databasesOk && (
-          <QuickAction
-            icon={<Database size={18} />}
-            label="初始化数据库"
-            desc="部署 MySQL / Redis / Qdrant"
-            to="/infra/databases"
-          />
+          <QuickAction icon={<Database size={18} />} label="初始化数据库" to="/infra/databases" />
         )}
         {!proxyOk && (
-          <QuickAction
-            icon={<Globe size={18} />}
-            label="添加反代映射"
-            desc="配置子域名反向代理"
-            to="/infra/proxy"
-          />
+          <QuickAction icon={<Globe size={18} />} label="添加反代映射" to="/infra/proxy" />
         )}
       </section>
       )}
 
-      <h2 data-ux="ux-infra-local-fold" className="mb-3 mt-6 text-sm font-semibold">本机平台</h2>
+      <h2 data-ux="ux-infra-local-fold" className="mb-3 mt-6 text-title font-semibold">本机平台</h2>
       <div data-onboarding-target="infra-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
         {isLoading ? (
           Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
@@ -267,14 +247,6 @@ export default function InfraOverview() {
             <MetricCard icon={<Server size={15} />} label="K3s 节点" value={host?.k3s?.count ?? 0} />
           </>
         )}
-      </div>
-      <div data-onboarding-target="infra-requests" className="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-6">
-        <CpuRequestPie />
-        <MemRequestPie />
-      </div>
-      <div data-onboarding-target="infra-live-usage" className="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-6">
-        <CpuUsagePie />
-        <MemUsagePie />
       </div>
     </>
   )
@@ -288,7 +260,7 @@ function ServiceCard({ icon, title, to, ok, children }: {
   children: React.ReactNode
 }) {
   return (
-    <Link data-onboarding-target={`goto-${to}`} to={to} className="glass-card rounded-2xl p-4 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group flex flex-col">
+    <Link data-onboarding-target={`goto-${to}`} to={to} className="glass-card p-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group flex flex-col min-w-0">
       <div className="flex items-center gap-3 mb-3">
         {icon}
         <span className="text-sm font-semibold">{title}</span>
@@ -300,19 +272,18 @@ function ServiceCard({ icon, title, to, ok, children }: {
   )
 }
 
-function QuickAction({ icon, label, desc, to }: { icon: React.ReactNode; label: string; desc: string; to: string }) {
+function QuickAction({ icon, label, to }: { icon: React.ReactNode; label: string; to: string }) {
   return (
     <Link
       data-onboarding-target={`goto-${to}`}
       to={to}
-      className="glass-card rounded-2xl p-4 flex items-center gap-4 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group"
+      className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
     >
-      <div className="w-10 h-10 rounded-xl bg-accent/10 flex items-center justify-center text-accent flex-shrink-0">
+      <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
         {icon}
       </div>
       <div className="min-w-0">
-        <span className="text-sm font-semibold group-hover:text-accent transition-colors">{label}</span>
-        <p className="text-xs text-muted">{desc}</p>
+        <span className="text-sm font-semibold group-hover:text-ink transition-colors">{label}</span>
       </div>
       <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
     </Link>
