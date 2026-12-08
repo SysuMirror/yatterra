@@ -2,7 +2,7 @@
 
 **自托管的多租户团队/实验室开发平台 —— 每个组在 Kubernetes 集群上得到一个真实的 Ubuntu 容器，经 SSH/Web 中继暴露到公网，而集群自己照顾自己。**
 
-[English](README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
+[English](../README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
 
 YatTerra 跑在轻量 K3s 集群上。每个**组**（一支学生队伍、一个实验室项目、一期工作坊学员）被开成一个隔离的 Ubuntu 24.04 Pod，拥有独立持久存储、SSH 访问、Web 入口、可选 GPU 直通和 Git 推送即部署的流水线。基于 Flask 的控制面提供管理界面、REST API、实时监控、内嵌 AI 助手，以及一组后台守护进程，负责维护节点、Pod、GPU 库存和计费 —— 几乎零人工值守。
 
@@ -192,7 +192,7 @@ set -a; . /srv/yatterra/web/env.sh; set +a
 
 ## 后台服务
 
-unit 副本在 [`systemd/`](systemd/README.md)；生效副本在 `/etc/systemd/system/`。
+unit 副本在 [`systemd/`](../systemd/README.md)；生效副本在 `/etc/systemd/system/`。
 
 | unit | 入口 | 作用 |
 |---|---|---|
@@ -211,17 +211,17 @@ unit 副本在 [`systemd/`](systemd/README.md)；生效副本在 `/etc/systemd/s
 
 | 目录 | 是什么 | 深入 |
 |---|---|---|
-| `web/` | 控制面：Flask 应用 + 后台守护 + 前端 SPA | [web/README.md](web/README.md) |
-| `web/api/` | REST API 蓝图（按资源分文件） | [web/api/README.md](web/api/README.md) |
-| `web/frontend/` | React + Vite SPA 源码与发布脚本 | [web/frontend/README.md](web/frontend/README.md) |
-| `web/middleware/` | API 中间件（鉴权/CSRF/分页/错误） | [web/middleware/README.md](web/middleware/README.md) |
-| `web/tests/` | 后端单元测试 | [web/tests/README.md](web/tests/README.md) |
-| `harnesses/` | 每用户的 Agent 编排 DAG（运行时数据） | [harnesses/README.md](harnesses/README.md) |
-| `harnesses_public/` | 公开编排商店 | [harnesses_public/README.md](harnesses_public/README.md) |
-| `kb/` | 喂给 AI 助手的 RAG 知识库源文件 | [kb/README.md](kb/README.md) |
-| `image/` | 组容器镜像构建 | [image/README.md](image/README.md) |
-| `manifests/` | 每组的 Deployment YAML（由代码生成） | [manifests/README.md](manifests/README.md) |
-| `systemd/` | 后台守护的 systemd unit 副本 | [systemd/README.md](systemd/README.md) |
+| `web/` | 控制面：Flask 应用 + 后台守护 + 前端 SPA | [web/README.md](../web/README.md) |
+| `web/api/` | REST API 蓝图（按资源分文件） | [web/api/README.md](../web/api/README.md) |
+| `web/frontend/` | React + Vite SPA 源码与发布脚本 | [web/frontend/README.md](../web/frontend/README.md) |
+| `web/middleware/` | API 中间件（鉴权/CSRF/分页/错误） | [web/middleware/README.md](../web/middleware/README.md) |
+| `web/tests/` | 后端单元测试 | [web/tests/README.md](../web/tests/README.md) |
+| `harnesses/` | 每用户的 Agent 编排 DAG（运行时数据） | [harnesses/README.md](../harnesses/README.md) |
+| `harnesses_public/` | 公开编排商店 | [harnesses_public/README.md](../harnesses_public/README.md) |
+| `kb/` | 喂给 AI 助手的 RAG 知识库源文件 | [kb/README.md](../kb/README.md) |
+| `image/` | 组容器镜像构建 | [image/README.md](../image/README.md) |
+| `manifests/` | 每组的 Deployment YAML（由代码生成） | [manifests/README.md](../manifests/README.md) |
+| `systemd/` | 后台守护的 systemd unit 副本 | [systemd/README.md](../systemd/README.md) |
 
 运行时状态文件（顶层，多为 root 600，含凭证）：`groups.json`（组定义，权威）、`nodes.json`（节点 profile）、`remote_hosts.json`（fleet SSH 清单）、`agents.json`、`proxy_mappings.json`、`llm_providers.json`、`db_creds.json` / `minio_keys.json`、`audit.log`、`.env`。**这些不是文档 —— 改动即改行为。** 改前先看对应模块的 README。
 
@@ -250,8 +250,8 @@ python3 web/cli.py <command>          # 见 web/cli.py --help
 
 ## 许可
 
-**CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享），禁止商业使用。详见 [LICENSE](LICENSE)。
+**CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享），禁止商业使用。详见 [LICENSE](../LICENSE)。
 
 ---
 
-> 在本仓库工作的 AI Agent 请先读 [SKILL.md](SKILL.md)。
+> 在本仓库工作的 AI Agent 请先读 [SKILL.md](../SKILL.md)。

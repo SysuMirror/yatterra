@@ -2,7 +2,7 @@
 
 **自架設嘅多租戶團隊/實驗室開發平台 —— 每個組喺 Kubernetes 叢集上攞到一個真實嘅 Ubuntu 容器，經 SSH/Web 中繼暴露上公網，而個叢集自己照顧自己。**
 
-[English](README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
+[English](../README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
 
 YatTerra 行喺輕量 K3s 叢集上。每個**組**（一隊學生、一個實驗室專案、一期工作坊學員）會被開成一個隔離嘅 Ubuntu 24.04 Pod，有獨立持久儲存、SSH 存取、Web 入口、可選 GPU 直通，同埋 Git push 即部署嘅流水線。以 Flask 為核心嘅控制面提供管理介面、REST API、即時監察、內置 AI 助手，同一組背景守護程序，負責維護節點、Pod、GPU 庫存同計費 —— 幾乎零人手睇鋪。
 
@@ -192,7 +192,7 @@ set -a; . /srv/yatterra/web/env.sh; set +a
 
 ## 背景服務
 
-unit 副本喺 [`systemd/`](systemd/README.md)；生效副本喺 `/etc/systemd/system/`。
+unit 副本喺 [`systemd/`](../systemd/README.md)；生效副本喺 `/etc/systemd/system/`。
 
 | unit | 入口 | 作用 |
 |---|---|---|
@@ -211,17 +211,17 @@ unit 副本喺 [`systemd/`](systemd/README.md)；生效副本喺 `/etc/systemd/s
 
 | 目錄 | 係乜嘢 | 深入 |
 |---|---|---|
-| `web/` | 控制面：Flask 應用 + 背景守護程序 + 前端 SPA | [web/README.md](web/README.md) |
-| `web/api/` | REST API 藍圖（按資源分檔案） | [web/api/README.md](web/api/README.md) |
-| `web/frontend/` | React + Vite SPA 原始碼同發佈腳本 | [web/frontend/README.md](web/frontend/README.md) |
-| `web/middleware/` | API 中介層（鑑權/CSRF/分頁/錯誤） | [web/middleware/README.md](web/middleware/README.md) |
-| `web/tests/` | 後端單元測試 | [web/tests/README.md](web/tests/README.md) |
-| `harnesses/` | 每用戶嘅 Agent 編排 DAG（執行時資料） | [harnesses/README.md](harnesses/README.md) |
-| `harnesses_public/` | 公開編排商店 | [harnesses_public/README.md](harnesses_public/README.md) |
-| `kb/` | 餵畀 AI 助手嘅 RAG 知識庫原始檔 | [kb/README.md](kb/README.md) |
-| `image/` | 組容器鏡像 build | [image/README.md](image/README.md) |
-| `manifests/` | 每組嘅 Deployment YAML（由程式碼產生） | [manifests/README.md](manifests/README.md) |
-| `systemd/` | 背景守護程序嘅 systemd unit 副本 | [systemd/README.md](systemd/README.md) |
+| `web/` | 控制面：Flask 應用 + 背景守護程序 + 前端 SPA | [web/README.md](../web/README.md) |
+| `web/api/` | REST API 藍圖（按資源分檔案） | [web/api/README.md](../web/api/README.md) |
+| `web/frontend/` | React + Vite SPA 原始碼同發佈腳本 | [web/frontend/README.md](../web/frontend/README.md) |
+| `web/middleware/` | API 中介層（鑑權/CSRF/分頁/錯誤） | [web/middleware/README.md](../web/middleware/README.md) |
+| `web/tests/` | 後端單元測試 | [web/tests/README.md](../web/tests/README.md) |
+| `harnesses/` | 每用戶嘅 Agent 編排 DAG（執行時資料） | [harnesses/README.md](../harnesses/README.md) |
+| `harnesses_public/` | 公開編排商店 | [harnesses_public/README.md](../harnesses_public/README.md) |
+| `kb/` | 餵畀 AI 助手嘅 RAG 知識庫原始檔 | [kb/README.md](../kb/README.md) |
+| `image/` | 組容器鏡像 build | [image/README.md](../image/README.md) |
+| `manifests/` | 每組嘅 Deployment YAML（由程式碼產生） | [manifests/README.md](../manifests/README.md) |
+| `systemd/` | 背景守護程序嘅 systemd unit 副本 | [systemd/README.md](../systemd/README.md) |
 
 執行時狀態檔案（頂層，多數 root 600，含憑證）：`groups.json`（組定義，權威）、`nodes.json`（節點 profile）、`remote_hosts.json`（fleet SSH 清單）、`agents.json`、`proxy_mappings.json`、`llm_providers.json`、`db_creds.json` / `minio_keys.json`、`audit.log`、`.env`。**呢啲唔係文件 —— 改咗即改行為。** 攞手之前先睇對應模組嘅 README。
 
@@ -250,8 +250,8 @@ python3 web/cli.py <command>          # 見 web/cli.py --help
 
 ## 授權條款
 
-**CC BY-NC-SA 4.0**（署名 — 非商業性 — 相同方式共享），禁止商業使用。詳見 [LICENSE](LICENSE)。
+**CC BY-NC-SA 4.0**（署名 — 非商業性 — 相同方式共享），禁止商業使用。詳見 [LICENSE](../LICENSE)。
 
 ---
 
-> 喺呢個儲存庫工作嘅 AI Agent 請先讀 [SKILL.md](SKILL.md)。
+> 喺呢個儲存庫工作嘅 AI Agent 請先讀 [SKILL.md](../SKILL.md)。
