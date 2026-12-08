@@ -1,5 +1,33 @@
 import { useEffect, useState } from 'react'
 
+/** ResizeObserver-based container width. Returns Infinity when ref is
+ *  unset or SSR (callers treat Infinity as "no constraint"). Cleanup is
+ *  idempotent for StrictMode double-mount. */
+export function useContainerWidth<T extends HTMLElement>(ref: React.RefObject<T | null>): number {
+  const [width, setWidth] = useState<number>(() =>
+    ref.current ? ref.current.getBoundingClientRect().width : Infinity,
+  )
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    setWidth(el.getBoundingClientRect().width)
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = entry.contentRect?.width ?? entry.borderBoxSize?.[0]?.inlineSize
+        if (typeof w === 'number') setWidth(w)
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [ref])
+  return width
+}
+
+/** True below `breakpoint` px (default 768, aligned with Sidebar md:). */
+export function useIsMobile(breakpoint = 768): boolean {
+  return useMediaQuery(`(max-width: ${breakpoint - 1}px)`)
+}
+
 /** Reactive CSS media query. SSR-safe (defaults false, updates after mount). */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>
