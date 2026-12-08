@@ -322,9 +322,14 @@ class ArrearsLimitDefaultsOff(unittest.TestCase):
 class LowAlertWindow(unittest.TestCase):
     def setUp(self):
         self.pwa = MagicMock()
+        # ``groups``/``wallet`` must be stubbed too: _notify_low lazily imports
+        # them, and a *real* groups import under the fake ``siteconf`` binds
+        # STATE_FILE to a MagicMock — ``open(MagicMock)`` then attaches to fd 1
+        # (mock's __index__ → 1) and closing it kills the process's stdout
+        # (exit code 120 "Bad file descriptor" at interpreter shutdown).
         self.mods = patch.dict(sys.modules, {
             "logutil": MagicMock(), "siteconf": MagicMock(), "usage_store": MagicMock(),
-            "pwa_alerts": self.pwa,
+            "pwa_alerts": self.pwa, "groups": MagicMock(), "wallet": MagicMock(),
         })
         self.mods.start()
         self.addCleanup(self.mods.stop)
