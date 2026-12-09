@@ -9,7 +9,7 @@ interface PageShellProps {
   header?: React.ReactNode
   /** 主列内容 */
   main: React.ReactNode
-  /** hub-*/detail 必填;report 传左导航;list 可省 */
+  /** hub-* 与 detail 必填;report 传左导航;list 可省 */
   rail?: React.ReactNode
   className?: string
 }

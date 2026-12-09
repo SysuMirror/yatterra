@@ -11,6 +11,7 @@ import {
   ResponsiveContainer, AreaChart, Area, YAxis, Tooltip,
 } from 'recharts'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { MetricCard } from '@/components/domain/MetricCard'
@@ -154,70 +155,98 @@ export default function InfraGpu() {
   return (
     <>
       <InfraNav />
-      <PageHeader title="加速器" description={`全部机器 · 驱动 ${driver} · ${totalGpu} 块`} doc={{ section: 'infra', item: 0, label: 'GPU 文档' }}>
-        <PageAiAssistant page="gpu" context={aiContext} />
-      </PageHeader>
-
-      {/* AI Insight */}
-      {!gpuLoading && accelerators.length > 0 && (
-        <div data-onboarding-target="gpu-insight" className="mb-5">
-          <AiInsightPanel page="gpu" context={aiContext} title="GPU 资源洞察" />
-        </div>
-      )}
-
-      {/* Error state */}
-      {gpuError && (
-        <StatusBanner onboardingTarget="gpu-error" className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchGpu()}>重试</Button>}>
-          GPU 数据加载失败：{(gpuError as any)?.message || '网络异常'}
-        </StatusBanner>
-      )}
-
-      {/* Overview metric cards */}
-      <div data-onboarding-target="gpu-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
-        {gpuLoading ? (
-          Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
-        ) : (
+      <PageShell
+        archetype="hub-right"
+        header={
+          <PageHeader title="加速器" description={`全部机器 · 驱动 ${driver} · ${totalGpu} 块`} doc={{ section: 'infra', item: 0, label: 'GPU 文档' }}>
+            <PageAiAssistant page="gpu" context={aiContext} />
+          </PageHeader>
+        }
+        rail={
           <>
-            <MetricCard icon={<Monitor size={15} className="text-warn" />} label="GPU 总数" value={totalGpu} suffix="块" />
-            <MetricCard icon={<Activity size={15} className="text-muted" />} label="平均利用率" value={avgUtil.toFixed(1)} suffix="%" percent={avgUtil} />
-            <MetricCard icon={<MemoryStick size={15} className="text-ok" />} label="总显存" value={memoryRows.length ? formatBytes(totalMemUsed * 1024 * 1024) : '—'} suffix={memoryRows.length ? `/ ${formatBytes(totalMemTotal * 1024 * 1024)}` : undefined} />
-            <MetricCard icon={<Thermometer size={15} className={maxTemp > 80 ? 'text-bad' : maxTemp > 65 ? 'text-warn' : 'text-ok'} />} label="最高温度" value={maxTemp} suffix="°C" />
+            {/* AI Insight */}
+            {!gpuLoading && accelerators.length > 0 && (
+              <div data-onboarding-target="gpu-insight">
+                <AiInsightPanel page="gpu" context={aiContext} title="GPU 资源洞察" />
+              </div>
+            )}
+
+            {/* Overview metric cards */}
+            <div data-onboarding-target="gpu-stats" className="glass-card p-3">
+              <p className="text-sm font-medium mb-2">总览</p>
+              <div className="grid grid-cols-2 gap-2">
+                {gpuLoading ? (
+                  Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
+                ) : (
+                  <>
+                    <MetricCard icon={<Monitor size={15} className="text-warn" />} label="GPU 总数" value={totalGpu} suffix="块" />
+                    <MetricCard icon={<Activity size={15} className="text-muted" />} label="平均利用率" value={avgUtil.toFixed(1)} suffix="%" percent={avgUtil} />
+                    <MetricCard icon={<MemoryStick size={15} className="text-ok" />} label="总显存" value={memoryRows.length ? formatBytes(totalMemUsed * 1024 * 1024) : '—'} suffix={memoryRows.length ? `/ ${formatBytes(totalMemTotal * 1024 * 1024)}` : undefined} />
+                    <MetricCard icon={<Thermometer size={15} className={maxTemp > 80 ? 'text-bad' : maxTemp > 65 ? 'text-warn' : 'text-ok'} />} label="最高温度" value={maxTemp} suffix="°C" />
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* 驱动 / 机器元信息 */}
+            <div className="glass-card p-3 flex flex-col gap-1.5">
+              <p className="text-sm font-medium mb-2">元信息</p>
+              <div className="flex items-baseline justify-between gap-2 min-w-0">
+                <span className="text-meta text-muted shrink-0">驱动</span>
+                <span className="text-sm text-ink font-mono tnum truncate text-right">{driver}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 min-w-0">
+                <span className="text-meta text-muted shrink-0">机器</span>
+                <span className="text-sm text-ink font-mono tnum truncate text-right">{new Set(accelerators.map((card) => card.hostName)).size} 台</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 min-w-0">
+                <span className="text-meta text-muted shrink-0">最高温度</span>
+                <span className="text-sm text-ink font-mono tnum truncate text-right">{temps.length ? `${maxTemp}°C` : '—'}</span>
+              </div>
+            </div>
           </>
-        )}
-      </div>
+        }
+        main={
+          <>
+            {/* Error state */}
+            {gpuError && (
+              <StatusBanner onboardingTarget="gpu-error" actions={<Button variant="secondary" size="sm" onClick={() => refetchGpu()}>重试</Button>}>
+                GPU 数据加载失败：{(gpuError as any)?.message || '网络异常'}
+              </StatusBanner>
+            )}
 
-      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div data-ux="ux-gpu-phone-pick">
-          <Select
-            label="机器"
-            value={hostFilter}
-            placeholder="全部机器"
-            options={[{ value: '', label: '全部机器' }, ...hosts.map((host: any) => ({ value: host.id, label: `${host.name || host.id} · ${archLabel(host.hardware?.arch)} · ${host.accelerator_count ?? 0} 块` }))]}
-            onChange={(value) => { setFocus(null); setParams(value ? { host: value } : {}, { replace: true }) }}
-          />
-        </div>
-        <div data-ux="ux-gpu-focus">
-          <Select
-            label="卡片"
-            value={focus ?? ''}
-            placeholder="全部卡片"
-            options={[{ value: '', label: '全部卡片' }, ...cards.filter((card) => !card.empty).map((card) => ({ value: card.cardKey, label: `${card.hostName} #${card.index} ${card.name}` }))]}
-            onChange={(value) => setFocus(value || null)}
-          />
-        </div>
-        <div data-ux="ux-gpu-hot-sort">
-          <Select
-            label="排序"
-            value={hotFirst ? 'hot' : 'index'}
-            options={[{ value: 'hot', label: '最热优先' }, { value: 'index', label: '按序号' }]}
-            onChange={(value) => setHotFirst(value !== 'index')}
-          />
-        </div>
-      </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div data-ux="ux-gpu-phone-pick">
+                <Select
+                  label="机器"
+                  value={hostFilter}
+                  placeholder="全部机器"
+                  options={[{ value: '', label: '全部机器' }, ...hosts.map((host: any) => ({ value: host.id, label: `${host.name || host.id} · ${archLabel(host.hardware?.arch)} · ${host.accelerator_count ?? 0} 块` }))]}
+                  onChange={(value) => { setFocus(null); setParams(value ? { host: value } : {}, { replace: true }) }}
+                />
+              </div>
+              <div data-ux="ux-gpu-focus">
+                <Select
+                  label="卡片"
+                  value={focus ?? ''}
+                  placeholder="全部卡片"
+                  options={[{ value: '', label: '全部卡片' }, ...cards.filter((card) => !card.empty).map((card) => ({ value: card.cardKey, label: `${card.hostName} #${card.index} ${card.name}` }))]}
+                  onChange={(value) => setFocus(value || null)}
+                />
+              </div>
+              <div data-ux="ux-gpu-hot-sort">
+                <Select
+                  label="排序"
+                  value={hotFirst ? 'hot' : 'index'}
+                  options={[{ value: 'hot', label: '最热优先' }, { value: 'index', label: '按序号' }]}
+                  onChange={(value) => setHotFirst(value !== 'index')}
+                />
+              </div>
+            </div>
 
-      {/* Per-host accelerator cards */}
-      <div data-onboarding-target="gpu-cards" className="mb-6 space-y-6">
-        {hostGroups.map((group) => (
+            {/* Per-host accelerator cards */}
+            <div data-onboarding-target="gpu-cards" className="space-y-6">
+              {hostGroups.map((group) => (
         <section key={group.id}>
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
             <Link to={`/infra/host?machine=${encodeURIComponent(group.id)}`} className="text-sm font-semibold hover:underline">{group.cards[0]?.hostName}</Link>
@@ -359,15 +388,18 @@ export default function InfraGpu() {
           </div>
         </section>
         ))}
-      </div>
+            </div>
 
-      {/* No GPU fallback */}
-      {!gpuLoading && !gpuError && accelerators.length === 0 && (
-        <Card padding="lg" className="text-center">
-          <Monitor size={32} className="mx-auto text-muted/40 mb-2" />
-          <p data-ux="ux-gpu-empty-who" className="text-sm text-muted">这些机器没有上报加速器：{(hostFilter ? hosts.filter((host: any) => host.id === hostFilter) : hosts.filter((host: any) => !(host.accelerator_count > 0))).map((host: any) => host.name || host.id).join('、') || '当前没有机器采样'}</p>
-        </Card>
-      )}
+            {/* No GPU fallback */}
+            {!gpuLoading && !gpuError && accelerators.length === 0 && (
+              <Card padding="lg" className="text-center">
+                <Monitor size={32} className="mx-auto text-muted/40 mb-2" />
+                <p data-ux="ux-gpu-empty-who" className="text-sm text-muted">这些机器没有上报加速器：{(hostFilter ? hosts.filter((host: any) => host.id === hostFilter) : hosts.filter((host: any) => !(host.accelerator_count > 0))).map((host: any) => host.name || host.id).join('、') || '当前没有机器采样'}</p>
+              </Card>
+            )}
+          </>
+        }
+      />
     </>
   )
 }

@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Globe, Plus, Trash2, Server, Wifi, WifiOff, Monitor } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -84,16 +87,22 @@ export default function InfraProxy() {
   return (
     <>
       <InfraNav />
-      <PageHeader title="子域名反代" description="Nginx 反向代理映射管理" doc={{ section: 'infra', item: 3, label: '子域名文档' }}>
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="子域名反代" description="Nginx 反向代理映射管理" doc={{ section: 'infra', item: 3, label: '子域名文档' }}>
         <div className="flex items-center gap-2">
           <PageAiAssistant page="proxy" context={`反代映射: ${mappings.length} 个 (${enabledCount} 启用, ${disabledCount} 禁用), FRP 隧道 ${frpc?.running ?? 0}/${frpc?.total ?? 0} 运行, 反代容器 ${data?.container_running ? '运行中' : '停止'}, 远程主机 ${remoteHosts?.length ?? 0} 台\n映射列表:\n${mappings.slice(0, 20).map((m: any) => `  ${m.subdomain} → :${m.port} ${m.enabled !== false ? '✓' : '✗'} ${m.note || ''}`).join('\n')}${remoteHosts?.length ? '\n远程主机:\n' + remoteHosts.slice(0, 10).map((h: any) => `  ${h.hostname || h.name}: ${h.online !== false ? '在线' : '离线'}, 磁盘 ${Math.round(h.disk?.used_pct ?? 0)}%, 内存 ${Math.round(h.mem?.used_pct ?? 0)}%${h.nvidia?.count ? `, ${h.nvidia.count} GPU` : ''}`).join('\n') : ''}`} />
           <Button data-onboarding-target="proxy-create" size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 添加映射</Button>
         </div>
       </PageHeader>
+        }
+        main={
+          <>
 
       {/* AI Insight */}
       {!isLoading && data && (
-        <div data-onboarding-target="proxy-insight" className="mb-5">
+          <div data-onboarding-target="proxy-insight">
         <AiInsightPanel
           page="proxy"
           title="反代映射洞察"
@@ -103,7 +112,7 @@ export default function InfraProxy() {
       )}
 
       {/* FRP + Mapping stats */}
-      <div data-onboarding-target="proxy-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
+      <div data-onboarding-target="proxy-stats" className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <MetricCard
           icon={<Globe size={15} className="text-muted" />}
           label="映射总数"
@@ -131,13 +140,9 @@ export default function InfraProxy() {
 
       {/* FRP connection health */}
       {frpc && (
-        <Card data-onboarding-target="proxy-frp" padding="lg" className="mb-6">
+        <SectionHeader title="FRP 连接状态" onboardingTarget="proxy-frp" meta={<Badge variant={frpc.running ? 'ok' : 'bad'} dot>{frpc.running ? '正常' : '异常'}</Badge>}>
           <div className="flex items-center gap-2 mb-3">
             <Wifi size={16} className={frpc.running ? 'text-ok' : 'text-bad'} />
-            <h2 className="text-title font-semibold">FRP 连接状态</h2>
-            <Badge variant={frpc.running ? 'ok' : 'bad'} dot className="ml-auto">
-              {frpc.running ? '正常' : '异常'}
-            </Badge>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
             <div>
@@ -157,21 +162,22 @@ export default function InfraProxy() {
               <Badge variant={data?.container_running ? 'ok' : 'bad'} dot>{data?.container_running ? '运行' : '停止'}</Badge>
             </div>
           </div>
-        </Card>
+        </SectionHeader>
       )}
 
       {/* Proxy mapping table */}
-      <Card data-onboarding-target="proxy-table" padding="none" className="mb-6">
-        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-          <input
-            data-ux="ux-proxy-find"
-            value={mappingQuery}
-            onChange={(e) => setMappingQuery(e.target.value)}
-            placeholder="按主机、子域名或 Pod 筛选"
-            aria-label="筛选反代映射"
-            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
-          />
-        </div>
+      <FilterBar stats={[{ label: '映射', value: mappings.length }, { label: '启用', value: enabledCount }, { label: '禁用', value: disabledCount }, { label: 'FRP', value: `${frpc?.running ?? 0}/${frpc?.total ?? 0}` }]}>
+        <input
+          data-ux="ux-proxy-find"
+          value={mappingQuery}
+          onChange={(e) => setMappingQuery(e.target.value)}
+          placeholder="按主机、子域名或 Pod 筛选"
+          aria-label="筛选反代映射"
+          className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
+        />
+      </FilterBar>
+
+      <Card data-onboarding-target="proxy-table" padding="none">
         <DataTable
           columns={[
             { key: 'subdomain', title: '子域名', sortable: true, priority: 'primary', minWidth: 160, render: (r: any) => (
@@ -202,11 +208,9 @@ export default function InfraProxy() {
 
       {/* Remote hosts */}
       {remoteHosts && remoteHosts.length > 0 && (
-        <Card data-onboarding-target="proxy-remote" padding="lg" className="mb-6">
+        <SectionHeader title="远程主机" onboardingTarget="proxy-remote" meta={`${remoteHosts.length} 台`}>
           <div className="flex items-center gap-2 mb-4">
             <Server size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">远程主机</h2>
-            <Badge variant="muted">{remoteHosts.length} 台</Badge>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {remoteHosts.map((h: any, i: number) => (
@@ -271,8 +275,11 @@ export default function InfraProxy() {
               </div>
             ))}
           </div>
-        </Card>
+        </SectionHeader>
       )}
+          </>
+        }
+      />
 
       {/* Delete mapping confirm */}
       <ConfirmDialog

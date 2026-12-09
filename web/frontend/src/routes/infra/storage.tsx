@@ -2,6 +2,9 @@ import { motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { HardDrive, Plus, Trash2, Key, Eye, EyeOff, FolderOpen, Check, Copy } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { AiFormHelper } from '@/components/domain/AiFormHelper'
@@ -195,19 +198,25 @@ export default function InfraStorage() {
   return (
     <>
       <InfraNav />
-      <PageHeader title="对象存储" description="MinIO 存储桶与访问密钥管理" doc={{ section: 'infra', item: 1, label: '对象存储文档' }}>
-        <PageAiAssistant page="storage" context={buckets.length > 0 ? `存储桶: ${buckets.length} 个\n${buckets.map((b: any) => `  ${b.name ?? b} (${b.creation_date ?? b.created ?? '?'})`).join('\n')}` : '暂无存储桶'} />
-        <div className="flex gap-2">
-          {canManage && <>
-            <Button data-onboarding-target="storage-ensure" variant="secondary" size="sm" onClick={() => ensureMut.mutate()}>初始化</Button>
-            <Button data-onboarding-target="storage-create" size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 创建桶</Button>
-          </>}
-        </div>
-      </PageHeader>
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="对象存储" description="MinIO 存储桶与访问密钥管理" doc={{ section: 'infra', item: 1, label: '对象存储文档' }}>
+            <PageAiAssistant page="storage" context={buckets.length > 0 ? `存储桶: ${buckets.length} 个\n${buckets.map((b: any) => `  ${b.name ?? b} (${b.creation_date ?? b.created ?? '?'})`).join('\n')}` : '暂无存储桶'} />
+            <div className="flex gap-2">
+              {canManage && <>
+                <Button data-onboarding-target="storage-ensure" variant="secondary" size="sm" onClick={() => ensureMut.mutate()}>初始化</Button>
+                <Button data-onboarding-target="storage-create" size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 创建桶</Button>
+              </>}
+            </div>
+          </PageHeader>
+        }
+        main={
+          <>
 
       {/* AI Insight */}
       {!isLoading && data && (
-        <div data-onboarding-target="storage-insight" className="mb-5">
+        <div data-onboarding-target="storage-insight">
         <AiInsightPanel
           page="storage"
           title="存储洞察"
@@ -218,7 +227,7 @@ export default function InfraStorage() {
 
       {/* Status */}
       {data?.status && (
-        <div data-onboarding-target="storage-status" className="mb-4">
+        <div data-onboarding-target="storage-status">
           <Badge variant={data.status.ready ? 'ok' : data.status.deployed ? 'warn' : 'bad'} dot>
             MinIO {data.status.deployed ? (data.status.ready ? '运行中' : data.status.phase || '启动中') : '未部署'}
           </Badge>
@@ -227,8 +236,7 @@ export default function InfraStorage() {
 
       {/* In-cluster Endpoint */}
       {data?.status?.deployed && (
-        <Card data-onboarding-target="storage-endpoint-card" padding="lg" className="mb-6">
-          <h2 className="text-title font-semibold mb-3">Pod 内连接端点</h2>
+        <SectionHeader title="Pod 内连接端点" onboardingTarget="storage-endpoint-card">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-surface-2 border-line font-mono text-xs text-ink-2 max-w-full">
             <code className="select-all break-all min-w-0">{CLUSTER_ENDPOINT}</code>
             <button
@@ -241,16 +249,12 @@ export default function InfraStorage() {
               {endpointCopied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
             </button>
           </div>
-        </Card>
+        </SectionHeader>
       )}
 
       {/* Admin Credentials */}
       {data?.conf && (
-        <Card data-onboarding-target="storage-root" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <h2 className="text-title font-semibold">Root 凭证</h2>
-            <Badge variant="muted">仅管理员</Badge>
-          </div>
+        <SectionHeader title="Root 凭证" onboardingTarget="storage-root" meta={<Badge variant="muted">仅管理员</Badge>} collapsible defaultOpen={false}>
           <div className="space-y-3">
             <div className="flex items-center gap-3">
               <span className="text-xs text-muted w-16 shrink-0">Access Key</span>
@@ -261,22 +265,23 @@ export default function InfraStorage() {
               <MaskedSecret value={data.conf.secret} />
             </div>
           </div>
-        </Card>
+        </SectionHeader>
       )}
 
+      {/* 桶/密钥筛选行 */}
+      <FilterBar stats={[{ label: '桶', value: buckets.length }, { label: '密钥', value: data?.keys?.length ?? 0 }]}>
+        <input
+          data-ux="ux-storage-buckets"
+          value={bucketQuery}
+          onChange={(e) => setBucketQuery(e.target.value)}
+          placeholder="按名称筛选桶"
+          aria-label="按名称筛选桶"
+          className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
+        />
+      </FilterBar>
+
       {/* Buckets */}
-      <Card data-onboarding-target="storage-buckets" padding="lg" className="mb-6">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <h2 className="text-title font-semibold">存储桶</h2>
-          <input
-            data-ux="ux-storage-buckets"
-            value={bucketQuery}
-            onChange={(e) => setBucketQuery(e.target.value)}
-            placeholder="按名称筛选桶"
-            aria-label="按名称筛选桶"
-            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
-          />
-        </div>
+      <SectionHeader title="存储桶" onboardingTarget="storage-buckets" meta={`${visibleBuckets.length}/${buckets.length}`}>
         {visibleBuckets.length ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
             {visibleBuckets.map((b: any, i: number) => {
@@ -302,16 +307,13 @@ export default function InfraStorage() {
         ) : (
           <p className="text-sm text-muted">{buckets.length ? '没有匹配的桶' : '暂无桶'}</p>
         )}
-      </Card>
+      </SectionHeader>
 
       {/* Access Keys */}
-      <Card data-onboarding-target="storage-keys" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <h2 className="text-title font-semibold">访问密钥</h2>
-          {canManage && <Button data-onboarding-target="storage-key" size="sm" onClick={() => { setKeyFormOpen(true); if (bucketOptions.length && !keyBucket) setKeyBucket(bucketOptions[0].value) }}>
-            <Plus size={14} /> 发密钥
-          </Button>}
-        </div>
+      <SectionHeader title="访问密钥" onboardingTarget="storage-keys" meta={`${data?.keys?.length ?? 0} 个`}
+        actions={canManage && <Button data-onboarding-target="storage-key" size="sm" onClick={() => { setKeyFormOpen(true); if (bucketOptions.length && !keyBucket) setKeyBucket(bucketOptions[0].value) }}>
+          <Plus size={14} /> 发密钥
+        </Button>}>
 
         {/* Key creation form */}
         {keyFormOpen && (
@@ -382,17 +384,19 @@ export default function InfraStorage() {
         ) : (
           <p className="text-sm text-muted">暂无访问密钥，先建桶再发</p>
         )}
-      </Card>
+      </SectionHeader>
 
       {/* Python connection example */}
       {data?.status?.deployed && (
-        <Card data-onboarding-target="storage-example" padding="lg">
-          <h2 className="text-title font-semibold mb-3">Python 连接示例</h2>
-          <pre className="p-3 rounded-md bg-[#3a3329] text-[#d9d2c8] text-xs overflow-auto font-mono leading-relaxed">
+        <SectionHeader title="Python 连接示例" onboardingTarget="storage-example" collapsible defaultOpen={false}>
+          <pre className="p-3 rounded-md bg-[#3a3329] text-[#d9d2c8] text-xs whitespace-pre-wrap break-words font-mono leading-relaxed">
             <code>{PYTHON_EXAMPLE}</code>
           </pre>
-        </Card>
+        </SectionHeader>
       )}
+          </>
+        }
+      />
 
       {/* Delete bucket confirm */}
       <ConfirmDialog

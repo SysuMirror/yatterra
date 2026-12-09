@@ -37,7 +37,7 @@ export function GpuCard({ index, util, memUsed, memTotal, temp, name, ownMemUsed
   }
 
   return (
-    <div className="p-4 rounded-xl border-[0.5px] border-black/[0.06] bg-[var(--surface-1)] space-y-3 hover:shadow-[0_2px_12px_rgba(0,0,0,0.06)] active:scale-[0.98] transition-all duration-200">
+    <div className="p-4 rounded-md border border-line bg-surface-1 space-y-3 transition-colors duration-200">
       <div className="flex items-center justify-between">
         <span className="text-sm font-semibold">GPU {index}</span>
         <div className="flex items-center gap-2">
@@ -45,7 +45,7 @@ export function GpuCard({ index, util, memUsed, memTotal, temp, name, ownMemUsed
           <button
             onClick={handleAiAnalyze}
             disabled={aiLoading}
-            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-accent hover:bg-accent/10 disabled:opacity-40 transition-colors"
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-accent-link hover:bg-surface-2 disabled:opacity-40 transition-colors"
             title="AI 分析此 GPU"
           >
             {aiLoading ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
@@ -53,8 +53,8 @@ export function GpuCard({ index, util, memUsed, memTotal, temp, name, ownMemUsed
         </div>
       </div>
       {aiTip && (
-        <div className="p-2 rounded-lg bg-accent/5 border border-accent/10">
-          <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-accent"><Sparkles size={9} /> AI 建议</div>
+        <div className="p-2 rounded-md bg-surface-2 border border-line">
+          <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-muted"><Sparkles size={9} /> AI 建议</div>
           <MarkdownContent content={aiTip} size="xs" />
         </div>
       )}

@@ -6,6 +6,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Server, Cpu, HardDrive, Monitor, Info, HardDriveDownload, MemoryStick, Container, ChevronRight, Clock, Activity, WifiOff } from 'lucide-react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { MetricCard } from '@/components/domain/MetricCard'
@@ -28,6 +30,16 @@ import { piePalette, chartTooltip } from '@/lib/chartColors'
 
 function bytesRate(value: number | null) {
   return value == null ? '未上报' : `${formatBytes(value)}/s`
+}
+
+/** rail 内紧凑键值行 */
+function RailRow({ label, value, mono = true }: { label: string; value: React.ReactNode; mono?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 min-w-0">
+      <span className="text-meta text-muted shrink-0">{label}</span>
+      <span className={`text-sm text-ink truncate text-right ${mono ? 'font-mono tnum' : ''}`}>{value}</span>
+    </div>
+  )
 }
 
 export default function InfraHost() {
@@ -101,107 +113,83 @@ export default function InfraHost() {
       <>
         <InfraNav />
         <HostTabRow tab={tab} setParams={setParams} machine={machine} />
-        <PageHeader title={picked.name || picked.id} description={`${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || '处理器未上报'} · ${picked.hardware?.product || '机型未上报'}`} doc={{ section: 'infra', item: 0, label: '主机监控文档' }} />
-        <Link className="mb-4 inline-block text-xs text-accent-link" to="/infra/host">返回本机</Link>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <MetricCard icon={<Cpu size={18} />} label="负载 (1m)" value={vitals.load1 == null ? '—' : vitals.load1.toFixed(2)} />
-          <MetricCard icon={<MemoryStick size={18} />} label="内存" value={vitals.memPct == null ? '—' : Math.round(vitals.memPct)} suffix={vitals.memPct == null ? undefined : '%'} percent={vitals.memPct ?? undefined} />
-          <MetricCard icon={<HardDrive size={18} />} label="磁盘" value={vitals.disks.length} suffix="块" />
-          <MetricCard icon={<Clock size={18} />} label="运行时间" value={vitals.uptime ?? '—'} />
-        </div>
-        <Card padding="lg" className="mb-4">
-          <div className="flex items-center gap-2 mb-4">
-            <Info size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">系统信息</h2>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="space-y-1">
-              <p className="text-xs text-muted">CPU</p>
-              <p className="text-sm font-medium">{vitals.cores ?? '—'} 核 · 使用 {vitals.cpuPct == null ? '—' : `${vitals.cpuPct}%`}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted">内存</p>
-              <p className="text-sm font-medium">{vitals.memUsed ?? '—'} <span className="text-muted">/</span> {vitals.memTotal ?? '—'}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted">架构来源</p>
-              <p className="text-sm font-medium">{picked.hardware?.arch_source === 'probe' ? '本机采样' : '节点登记'}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted">运行时间</p>
-              <div className="flex items-center gap-1.5">
-                <Clock size={14} className="text-ok" />
-                <p className="text-sm font-medium">{vitals.uptime ?? '—'}</p>
+        <PageShell
+          archetype="detail"
+          header={
+            <PageHeader title={picked.name || picked.id} description={`${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || '处理器未上报'} · ${picked.hardware?.product || '机型未上报'}`} doc={{ section: 'infra', item: 0, label: '主机监控文档' }} />
+          }
+          rail={
+            <>
+              <Link className="glass-card p-3 text-xs text-accent-link" to="/infra/host">返回本机</Link>
+              <div className="glass-card p-3 flex flex-col gap-2">
+                <p className="text-sm font-medium mb-1">关键指标</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <MetricCard icon={<Cpu size={15} />} label="负载 (1m)" value={vitals.load1 == null ? '—' : vitals.load1.toFixed(2)} />
+                  <MetricCard icon={<MemoryStick size={15} />} label="内存" value={vitals.memPct == null ? '—' : Math.round(vitals.memPct)} suffix={vitals.memPct == null ? undefined : '%'} percent={vitals.memPct ?? undefined} />
+                  <MetricCard icon={<HardDrive size={15} />} label="磁盘" value={vitals.disks.length} suffix="块" />
+                  <MetricCard icon={<Clock size={15} />} label="运行时间" value={vitals.uptime ?? '—'} />
+                </div>
               </div>
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-line">
-            <p className="text-xs text-muted mb-2">负载均值</p>
-            <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
-              <div className="flex items-center gap-2"><span className="text-xs text-muted">1 min</span><Badge variant={(vitals.load1 ?? 0) > 4 ? 'warn' : 'ok'}>{loadBadge(vitals.load1)}</Badge></div>
-              <div className="flex items-center gap-2"><span className="text-xs text-muted">5 min</span><Badge variant={(vitals.load5 ?? 0) > 4 ? 'warn' : 'default'}>{loadBadge(vitals.load5)}</Badge></div>
-              <div className="flex items-center gap-2"><span className="text-xs text-muted">15 min</span><Badge variant={(vitals.load15 ?? 0) > 4 ? 'warn' : 'default'}>{loadBadge(vitals.load15)}</Badge></div>
-            </div>
-          </div>
-          {(vitals.swapUsed != null || vitals.swapTotal != null) && (
-            <div className="mt-3 pt-3 border-t border-line flex items-center gap-4">
-              <span className="text-xs text-muted">Swap</span>
-              <span className="text-sm font-medium">{vitals.swapUsed ?? '—'} <span className="text-muted">/</span> {vitals.swapTotal ?? '—'}</span>
-            </div>
-          )}
-          <div className="mt-3 pt-3 border-t border-line grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <p className="text-xs text-muted">驱动</p>
-              <p className="text-sm font-medium">{vitals.driver ?? '未上报'}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted">网络</p>
-              <p className="text-sm font-medium">下行 {bytesRate(vitals.netRx)} · 上行 {bytesRate(vitals.netTx)}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted">磁盘 IO</p>
-              <p className="text-sm font-medium">读 {bytesRate(vitals.diskRead)} · 写 {bytesRate(vitals.diskWrite)}</p>
-            </div>
-          </div>
-        </Card>
-        {(() => {
-          const series = hostHistorySeries(fleetHistory.data?.samples)
-          const hasSeries = (series.host_cpu?.length ?? 0) > 1 || (series.network?.rx_bytes_per_sec?.length ?? 0) > 1 || (series.disk?.read_bytes_per_sec?.length ?? 0) > 1
-          return hasSeries ? <div className="mb-4"><ClusterMetrics data={series} /></div> : null
-        })()}
-        <Card id="host-disks" padding="lg" className="mb-4">
-          <div className="flex items-center gap-2 mb-4">
-            <HardDriveDownload size={16} className="text-ok" />
-            <h2 className="text-title font-semibold">磁盘使用</h2>
-          </div>
-          {shownRemote.length ? (
-            <div className="space-y-4">
-              {shownRemote.map((disk, i) => {
-                const pct = disk.usedPct ?? 0
-                const color = disk.error ? 'bad' : pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'
-                return (
-                  <div key={`${disk.mount}-${i}`}>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <div className="flex items-center gap-2">
-                        <CodeChip code={disk.mount || '—'} />
-                        <span className="text-xs text-muted">{disk.error ? disk.error : `${disk.usedLabel ?? '—'} / ${disk.totalLabel ?? '—'}`}</span>
-                      </div>
-                      {!disk.error && disk.usedPct != null && <Badge variant={color}>{Math.round(pct)}%</Badge>}
-                    </div>
-                    {!disk.error && disk.usedPct != null && <Progress value={pct} size="sm" color={color} />}
+              <div className="glass-card p-3 flex flex-col gap-1.5">
+                <p className="text-sm font-medium mb-2">系统信息</p>
+                <RailRow label="CPU" value={`${vitals.cores ?? '—'} 核 · ${vitals.cpuPct == null ? '—' : `${vitals.cpuPct}%`}`} />
+                <RailRow label="内存" value={`${vitals.memUsed ?? '—'} / ${vitals.memTotal ?? '—'}`} />
+                <RailRow label="架构来源" value={picked.hardware?.arch_source === 'probe' ? '本机采样' : '节点登记'} mono={false} />
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-meta text-muted shrink-0">负载</span>
+                  <span className="ml-auto flex items-center gap-1.5">
+                    <Badge variant={(vitals.load1 ?? 0) > 4 ? 'warn' : 'ok'}>{loadBadge(vitals.load1)}</Badge>
+                    <Badge variant={(vitals.load5 ?? 0) > 4 ? 'warn' : 'default'}>{loadBadge(vitals.load5)}</Badge>
+                    <Badge variant={(vitals.load15 ?? 0) > 4 ? 'warn' : 'default'}>{loadBadge(vitals.load15)}</Badge>
+                  </span>
+                </div>
+                {(vitals.swapUsed != null || vitals.swapTotal != null) && (
+                  <RailRow label="Swap" value={`${vitals.swapUsed ?? '—'} / ${vitals.swapTotal ?? '—'}`} />
+                )}
+                <RailRow label="驱动" value={vitals.driver ?? '未上报'} mono={false} />
+                <RailRow label="网络" value={`↓ ${bytesRate(vitals.netRx)} · ↑ ${bytesRate(vitals.netTx)}`} />
+                <RailRow label="磁盘 IO" value={`读 ${bytesRate(vitals.diskRead)} · 写 ${bytesRate(vitals.diskWrite)}`} />
+              </div>
+            </>
+          }
+          main={
+            <>
+              {(() => {
+                const series = hostHistorySeries(fleetHistory.data?.samples)
+                const hasSeries = (series.host_cpu?.length ?? 0) > 1 || (series.network?.rx_bytes_per_sec?.length ?? 0) > 1 || (series.disk?.read_bytes_per_sec?.length ?? 0) > 1
+                return hasSeries ? <ClusterMetrics data={series} /> : null
+              })()}
+              <SectionHeader id="host-disks" title="磁盘使用" meta={`${shownRemote.length} 块`}>
+                {shownRemote.length ? (
+                  <div className="space-y-4">
+                    {shownRemote.map((disk, i) => {
+                      const pct = disk.usedPct ?? 0
+                      const color = disk.error ? 'bad' : pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'
+                      return (
+                        <div key={`${disk.mount}-${i}`}>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <CodeChip code={disk.mount || '—'} />
+                              <span className="text-xs text-muted">{disk.error ? disk.error : `${disk.usedLabel ?? '—'} / ${disk.totalLabel ?? '—'}`}</span>
+                            </div>
+                            {!disk.error && disk.usedPct != null && <Badge variant={color}>{Math.round(pct)}%</Badge>}
+                          </div>
+                          {!disk.error && disk.usedPct != null && <Progress value={pct} size="sm" color={color} />}
+                        </div>
+                      )
+                    })}
                   </div>
-                )
-              })}
-            </div>
-          ) : <p className="text-xs text-muted">没有磁盘采样</p>}
-        </Card>
-        <Card padding="lg">
-          <h2 className="mb-2 text-title font-semibold">加速器</h2>
-          {cards.length ? cards.map((card) => (
-            <p key={card.cardKey} className="text-sm">{card.name} · {card.util == null ? '利用率未上报' : `${card.util}%`} · {card.memTotalMiB == null ? (card.unified ? '统一内存' : '显存未上报') : `${Math.round(card.memUsedMiB ?? 0)} / ${Math.round(card.memTotalMiB)} MiB`}</p>
-          )) : <p className="text-sm text-muted">这台机器没有上报加速器</p>}
-          <Link className="mt-3 inline-block text-xs text-accent-link" to={`/infra/gpu?host=${encodeURIComponent(picked.id)}`}>在加速器页打开这台机器</Link>
-        </Card>
+                ) : <p className="text-xs text-muted">没有磁盘采样</p>}
+              </SectionHeader>
+              <SectionHeader title="加速器" meta={`${cards.length} 块`}>
+                {cards.length ? cards.map((card) => (
+                  <p key={card.cardKey} className="text-sm">{card.name} · {card.util == null ? '利用率未上报' : `${card.util}%`} · {card.memTotalMiB == null ? (card.unified ? '统一内存' : '显存未上报') : `${Math.round(card.memUsedMiB ?? 0)} / ${Math.round(card.memTotalMiB)} MiB`}</p>
+                )) : <p className="text-sm text-muted">这台机器没有上报加速器</p>}
+                <Link className="mt-3 inline-block text-xs text-accent-link" to={`/infra/gpu?host=${encodeURIComponent(picked.id)}`}>在加速器页打开这台机器</Link>
+              </SectionHeader>
+            </>
+          }
+        />
       </>
     )
   }
@@ -210,259 +198,210 @@ export default function InfraHost() {
     <>
       <InfraNav />
       <HostTabRow tab={tab} setParams={setParams} machine={machine} />
-      <PageHeader title="机器" description={picked ? `${picked.name || '本机'} · ${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || ''}` : '平台所在机器的健康与集群节点'} doc={{ section: 'infra', item: 0, label: '主机监控文档' }}>
-        <PageAiAssistant page="host" context={aiContext} />
-      </PageHeader>
-
-      {/* AI Insight */}
-      {!isLoading && host && (
-        <div data-onboarding-target="host-insight" className="mb-5">
-          <AiInsightPanel page="host" context={aiContext} title="主机健康洞察" />
-        </div>
-      )}
-
-      {hostError ? (
-        <StatusBanner className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchHost()}>重试</Button>}>
-          主机数据加载失败：{(hostError as any)?.message || '网络异常'}
-        </StatusBanner>
-      ) : isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} height={100} />)}
-        </div>
-      ) : (
-        <motion.div
-          data-onboarding-target="host-stats"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6"
-          initial="initial" animate="animate"
-          variants={{ animate: { transition: { staggerChildren: 0.06 } } }}
-        >
-          <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-            <MetricCard icon={<Cpu size={18} />} label="负载 (1m)" value={(host?.load?.load1 ?? 0).toFixed(2)} />
-          </motion.div>
-          <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-            <MetricCard icon={<MemoryStick size={18} />} label="内存" value={Math.round(host?.mem?.used_pct ?? 0)} suffix="%" percent={host?.mem?.used_pct} />
-          </motion.div>
-          <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-            <MetricCard icon={<HardDrive size={18} />} label="磁盘" value={disks.length} suffix="块" />
-          </motion.div>
-          <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-            <MetricCard icon={<Clock size={18} />} label="运行时间" value={uptimeH ?? '—'} />
-          </motion.div>
-        </motion.div>
-      )}
-
-      {/* System Info */}
-      <Card data-onboarding-target="host-info" padding="lg" className="mb-4">
-        <div className="flex items-center gap-2 mb-4">
-          <Info size={16} className="text-muted" />
-          <h2 className="text-title font-semibold">系统信息</h2>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="space-y-1">
-            <p className="text-xs text-muted">操作系统</p>
-            <p className="text-sm font-medium">{host?.kernel_os?.os_pretty ?? '-'}</p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-muted">内核版本</p>
-            <CodeChip code={host?.kernel_os?.release ?? '-'} />
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-muted">主机名 / 架构</p>
-            <p className="text-sm font-medium">{host?.kernel_os?.nodename ?? '-'} <span className="text-muted">/</span> {host?.kernel_os?.machine ?? '-'}</p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-muted">CPU 核数 / Pod 数</p>
-            <p className="text-sm font-medium">
-              {host?.cpu?.cores ?? '-'} 核
-              <span className="text-muted"> / </span>
-              {host?.pods?.count ?? '-'} 个
-              {host?.pods?.running != null && <span className="text-muted"> (运行 {host.pods.running})</span>}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-muted">运行时间</p>
-            <div className="flex items-center gap-1.5">
-              <Clock size={14} className="text-ok" />
-              <p className="text-sm font-medium">{typeof host?.uptime === 'string' ? host.uptime : host?.uptime?.human ?? '-'}</p>
+      <PageShell
+        archetype="detail"
+        header={
+          <PageHeader title="机器" description={picked ? `${picked.name || '本机'} · ${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || ''}` : '平台所在机器的健康与集群节点'} doc={{ section: 'infra', item: 0, label: '主机监控文档' }}>
+            <PageAiAssistant page="host" context={aiContext} />
+          </PageHeader>
+        }
+        rail={
+          <>
+            {/* 主机身份 + 关键资源 */}
+            <div className="glass-card p-3 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-sm font-semibold truncate">{host?.hostname ?? '本机'}</span>
+                <Badge variant={hostError ? 'bad' : 'ok'} dot>{hostError ? '采集失败' : '在线'}</Badge>
+              </div>
+              <RailRow label="主机名 / 架构" value={`${host?.kernel_os?.nodename ?? '-'} / ${host?.kernel_os?.machine ?? '-'}`} />
+              <RailRow label="CPU / Pod" value={`${host?.cpu?.cores ?? '-'} 核 / ${host?.pods?.count ?? '-'} 个`} />
+              <div className="flex items-baseline justify-between gap-2 pt-1">
+                <span className="text-meta text-muted shrink-0">负载</span>
+                <span className="ml-auto flex items-center gap-1.5">
+                  {host?.load && <>
+                    <Badge variant={host.load.load1 > 4 ? 'warn' : 'ok'}>{host.load.load1.toFixed(2)}</Badge>
+                    <Badge variant={host.load.load5 > 4 ? 'warn' : 'default'}>{host.load.load5.toFixed(2)}</Badge>
+                    <Badge variant={host.load.load15 > 4 ? 'warn' : 'default'}>{host.load.load15.toFixed(2)}</Badge>
+                  </>}
+                </span>
+              </div>
+              {host?.swap && <RailRow label="Swap" value={`${host.swap.used_h ?? '0 B'} / ${host.swap.total_h ?? '0 B'}`} />}
             </div>
-          </div>
-        </div>
-        {/* Load averages */}
-        {host?.load && (
-          <div className="mt-4 pt-3 border-t border-line">
-            <p className="text-xs text-muted mb-2">负载均值</p>
-            <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted">1 min</span>
-                <Badge variant={host.load.load1 > 4 ? 'warn' : 'ok'}>{host.load.load1.toFixed(2)}</Badge>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted">5 min</span>
-                <Badge variant={host.load.load5 > 4 ? 'warn' : 'default'}>{host.load.load5.toFixed(2)}</Badge>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted">15 min</span>
-                <Badge variant={host.load.load15 > 4 ? 'warn' : 'default'}>{host.load.load15.toFixed(2)}</Badge>
-              </div>
+
+            {/* 系统信息(压缩键值) */}
+            <div data-onboarding-target="host-info" className="glass-card p-3 flex flex-col gap-1.5">
+              <p className="text-sm font-medium mb-2">系统信息</p>
+              <RailRow label="操作系统" value={host?.kernel_os?.os_pretty ?? '-'} mono={false} />
+              <RailRow label="内核版本" value={host?.kernel_os?.release ?? '-'} />
+              <RailRow label="运行时间" value={typeof host?.uptime === 'string' ? host.uptime : host?.uptime?.human ?? '-'} mono={false} />
+              <RailRow label="运行中 Pod" value={host?.pods?.running ?? '-'} />
             </div>
-          </div>
-        )}
-        {/* Swap */}
-        {host?.swap && (
-          <div className="mt-3 pt-3 border-t border-line flex items-center gap-4">
-            <span className="text-xs text-muted">Swap</span>
-            <span className="text-sm font-medium">{host.swap.used_h ?? '0 B'} <span className="text-muted">/</span> {host.swap.total_h ?? '0 B'}</span>
-          </div>
-        )}
-      </Card>
 
-      {/* Infra Metrics — proper charts instead of raw JSON */}
-      {metrics && Object.keys(metrics).length > 0 && (
-        <div className="mb-6">
-          <h2 data-onboarding-target="host-metrics" className="text-title font-semibold mb-3">集群指标</h2>
-          <ClusterMetrics data={metrics as ClusterMetricsData} />
-        </div>
-      )}
-
-      {/* Disk Usage */}
-      {host?.disk?.length > 0 && (
-        <Card id="host-disks" data-onboarding-target="host-disks" padding="lg" className="mb-4 scroll-mt-24">
-          <div className="flex items-center gap-2 mb-4">
-            <HardDriveDownload size={16} className="text-ok" />
-            <h2 className="text-title font-semibold">磁盘使用</h2>
-          </div>
-          <div className="space-y-4">
-            {shownDisks.map((d: any, i: number) => {
-              const pct = d.used_pct ?? 0
-              const color = d.error ? 'bad' : pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'
-              return (
-                <div key={`${d.mount}-${i}`}>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <CodeChip code={d.mount} />
-                      <span className="text-xs text-muted">{d.error ? d.error : `${d.used_h} / ${d.total_h}`}</span>
+            {/* 磁盘使用(压缩) */}
+            {host?.disk?.length > 0 && (
+              <div id="host-disks" data-onboarding-target="host-disks" className="glass-card p-3 flex flex-col gap-2 scroll-mt-20">
+                <p className="text-sm font-medium mb-1">磁盘使用</p>
+                {shownDisks.map((d: any, i: number) => {
+                  const pct = d.used_pct ?? 0
+                  const color = d.error ? 'bad' : pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'
+                  return (
+                    <div key={`${d.mount}-${i}`}>
+                      <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                        <span className="text-muted font-mono truncate">{d.mount}</span>
+                        <span className="tnum shrink-0 text-muted">{d.error ? d.error : `${d.used_h} / ${d.total_h}`}</span>
+                      </div>
+                      {!d.error && <Progress value={pct} size="sm" color={color} />}
                     </div>
-                    {!d.error && <Badge variant={color}>{Math.round(pct)}%</Badge>}
-                  </div>
-                  {!d.error && <Progress value={pct} size="sm" color={color} />}
-                </div>
-              )
-            })}
-          </div>
-        </Card>
-      )}
+                  )
+                })}
+              </div>
+            )}
 
-      {/* K3s Nodes */}
-      {host?.k3s?.nodes?.length > 0 && (
-        <Card id="host-k3s" data-onboarding-target="host-k3s" padding="lg" className="mb-4 scroll-mt-24">
-          <div className="flex items-center gap-2 mb-4">
-            <Container size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">K3s 节点</h2>
-            <Badge variant="accent" className="ml-auto">{host.k3s.count} 节点</Badge>
-          </div>
-          <div className="space-y-3">
-            {host.k3s.nodes.map((n: any, i: number) => (
-              <div key={i} className="p-3 rounded-md bg-surface-2 space-y-2">
-                <div className="flex items-center gap-3">
-                  <span className="text-sm font-semibold">{n.name}</span>
-                  <Badge variant={n.ready === 'True' ? 'ok' : 'bad'} dot>{n.ready === 'True' ? 'Ready' : 'NotReady'}</Badge>
-                  <CodeChip code={n.version} className="ml-auto" />
+            {/* GPU 入口 */}
+            {host?.nvidia?.gpus?.length > 0 && (
+              <Link
+                data-onboarding-target="host-gpu"
+                to="/infra/gpu?host=local"
+                className="glass-card p-3 flex items-center gap-3 hover:bg-surface-2 active:bg-surface-2 transition-colors group min-w-0"
+              >
+                <div className="w-8 h-8 rounded-md bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
+                  <Monitor size={16} />
                 </div>
-                {n.conditions && (
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(n.conditions).map(([key, val]: [string, any]) => (
-                      <Badge key={key} variant={val === 'True' ? (key === 'Ready' ? 'ok' : 'muted') : 'bad'}>
-                        {key}: {String(val)}
-                      </Badge>
-                    ))}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold group-hover:text-ink transition-colors">GPU</span>
+                    <Badge variant="muted" className="text-[10px]">驱动 {host.nvidia.driver_version}</Badge>
                   </div>
+                  <p className="text-xs text-muted mt-0.5 truncate">{host.nvidia.gpus.length} 块本机加速器</p>
+                </div>
+                <ChevronRight size={14} className="text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
+              </Link>
+            )}
+
+            {/* FRP 连接 */}
+            {host?.frpc && (
+              <div data-onboarding-target="host-frp" className="glass-card p-3 flex flex-col gap-1.5">
+                <p className="text-sm font-medium">FRP 连接</p>
+                <RailRow label="运行中 / 总数" value={`${host.frpc.running} / ${host.frpc.total}`} />
+                <Progress value={host.frpc.total ? (host.frpc.running / host.frpc.total) * 100 : 0} size="sm" color={host.frpc.running === host.frpc.total ? 'ok' : 'warn'} />
+                <span className={`text-meta ${host.frpc.running === host.frpc.total ? 'text-ok' : 'text-warn'}`}>
+                  {host.frpc.running === host.frpc.total ? '全部在线' : `${host.frpc.total - host.frpc.running} 离线`}
+                </span>
+              </div>
+            )}
+
+            {/* AI Insight */}
+            {!isLoading && host && (
+              <div data-onboarding-target="host-insight">
+                <AiInsightPanel page="host" context={aiContext} title="主机健康洞察" />
+              </div>
+            )}
+          </>
+        }
+        main={
+          <>
+            {hostError && (
+              <StatusBanner actions={<Button variant="secondary" size="sm" onClick={() => refetchHost()}>重试</Button>}>
+                主机数据加载失败：{(hostError as any)?.message || '网络异常'}
+              </StatusBanner>
+            )}
+
+            {isLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} height={100} />)}
+              </div>
+            ) : (
+              <motion.div
+                data-onboarding-target="host-stats"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-4"
+                initial="initial" animate="animate"
+                variants={{ animate: { transition: { staggerChildren: 0.06 } } }}
+              >
+                <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
+                  <MetricCard icon={<Cpu size={18} />} label="负载 (1m)" value={(host?.load?.load1 ?? 0).toFixed(2)} />
+                </motion.div>
+                <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
+                  <MetricCard icon={<MemoryStick size={18} />} label="内存" value={Math.round(host?.mem?.used_pct ?? 0)} suffix="%" percent={host?.mem?.used_pct} />
+                </motion.div>
+                <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
+                  <MetricCard icon={<HardDrive size={18} />} label="磁盘" value={disks.length} suffix="块" />
+                </motion.div>
+                <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
+                  <MetricCard icon={<Clock size={18} />} label="运行时间" value={uptimeH ?? '—'} />
+                </motion.div>
+              </motion.div>
+            )}
+
+            {/* 集群指标 */}
+            {metrics && Object.keys(metrics).length > 0 && (
+              <div data-onboarding-target="host-metrics" id="host-metrics" className="scroll-mt-20">
+                <ClusterMetrics data={metrics as ClusterMetricsData} />
+              </div>
+            )}
+
+            {/* K3s 节点 */}
+            {host?.k3s?.nodes?.length > 0 && (
+              <SectionHeader id="host-k3s" title="K3s 节点" onboardingTarget="host-k3s" meta={`${host.k3s.count} 节点`} collapsible defaultOpen={false}>
+                <div className="space-y-3">
+                  {host.k3s.nodes.map((n: any, i: number) => (
+                    <div key={i} className="p-3 rounded-md bg-surface-2 space-y-2">
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-semibold">{n.name}</span>
+                        <Badge variant={n.ready === 'True' ? 'ok' : 'bad'} dot>{n.ready === 'True' ? 'Ready' : 'NotReady'}</Badge>
+                        <CodeChip code={n.version} className="ml-auto" />
+                      </div>
+                      {n.conditions && (
+                        <div className="flex flex-wrap gap-2">
+                          {Object.entries(n.conditions).map(([key, val]: [string, any]) => (
+                            <Badge key={key} variant={val === 'True' ? (key === 'Ready' ? 'ok' : 'muted') : 'bad'}>
+                              {key}: {String(val)}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </SectionHeader>
+            )}
+
+            {/* 其它机器 */}
+            <SectionHeader id="host-remote" title="其它机器" onboardingTarget="host-remote" meta={`${fleetHosts.filter((item: any) => item.id !== 'local').length + (remoteHosts ?? []).filter((rh: any) => !fleetHosts.some((item: any) => item.id === rh.name || item.name === rh.name)).length} 台`}>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+                {fleetHosts.filter((item: any) => item.id !== 'local').map((item: any) => {
+                  const cards = fleetCards([item]).filter((card) => !card.empty)
+                  const relay = (remoteHosts ?? []).find((rh: any) => rh.name === item.id || rh.name === item.name)
+                  const vllm = relay?.data?.vllm
+                  return (
+                    <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card p-4 block hover:bg-surface-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold">{item.name || item.id}</span>
+                        <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-muted">{archLabel(item.hardware?.arch)} · {item.hardware?.cpu_model || '处理器未上报'} · {item.hardware?.product || '机型未上报'}</p>
+                      <p className="mt-1 text-xs">{cards.length ? cards.map((card) => card.name).join('、') : '无加速器'}</p>
+                      {vllm != null && <p className="mt-1 text-xs text-muted">vLLM {vllm.healthy ? '在线' : '离线'}{vllm.model ? ` · ${vllm.model}` : ''}</p>}
+                    </Link>
+                  )
+                })}
+                {(remoteHosts ?? []).filter((rh: any) => !fleetHosts.some((item: any) => item.id === rh.name || item.name === rh.name)).map((rh: any) => (
+                  <Card key={rh.name} padding="lg">
+                    <div className="flex items-center gap-2">
+                      <Server size={16} className="text-muted" />
+                      <h3 className="text-sm font-semibold">{rh.name || rh.host}</h3>
+                      <Badge variant={rh.data?.error ? 'bad' : 'muted'} dot>{rh.data?.error ? '采集失败' : (rh.data?.kernel_os?.machine || '架构未知')}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-muted">{rh.desc || '不在集群采样里'}</p>
+                  </Card>
+                ))}
+                {fleetHosts.filter((item: any) => item.id !== 'local').length === 0 && (remoteHosts?.length ?? 0) === 0 && (
+                  <p className="text-sm text-muted">暂无其它机器</p>
                 )}
               </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {/* GPU — detail lives on /infra/gpu; here a link only */}
-      {host?.nvidia?.gpus?.length > 0 && (
-        <Link
-          data-onboarding-target="host-gpu"
-          to="/infra/gpu?host=local"
-          className="glass-card p-4 mb-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
-        >
-          <div className="w-10 h-10 rounded-md bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
-            <Monitor size={18} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold group-hover:text-ink transition-colors">GPU</span>
-              <Badge variant="muted" className="text-[10px]">驱动 {host.nvidia.driver_version}</Badge>
-            </div>
-            <p className="text-xs text-muted mt-0.5">{host.nvidia.gpus.length} 块本机加速器 · 3090 和 Spark 在加速器页按机器查看</p>
-          </div>
-          <ChevronRight size={16} className="text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
-        </Link>
-      )}
-
-      {/* FRP Connections */}
-      {host?.frpc && (
-        <Card data-onboarding-target="host-frp" padding="lg" className="mb-4">
-          <div className="flex items-center gap-2 mb-2">
-            <Activity size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">FRP 连接</h2>
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="space-y-1">
-              <p className="text-xs text-muted">运行中 / 总数</p>
-              <div className="flex items-center gap-2">
-                <span className="text-title font-semibold tnum">{host.frpc.running}</span>
-                <span className="text-muted">/</span>
-                <span className="text-title font-semibold tnum">{host.frpc.total}</span>
-              </div>
-            </div>
-            <div className="flex-1">
-              <Progress value={host.frpc.total ? (host.frpc.running / host.frpc.total) * 100 : 0} size="md" color={host.frpc.running === host.frpc.total ? 'ok' : 'warn'} showLabel />
-            </div>
-            <Badge variant={host.frpc.running === host.frpc.total ? 'ok' : 'warn'} dot>
-              {host.frpc.running === host.frpc.total ? '全部在线' : `${host.frpc.total - host.frpc.running} 离线`}
-            </Badge>
-          </div>
-        </Card>
-      )}
-
-      {/* Other machines live on their own page. This list only points at them. */}
-      <div id="host-remote" data-onboarding-target="host-remote" className="space-y-3 scroll-mt-24">
-        <h2 className="text-title font-semibold">其它机器</h2>
-        {fleetHosts.filter((item: any) => item.id !== 'local').map((item: any) => {
-          const cards = fleetCards([item]).filter((card) => !card.empty)
-          const relay = (remoteHosts ?? []).find((rh: any) => rh.name === item.id || rh.name === item.name)
-          const vllm = relay?.data?.vllm
-          return (
-            <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card p-4 block hover:bg-surface-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold">{item.name || item.id}</span>
-                <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
-              </div>
-              <p className="mt-1 text-xs text-muted">{archLabel(item.hardware?.arch)} · {item.hardware?.cpu_model || '处理器未上报'} · {item.hardware?.product || '机型未上报'}</p>
-              <p className="mt-1 text-xs">{cards.length ? cards.map((card) => card.name).join('、') : '无加速器'}</p>
-              {vllm != null && <p className="mt-1 text-xs text-muted">vLLM {vllm.healthy ? '在线' : '离线'}{vllm.model ? ` · ${vllm.model}` : ''}</p>}
-            </Link>
-          )
-        })}
-        {(remoteHosts ?? []).filter((rh: any) => !fleetHosts.some((item: any) => item.id === rh.name || item.name === rh.name)).map((rh: any) => (
-          <Card key={rh.name} padding="lg">
-            <div className="flex items-center gap-2">
-              <Server size={16} className="text-muted" />
-              <h3 className="text-title font-semibold">{rh.name || rh.host}</h3>
-              <Badge variant={rh.data?.error ? 'bad' : 'muted'} dot>{rh.data?.error ? '采集失败' : (rh.data?.kernel_os?.machine || '架构未知')}</Badge>
-            </div>
-            <p className="mt-1 text-xs text-muted">{rh.desc || '不在集群采样里'}</p>
-          </Card>
-        ))}
-        {fleetHosts.filter((item: any) => item.id !== 'local').length === 0 && (remoteHosts?.length ?? 0) === 0 && (
-          <Card padding="lg"><p className="text-sm text-muted">暂无其它机器</p></Card>
-        )}
-      </div>
+            </SectionHeader>
+          </>
+        }
+      />
     </>
   )
 }
@@ -633,20 +572,26 @@ function FleetCompare() {
     </>
   )
   return (
-    <>
-      <PageHeader title="机器对比" description={`${hosts.length} 台机器的曲线`} doc={{ section: 'infra', item: 0, label: '集群文档' }} actions={
+    <PageShell
+      archetype="list"
+      header={
+        <PageHeader title="机器对比" description={`${hosts.length} 台机器的曲线`} doc={{ section: 'infra', item: 0, label: '集群文档' }} actions={
+          <>
+            <PageAiAssistant page="fleet" context={aiContext} />
+          </>
+        } />
+      }
+      main={
         <>
-          <PageAiAssistant page="fleet" context={aiContext} />
-        </>
-      } />
-      {aiContext && <div data-onboarding-target="fleet-insight" className="mb-5"><AiInsightPanel page="fleet" context={aiContext} title="集群健康洞察" /></div>}
-      {!hosts.length ? (
+          {aiContext && <div data-onboarding-target="fleet-insight"><AiInsightPanel page="fleet" context={aiContext} title="集群健康洞察" /></div>}
+          {!hosts.length ? (
         <Card padding="lg">
           <EmptyState icon={<Server size={20} />} title="暂无节点数据" description="集群节点上报后这里会显示机器对比。" />
         </Card>
       ) : (
         <>
-          <div data-onboarding-target="fleet-hosts" className="mb-5 space-y-4">
+          {/* 机器卡: 双列吸收 */}
+          <div data-onboarding-target="fleet-hosts" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {hosts.map((active: any) => (
               <Card key={active.id}>
                 <div className="mb-2 flex items-center justify-between gap-2">
@@ -668,32 +613,39 @@ function FleetCompare() {
               </Card>
             ))}
           </div>
-          <div data-onboarding-target="fleet-charts" className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4 mb-5">
-            <FleetChart title="CPU 使用率" rows={metricRows('cpu')} keys={hostIds} unit="%" />
-            <FleetChart title="内存使用率" rows={metricRows('memory')} keys={hostIds} unit="%" />
-            <FleetChart title="系统负载" rows={metricRows('load')} keys={hostIds} />
-          </div>
-          <div className="mb-3 flex flex-wrap gap-1">
-            {FLEET_RANGES.map(r => (
-              <button data-onboarding-target="fleet-range" type="button" key={r} aria-pressed={range === r} onClick={() => setRange(r)} className={`px-2 py-1 text-xs rounded focus-visible:outline focus-visible:outline-2 ${range === r ? 'bg-accent-solid text-white' : 'bg-surface-2'}`}>{r}</button>
-            ))}
-          </div>
+
+          {/* 指标曲线(时间范围 + 三张主机级图) */}
+          <SectionHeader title="指标曲线" meta={`${hosts.length} 台 · ${range}`}>
+            <div className="mb-3 flex flex-wrap gap-1">
+              {FLEET_RANGES.map(r => (
+                <button data-onboarding-target="fleet-range" type="button" key={r} aria-pressed={range === r} onClick={() => setRange(r)} className={`px-2 py-1 text-xs rounded focus-visible:outline focus-visible:outline-2 ${range === r ? 'bg-accent-solid text-white' : 'bg-surface-2'}`}>{r}</button>
+              ))}
+            </div>
+            <div data-onboarding-target="fleet-charts" className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4">
+              <FleetChart title="CPU 使用率" rows={metricRows('cpu')} keys={hostIds} unit="%" />
+              <FleetChart title="内存使用率" rows={metricRows('memory')} keys={hostIds} unit="%" />
+              <FleetChart title="系统负载" rows={metricRows('load')} keys={hostIds} />
+            </div>
+          </SectionHeader>
+
+          {/* 每机器加速器曲线: 默认收起 */}
           {histories.isError ? <Card><WifiOff size={16} className="inline mr-2 text-bad" />历史数据加载失败</Card> : hosts.map((host: any) => {
             const block = gpuBlock(host.id)
-            if (!block.samples.length) return <Card key={host.id} className="mb-4"><span className="text-sm text-muted">{host.name || host.id} 该范围暂无历史数据</span></Card>
+            if (!block.samples.length) return null
             return (
-              <div key={host.id} className="mb-6">
-                <b className="mb-3 block text-sm">{host.name || host.id} 加速器曲线</b>
+              <SectionHeader key={host.id} title={`${host.name || host.id} 加速器曲线`} meta={`${block.gpuIds.length} 卡`} collapsible defaultOpen={false}>
                 <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4">
                   <FleetChart title="GPU 利用率" rows={block.gpuRows('utilization_pct')} keys={block.gpuIds} unit="%" />
                   <FleetChart title="GPU 显存使用" rows={block.gpuRows('memory_used_bytes')} keys={block.gpuIds} unit=" GiB" />
                   <FleetChart title="GPU 温度" rows={block.gpuRows('temperature_c')} keys={block.gpuIds} unit="°C" />
                 </div>
-              </div>
+              </SectionHeader>
             )
           })}
         </>
       )}
-    </>
+          </>
+        }
+      />
   )
 }

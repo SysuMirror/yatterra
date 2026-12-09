@@ -3,6 +3,9 @@ import { motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Database, Plus, Trash2, Shield, Link2, Copy, Globe, Server, Terminal } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { AiFormHelper } from '@/components/domain/AiFormHelper'
@@ -224,19 +227,25 @@ export default function InfraDatabases() {
   return (
     <>
       <InfraNav />
-      <PageHeader title="数据库" description="MySQL / Redis / Qdrant / PostgreSQL / ClickHouse / Kafka 服务与凭证" doc={{ section: 'infra', item: 2, label: '数据库文档' }}>
-        <PageAiAssistant page="databases" context={mergedData?.creds?.length > 0 ? `数据库凭证: ${mergedData.creds.length} 个\n${Object.entries(credsByService).map(([svc, list]: [string, any[]]) => `  ${svc}: ${list.length} 个 (${list.map((c: any) => c.group ?? c.name).join(', ')})`).join('\n')}` : '暂无数据库凭证'} />
-        <div className="flex gap-2">
-          {canManage && <>
-            <Button data-onboarding-target="db-ensure" variant="secondary" size="sm" onClick={() => ensureMut.mutate()}>初始化</Button>
-            <Button data-onboarding-target="db-create" size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 创建凭证</Button>
-          </>}
-        </div>
-      </PageHeader>
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="数据库" description="MySQL / Redis / Qdrant / PostgreSQL / ClickHouse / Kafka 服务与凭证" doc={{ section: 'infra', item: 2, label: '数据库文档' }}>
+            <PageAiAssistant page="databases" context={mergedData?.creds?.length > 0 ? `数据库凭证: ${mergedData.creds.length} 个\n${Object.entries(credsByService).map(([svc, list]: [string, any[]]) => `  ${svc}: ${list.length} 个 (${list.map((c: any) => c.group ?? c.name).join(', ')})`).join('\n')}` : '暂无数据库凭证'} />
+            <div className="flex gap-2">
+              {canManage && <>
+                <Button data-onboarding-target="db-ensure" variant="secondary" size="sm" onClick={() => ensureMut.mutate()}>初始化</Button>
+                <Button data-onboarding-target="db-create" size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 创建凭证</Button>
+              </>}
+            </div>
+          </PageHeader>
+        }
+        main={
+          <>
 
       {/* AI Insight */}
       {!isLoading && mergedData && (
-        <div data-onboarding-target="db-insight" className="mb-5">
+        <div data-onboarding-target="db-insight">
         <AiInsightPanel
           page="databases"
           title="数据库洞察"
@@ -245,19 +254,19 @@ export default function InfraDatabases() {
         </div>
       )}
 
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <FilterBar stats={[{ label: '服务', value: dbServices.length }, { label: '凭证', value: mergedData?.creds?.length ?? 0 }]}>
         <input
           data-ux="ux-db-find"
           value={dbQuery}
           onChange={(e) => setDbQuery(e.target.value)}
           placeholder="按名称筛选服务"
           aria-label="按名称筛选数据库服务"
-          className="h-8 w-full max-w-xs rounded-md border border-black/10 bg-transparent px-2 text-xs"
+          className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
         />
-      </div>
+      </FilterBar>
 
       {/* Service Status */}
-      <div data-onboarding-target="db-status" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-6">
+      <div data-onboarding-target="db-status" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         {visibleServices.length === 0 && <p className="text-sm text-muted col-span-full">没有匹配的服务</p>}
         {visibleServices.map((svc) => {
           const info = mergedData?.status?.[svc]
@@ -284,16 +293,18 @@ export default function InfraDatabases() {
         })}
       </div>
 
-      {/* In-cluster endpoints */}
+      {/* 连接端点: in-cluster + frp 双栏 */}
       {anyReady && (
-        <Card data-onboarding-target="db-incluster" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <Globe size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">Pod 内端点</h2>
-            <Badge variant="muted" className="ml-1">in-cluster</Badge>
-          </div>
-          <p className="text-xs text-muted mb-3">组内连接信息，pod 经内网访问</p>
-          <div className="space-y-2">
+        <SectionHeader title="连接端点" meta="in-cluster · frp 隧道">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div data-onboarding-target="db-incluster" className="min-w-0">
+            <div className="flex items-center gap-2 mb-3">
+              <Globe size={16} className="text-muted" />
+              <p className="text-sm font-medium">Pod 内端点</p>
+              <Badge variant="muted">in-cluster</Badge>
+            </div>
+            <p className="text-xs text-muted mb-3">组内连接信息，pod 经内网访问</p>
+            <div className="space-y-2">
             {INCLUSTER_ENDPOINTS.map((ep) => (
               <div key={ep.label} className="flex items-center gap-3">
                 <span className="text-xs text-muted w-20 flex-shrink-0 font-semibold">{ep.label}</span>
@@ -303,20 +314,16 @@ export default function InfraDatabases() {
                 </Button>
               </div>
             ))}
+            </div>
           </div>
-        </Card>
-      )}
-
-      {/* FRP tunnel endpoints */}
-      {anyReady && (
-        <Card data-onboarding-target="db-frp" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <Server size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">{PUBLIC_HOST} 本机端点</h2>
-            <Badge variant="muted" className="ml-1">frp 隧道</Badge>
-          </div>
-          <p className="text-xs text-muted mb-3">仅 {PUBLIC_HOST} 上的应用可连(127.0.0.1)，公网不可达</p>
-          <div className="space-y-2">
+          <div data-onboarding-target="db-frp" className="min-w-0">
+            <div className="flex items-center gap-2 mb-3">
+              <Server size={16} className="text-muted" />
+              <p className="text-sm font-medium">{PUBLIC_HOST} 本机端点</p>
+              <Badge variant="muted">frp 隧道</Badge>
+            </div>
+            <p className="text-xs text-muted mb-3">仅 {PUBLIC_HOST} 上的应用可连(127.0.0.1)，公网不可达</p>
+            <div className="space-y-2">
             {FRP_ENDPOINTS.map((ep) => (
               <div key={ep.label} className="flex items-center gap-3">
                 <span className="text-xs text-muted w-20 flex-shrink-0 font-semibold">{ep.label}</span>
@@ -326,18 +333,15 @@ export default function InfraDatabases() {
                 </Button>
               </div>
             ))}
+            </div>
           </div>
-        </Card>
+          </div>
+        </SectionHeader>
       )}
 
       {/* Root credentials (admin only) */}
       {anyReady && canManage && mergedData?.conf && (
-        <Card data-onboarding-target="db-root" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <Shield size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">Root 凭证</h2>
-            <Badge variant="warn" className="ml-1">仅管理员</Badge>
-          </div>
+        <SectionHeader title="Root 凭证" onboardingTarget="db-root" meta={<Badge variant="warn">仅管理员</Badge>} collapsible defaultOpen={false}>
           <p className="text-xs text-muted mb-3">排障用，请勿分享</p>
           <div className="space-y-2">
             {mergedData.conf.mysql_root_password && (
@@ -386,20 +390,16 @@ export default function InfraDatabases() {
               </div>
             )}
           </div>
-        </Card>
+        </SectionHeader>
       )}
 
       {/* Connection examples */}
       {anyReady && (
-        <Card data-onboarding-target="db-examples" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <Terminal size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">连接示例</h2>
-          </div>
-          <pre className="bg-[var(--surface-4)] text-[var(--ink)] p-3 rounded-lg text-xs overflow-auto">
+        <SectionHeader title="连接示例" onboardingTarget="db-examples" meta="Python" collapsible defaultOpen={false}>
+          <pre className="bg-[var(--surface-4)] text-[var(--ink)] p-3 rounded-md text-xs whitespace-pre-wrap break-words">
             <code>{CONN_EXAMPLE}</code>
           </pre>
-        </Card>
+        </SectionHeader>
       )}
 
       {/* Credentials grouped by service */}
@@ -413,7 +413,7 @@ export default function InfraDatabases() {
                 {creds.map((c: any) => {
                   const credConnStr = buildConnStr(svc, c, mergedData?.conf)
                   return (
-                    <div key={c.id} className="flex items-center gap-3 p-3 rounded-xl hover:bg-black/[0.02]">
+                    <div key={c.id} className="flex items-center gap-3 p-3 rounded-md hover:bg-surface-2">
                       <Shield size={14} className="text-muted" />
                       <div className="flex flex-col gap-0.5 min-w-0">
                         <div className="flex items-center gap-2">
@@ -452,7 +452,7 @@ export default function InfraDatabases() {
             <Disclosure key={svc} title={`${svc} 凭证 (${creds.length})`} defaultOpen>
               <div className="space-y-2 -mx-4 -mb-3">
                 {creds.map((c: any) => (
-                  <div key={c.id} className="flex items-center gap-3 p-3 rounded-xl hover:bg-black/[0.02]">
+                  <div key={c.id} className="flex items-center gap-3 p-3 rounded-md hover:bg-surface-2">
                     <Shield size={14} className="text-muted" />
                     <CodeChip code={c.username || c.user || c.id} />
                     {c.label && <Badge variant="muted">{c.label}</Badge>}
@@ -473,6 +473,10 @@ export default function InfraDatabases() {
           </Card>
         )}
       </div>
+
+          </>
+        }
+      />
 
       {/* Delete cred confirm */}
       <ConfirmDialog
