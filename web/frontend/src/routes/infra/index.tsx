@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Server, MemoryStick, Monitor, Database, Globe, ChevronRight, Activity, HardDriveDownload } from 'lucide-react'
+import { Server, MemoryStick, Monitor, Database, Globe, ChevronRight, Activity, HardDriveDownload, Thermometer, Cpu as CpuIcon } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -86,13 +86,48 @@ export default function InfraOverview() {
 
   const hosts = (fleet?.hosts ?? [])
 
+  // ── 集群口径: fleet 全机器 + k3s 就绪态 ──
+  const k3sNodes: any[] = host?.k3s?.nodes ?? []
+  const k3sReady = k3sNodes.filter((n: any) => n.ready === 'True').length
+  const totalCores = hosts.reduce((s: number, h: any) => s + (h.data?.cpu?.count ?? 0), 0)
+  const totalMemUsed = hosts.reduce((s: number, h: any) => s + (h.data?.memory?.used_bytes ?? 0), 0)
+  const totalMem = hosts.reduce((s: number, h: any) => s + (h.data?.memory?.total_bytes ?? 0), 0)
+  const fleetMemPct = totalMem ? Math.round((totalMemUsed / totalMem) * 100) : 0
+  const offlineOrStale = hosts.filter((h: any) => h.status !== 'online' || h.stale).length
+  // 机器名↔k3s 节点名对齐(gpu4090↔wz8 用本机 nodename; spark↔spark-b973 前缀)
+  const k3sNodeFor = (h: any) => {
+    const k3sName = h.id === 'local' ? String(host?.hostname ?? '').toLowerCase() : String(h.name || h.id || '').toLowerCase()
+    return k3sNodes.find((n: any) => {
+      const k = String(n.name ?? '').toLowerCase()
+      return k === k3sName || k.startsWith(k3sName) || k3sName.startsWith(k)
+    }) ?? null
+  }
+  // 加速器按机器分组(每行: 机器 · 块数 · 平均利用率 · 峰值温度)
+  const accGroups = new Map<string, { host: any; cards: typeof accelCards }>()
+  accelCards.forEach((card) => {
+    const key = String(card.hostId)
+    const g = accGroups.get(key) ?? { host: hosts.find((h: any) => String(h.id) === key), cards: [] as typeof accelCards }
+    g.cards.push(card)
+    accGroups.set(key, g)
+  })
+  const accRows = [...accGroups.values()].map((g) => ({
+    host: g.host,
+    name: g.host?.name || g.host?.id || '未知机器',
+    count: g.cards.length,
+    model: g.cards[0]?.name ?? '',
+    avgUtil: g.cards.filter((c) => c.util != null).length
+      ? Math.round(g.cards.reduce((s, c) => s + (c.util ?? 0), 0) / g.cards.filter((c) => c.util != null).length)
+      : null,
+    maxTemp: g.cards.reduce((m, c) => Math.max(m, c.temp ?? 0), 0) || null,
+  }))
+
   return (
     <>
       <InfraNav />
       <PageShell
         archetype="hub-right"
         header={
-          <PageHeader title="基础设施" description="查看每台机器的架构与硬件，进入机器、加速器或平台服务" doc={{ section: 'infra', item: 0, label: '基础设施文档' }}>
+          <PageHeader title="基础设施" description="集群节点、机器与加速器健康总览" doc={{ section: 'infra', item: 0, label: '基础设施文档' }}>
             <PageAiAssistant page="infra" context={host ? `基础设施概览: 主机 ${host.hostname ?? '?'}, CPU ${host.cpu?.cores ?? '?'}核, 内存 ${(host.mem?.used_pct ?? 0).toFixed(1)}%, 磁盘 ${diskSummary || '无'}, GPU ${host.nvidia?.count ?? 0}块, K3s ${host.k3s?.count ?? 0}节点, 存储桶 ${storage?.buckets?.length ?? 0}个, 代理映射 ${proxyMappings.length}条${liveCtx}` : '暂无基础设施数据'} />
           </PageHeader>
         }
@@ -113,7 +148,7 @@ export default function InfraOverview() {
             <div className="glass-card p-3">
               <p className="text-sm font-medium mb-2">服务状态</p>
               <div className="flex flex-col gap-1.5">
-                <RailStatusRow to="/infra/host" label="本机" ok={!!host} value={host?.kernel_os?.nodename ?? '—'} />
+                <RailStatusRow to="/infra/host" label="本机" ok={!!host} value={`${k3sReady}/${k3sNodes.length} 节点就绪`} />
                 <RailStatusRow to="/infra/storage" label="存储" ok={storageOk} value={`${storage?.buckets?.length ?? 0} 桶`} />
                 <RailStatusRow to="/infra/databases" label="数据库" ok={databasesOk} value={`${(databases?.creds?.length ?? 0) + (clickhouse?.creds?.length ?? 0) + (kafka?.creds?.length ?? 0)} 凭证`} />
                 <RailStatusRow to="/infra/proxy" label="子域名" ok={proxyOk} value={`${proxyMappings.length} 映射`} />
@@ -130,65 +165,95 @@ export default function InfraOverview() {
               </section>
             )}
 
-            {/* 本机平台 */}
+            {/* 集群总量与健康 —— fleet 全机器口径 */}
             <section data-onboarding-target="infra-stats" data-ux="ux-infra-local-fold" className="glass-card @container p-3">
-              <p className="text-sm font-medium mb-2">本机平台</p>
+              <p className="text-sm font-medium mb-2">集群</p>
               <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                 {isLoading ? (
                   Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
                 ) : (
                   <>
-                    <MetricCard icon={<Activity size={15} />} label="负载 (1m)" value={(host?.load?.load1 ?? 0).toFixed(2)} />
-                    <MetricCard icon={<MemoryStick size={15} />} label="内存" value={Math.round(host?.mem?.used_pct ?? 0)} suffix="%" percent={host?.mem?.used_pct} />
-                    <MetricCard icon={<Monitor size={15} />} label="本机 GPU" value={host?.nvidia?.count ?? 0} suffix="块" />
-                    <MetricCard icon={<Server size={15} />} label="K3s 节点" value={host?.k3s?.count ?? 0} />
+                    <MetricCard icon={<Server size={15} />} label="节点在线" value={k3sReady} suffix={`/ ${k3sNodes.length}`} color={k3sReady === k3sNodes.length && k3sNodes.length > 0 ? 'ok' : 'bad'} />
+                    <MetricCard icon={<Activity size={15} />} label="总算力" value={totalCores} suffix="核" />
+                    <MetricCard icon={<MemoryStick size={15} />} label="总内存" value={fleetMemPct} suffix="%" percent={fleetMemPct} />
+                    <MetricCard icon={<Monitor size={15} />} label="加速器" value={accelCards.length} suffix={`块 · 均 ${fleetAvgUtil}%`} />
                   </>
                 )}
               </div>
+              {offlineOrStale > 0 && (
+                <p className="mt-2 text-meta text-warn">{offlineOrStale} 台机器离线或采样过期</p>
+              )}
             </section>
           </>
         }
         main={
           <>
-            <SectionHeader title="机器" meta={`${hosts.length} 台`}>
+            <SectionHeader title="机器" meta={`${hosts.length} 台 · ${k3sReady}/${k3sNodes.length} 在集群`}>
               {hosts.length === 0 && <p className="text-sm text-muted">还没有机器采样</p>}
               <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
                 {hosts.map((item: any) => {
                   const own = machineCards.filter((card) => card.hostId === item.id && !card.empty)
                   const data = item.data ?? {}
                   const diskList = Array.isArray(data.disks) ? data.disks : []
+                  const node = k3sNodeFor(item)
+                  const inCluster = !!node
+                  const memPct = Math.round(data.memory?.usage_pct ?? 0)
+                  const cpuPct = Math.round(data.cpu?.usage_pct ?? 0)
                   return (
                     <Link key={item.id} to={`/infra/host?machine=${encodeURIComponent(item.id)}`} className="glass-card p-4 hover:bg-surface-2 min-w-0">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm">{item.name || item.id}</span>
-                        <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
+                        <span className="font-semibold text-sm flex items-center gap-1.5 min-w-0">
+                          {item.name || item.id}
+                          {inCluster && node.name !== (item.name || item.id) && <span className="text-meta text-muted font-mono truncate">({node.name})</span>}
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          {inCluster && <Badge variant={node.ready === 'True' ? 'ok' : 'bad'} dot>k3s</Badge>}
+                          <Badge variant={item.status === 'online' && !item.stale ? 'ok' : 'warn'} dot>{item.status || '未知'}</Badge>
+                        </span>
                       </div>
                       <p className="mt-1 text-xs text-muted truncate">{archLabel(item.hardware?.arch)}{item.hardware?.cpu_model ? ` · ${item.hardware.cpu_model}` : ''}</p>
-                      <p className="mt-1 text-xs text-muted">CPU {data.cpu?.usage_pct ?? '—'}% · 内存 {data.memory?.usage_pct ?? '—'}%{diskList.length ? ` · ${diskList.length} 块盘` : ''} · {own.length ? own.map((card) => card.name).join('、') : '无加速器'}</p>
+                      <div className="mt-2 flex items-center gap-3 text-xs">
+                        <span className="flex items-center gap-1 min-w-0"><CpuIcon size={12} className="text-muted flex-shrink-0" /><span className="tnum font-mono">{data.cpu?.count ?? '—'}核</span><span className="tnum font-mono" style={{ color: cpuPct > 80 ? 'var(--bad-fg)' : cpuPct > 60 ? 'var(--warn-fg)' : undefined }}>{cpuPct}%</span></span>
+                        <span className="flex items-center gap-1 min-w-0"><MemoryStick size={12} className="text-muted flex-shrink-0" /><span className="tnum font-mono" style={{ color: memPct > 90 ? 'var(--bad-fg)' : memPct > 80 ? 'var(--warn-fg)' : undefined }}>{memPct}%</span></span>
+                        {own.length > 0 && <span className="flex items-center gap-1 min-w-0"><Monitor size={12} className="text-muted flex-shrink-0" /><span className="tnum font-mono">{own.length}</span></span>}
+                      </div>
+                      {own.length > 0 && <p className="mt-1 text-xs text-muted truncate">{own[0]?.name}{own.length > 1 ? ` ×${own.length}` : ''} · {diskList.length ? `${diskList.length} 块盘` : ''}</p>}
                     </Link>
                   )
                 })}
               </div>
             </SectionHeader>
 
-            {accelCards.length > 0 && (
-              <Link
-                data-onboarding-target="infra-gpu"
-                to="/infra/gpu"
-                className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
-              >
-                <div className="w-10 h-10 rounded-md bg-warn/10 flex items-center justify-center text-warn flex-shrink-0">
-                  <Monitor size={18} />
+            {accRows.length > 0 && (
+              <SectionHeader title="加速器" onboardingTarget="infra-gpu" meta={`${accelCards.length} 块 · 平均利用率 ${fleetAvgUtil}%`}>
+                <div className="flex flex-col gap-2">
+                  {accRows.map((row) => (
+                    <Link
+                      key={row.name}
+                      to="/infra/gpu"
+                      className="flex items-center gap-3 rounded-md border border-line bg-surface-2 px-3 py-2.5 hover:bg-surface-3 min-w-0 transition-colors group"
+                    >
+                      <Monitor size={15} className="text-muted flex-shrink-0" />
+                      <span className="text-sm font-medium flex-shrink-0">{row.name}</span>
+                      <span className="text-meta text-muted truncate hidden sm:inline min-w-0">{row.model}</span>
+                      <span className="ml-auto flex items-center gap-3 flex-shrink-0">
+                        <span className="text-xs text-muted tnum font-mono">{row.count} 块</span>
+                        {row.avgUtil != null && (
+                          <span className="text-sm tnum font-mono" style={{ color: row.avgUtil > 90 ? 'var(--bad-fg)' : row.avgUtil > 70 ? 'var(--warn-fg)' : undefined }}>
+                            {row.avgUtil}%
+                          </span>
+                        )}
+                        {row.maxTemp != null && row.maxTemp > 0 && (
+                          <span className="text-xs tnum font-mono flex items-center gap-1" style={{ color: row.maxTemp > 88 ? 'var(--bad-fg)' : row.maxTemp > 80 ? 'var(--warn-fg)' : 'var(--muted-foreground)' }}>
+                            <Thermometer size={12} />{Math.round(row.maxTemp)}°
+                          </span>
+                        )}
+                        <ChevronRight size={14} className="text-muted/40 group-hover:text-muted transition-colors" />
+                      </span>
+                    </Link>
+                  ))}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold group-hover:text-ink transition-colors">加速器</span>
-                    <Badge variant="muted" className="text-[10px]">{accelCards.length} 块</Badge>
-                  </div>
-                  <p className="text-xs text-muted mt-0.5">平均利用率 {fleetAvgUtil}%</p>
-                </div>
-                <ChevronRight size={16} className="text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
-              </Link>
+              </SectionHeader>
             )}
 
             {/* 平台服务 */}
