@@ -354,12 +354,13 @@ export default function Profile() {
           </SectionHeader>
 
           {/* Account Security Check */}
-          <SectionHeader title="账户安全体检" onboardingTarget="profile-security" meta="基于你当前的账户状态，让 AI 现场给出安全评估与改进建议。" actions={
+          <SectionHeader title="账户安全体检" onboardingTarget="profile-security" actions={
             <Button data-onboarding-target="profile-security-run" variant="secondary" size="sm" onClick={handleSecurityCheck} disabled={secBusy}>
               {secBusy ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
               {secBusy ? '体检中…' : '开始体检'}
             </Button>
           }>
+            <p className="mb-3 text-sm text-muted">基于你当前的账户状态，让 AI 现场给出安全评估与改进建议。</p>
             {secResult && (
               <div className="mt-1 rounded-md bg-surface-2 p-4 text-sm">
                 <MarkdownContent content={secResult} />

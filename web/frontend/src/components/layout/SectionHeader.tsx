@@ -40,7 +40,7 @@ export default function SectionHeader({
         <header className="mb-4 flex items-center justify-between gap-3 min-w-0">
           <h2 className="text-title font-semibold shrink-0">{title}</h2>
           <div className="ml-auto flex items-center gap-2 text-meta text-muted min-w-0">
-            {meta && <span className="font-mono tnum shrink-0">{meta}</span>}
+            {meta && <span className="font-mono tnum min-w-0 truncate">{meta}</span>}
             {actions}
           </div>
         </header>
@@ -54,8 +54,8 @@ export default function SectionHeader({
       <details open={defaultOpen} className="group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 min-w-0 [&::-webkit-details-marker]:hidden">
           <h2 className="text-title font-semibold shrink-0">{title}</h2>
-          <div className="ml-auto flex shrink-0 items-center gap-2 text-meta text-muted">
-            {meta && <span className="font-mono tnum">{meta}</span>}
+          <div className="ml-auto flex items-center gap-2 text-meta text-muted min-w-0">
+            {meta && <span className="font-mono tnum min-w-0 truncate">{meta}</span>}
             {actions}
             <ChevronDown
               size={14}
