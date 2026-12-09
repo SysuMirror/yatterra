@@ -71,6 +71,7 @@ export const POD_STATUS_LABELS: Record<string, string> = {
   Failed: '失败',
   Succeeded: '已完成',
   Unknown: '未知',
+  NotFound: '未注册',
 }
 
 export function podStatusLabel(status: string): string {

@@ -315,9 +315,9 @@ export default function Profile() {
         <>
           {/* Account Info —— 主列身份摘要 */}
           <Card data-onboarding-target="profile-account" padding="lg">
-            <div className="flex items-center gap-4 mb-6">
-              <div className="w-14 h-14 rounded-md bg-surface-2 flex items-center justify-center">
-                <User size={28} className="text-muted" />
+            <div className="flex items-center gap-4 mb-4">
+              <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center">
+                <User size={20} className="text-muted" />
               </div>
               <div>
                 <h2 className="text-title font-semibold">{auth.user || profile?.user || '—'}</h2>
@@ -325,7 +325,7 @@ export default function Profile() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
               <div><span className="text-muted">用户名</span><p className="font-medium mt-0.5">{auth.user || '—'}</p></div>
               <div><span className="text-muted">角色</span><p className="font-medium mt-0.5">{auth.role || '—'}</p></div>
               <div><span className="text-muted">权限数</span><p className="font-medium mt-0.5">{auth.perms.size}</p></div>

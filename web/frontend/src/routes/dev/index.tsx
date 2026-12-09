@@ -43,9 +43,9 @@ export default function DevOverview() {
   const aiContext = `开发概览: Agent ${agents.length} 个, MCP ${mcpServers.length} 个, LLM ${llmProviders.length} 个, Harness ${harnesses?.length ?? 0} 个`
 
   const links = [
-    { to: '/dev/harness', perm: 'dev.harness', icon: <Workflow size={18} className="text-ok" />, label: 'Agent 编排' },
-    { to: '/dev/mcp', perm: 'dev.mcp', icon: <Plug size={18} className="text-warn" />, label: 'MCP 服务器' },
-    { to: '/dev/llm', perm: 'dev.llm', icon: <Bot size={18} className="text-muted" />, label: 'LLM 服务' },
+    { to: '/dev/harness', perm: 'dev.harness', icon: <Workflow size={18} className="text-ok" />, label: 'Agent 编排', sub: `${agents.length} 个 · ${agents.filter((a: any) => a.run_id).length} 运行中` },
+    { to: '/dev/mcp', perm: 'dev.mcp', icon: <Plug size={18} className="text-warn" />, label: 'MCP 服务器', sub: `${mcpServers.length} 个 · ${mcpServers.filter((m: any) => m.enabled !== false).length} 启用` },
+    { to: '/dev/llm', perm: 'dev.llm', icon: <Bot size={18} className="text-muted" />, label: 'LLM 服务', sub: `${llmProviders.length} 个 provider` },
   ].filter((l) => hasPerm(l.perm))
 
   return (
@@ -82,7 +82,10 @@ export default function DevOverview() {
                 <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
                   {l.icon}
                 </div>
-                <span className="text-sm font-semibold group-hover:text-ink transition-colors">{l.label}</span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold group-hover:text-ink transition-colors">{l.label}</span>
+                  <span className="block text-xs text-muted tnum truncate">{l.sub}</span>
+                </span>
                 <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
               </Link>
             ))}

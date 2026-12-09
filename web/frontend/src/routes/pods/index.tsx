@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useAuth } from '@/hooks/useAuth'
 import { useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, LayoutGrid, Rows3, Box, AlertTriangle, Bot, Power, RotateCw, Trash2, Check } from 'lucide-react'
@@ -100,6 +101,18 @@ export default function PodList() {
   const pods = (data?.pods ?? []).slice().sort((a, b) =>
     (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) || a.name.localeCompare(b.name),
   )
+
+  // 实跑读数（cgroup v2 实际占用,非预约规格）—— 与 /infra 概览共用端点,失败静默
+  const { hasPerm } = useAuth()
+  const { data: usageData } = useQuery<any>({
+    queryKey: ['infra-usage'],
+    queryFn: () => api.get('/infra/usage').catch(() => null),
+    enabled: hasPerm('infra.host.view'),
+    staleTime: 10_000,
+  })
+  const liveByGroup = new Map<string, { cpu_cores?: number; mem_gi?: number }>(
+    ((usageData?.groups ?? []) as any[]).map((g) => [g.name as string, g]),
+  )
   // 「我的」 = pods this user really participates in.  Admins see every pod but
   // their implicit ownership isn't a membership, so it must not be counted.
   const isMine = (p: Pod) =>
@@ -137,6 +150,7 @@ export default function PodList() {
         p.status === 'Running' ? 'ok' : p.status === 'Failed' ? 'bad'
         : p.status === 'Pending' ? 'warn' : 'muted'
       } dot>{podStatusLabel(p.status)}</Badge>,
+      // NotFound → 未注册: badge 走 muted, label 见 POD_STATUS_LABELS
     },
     {
       key: 'name',
@@ -164,11 +178,19 @@ export default function PodList() {
       width: 'minmax(100px, 1.2fr)',
       minWidth: 110,
       priority: 'primary' as const,
-      render: (p: Pod) => (
-        <span className="text-xs text-ink-2 tnum whitespace-nowrap">
-          {formatSpec(p.cpu, p.mem, p.gpus?.length ?? 0, p.storage)}
-        </span>
-      ),
+      render: (p: Pod) => {
+        const live = liveByGroup.get(p.name)
+        return (
+          <span className="block text-xs tnum whitespace-nowrap leading-snug">
+            <span className="text-ink-2">{formatSpec(p.cpu, p.mem, p.gpus?.length ?? 0, p.storage)}</span>
+            {live && (live.cpu_cores != null || live.mem_gi != null) && (
+              <span className="block text-muted">
+                实跑 {live.cpu_cores != null ? `${live.cpu_cores}C` : '—'}{live.mem_gi != null ? `·${live.mem_gi}Gi` : ''}
+              </span>
+            )}
+          </span>
+        )
+      },
     }] : []),
     ...(showOwner ? [{
       key: 'owners',
@@ -270,7 +292,7 @@ export default function PodList() {
                 ]}
               >
                 <div data-onboarding-target="pods-filters" className="flex min-w-0 flex-wrap items-center gap-3">
-                  <SearchBar onboardingTarget="pods-search" value={search} onChange={setSearch} placeholder="搜索 Pod 名称..." className="flex-1 min-w-[180px] max-w-xs" />
+                  <SearchBar onboardingTarget="pods-search" value={search} onChange={setSearch} placeholder="搜索 Pod 名称..." className="flex-1 min-w-0 max-w-xs" />
                   <Select
                     onboardingTarget="pods-status"
                     value={statusFilter}

@@ -318,16 +318,16 @@ export default function InfraHost() {
                 variants={{ animate: { transition: { staggerChildren: 0.06 } } }}
               >
                 <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-                  <MetricCard icon={<Cpu size={18} />} label="负载 (1m)" value={(host?.load?.load1 ?? 0).toFixed(2)} />
+                  <MetricCard icon={<Cpu size={15} />} label="负载 (1m)" value={(host?.load?.load1 ?? 0).toFixed(2)} />
                 </motion.div>
                 <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-                  <MetricCard icon={<MemoryStick size={18} />} label="内存" value={Math.round(host?.mem?.used_pct ?? 0)} suffix="%" percent={host?.mem?.used_pct} />
+                  <MetricCard icon={<MemoryStick size={15} />} label="内存" value={Math.round(host?.mem?.used_pct ?? 0)} suffix="%" percent={host?.mem?.used_pct} />
                 </motion.div>
                 <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-                  <MetricCard icon={<HardDrive size={18} />} label="磁盘" value={disks.length} suffix="块" />
+                  <MetricCard icon={<HardDrive size={15} />} label="磁盘" value={disks.length} suffix="块" />
                 </motion.div>
                 <motion.div variants={{ initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } }}>
-                  <MetricCard icon={<Clock size={18} />} label="运行时间" value={uptimeH ?? '—'} />
+                  <MetricCard icon={<Clock size={15} />} label="运行时间" value={uptimeH ?? '—'} />
                 </motion.div>
               </motion.div>
             )}
@@ -586,7 +586,7 @@ function FleetCompare() {
           {aiContext && <div data-onboarding-target="fleet-insight"><AiInsightPanel page="fleet" context={aiContext} title="集群健康洞察" /></div>}
           {!hosts.length ? (
         <Card padding="lg">
-          <EmptyState icon={<Server size={20} />} title="暂无节点数据" description="集群节点上报后这里会显示机器对比。" />
+          <EmptyState icon={<Server size={20} />} title="暂无节点数据" description="集群节点上报后这里会显示机器对比。" action={<Link to="/infra">查看节点接入</Link>} />
         </Card>
       ) : (
         <>

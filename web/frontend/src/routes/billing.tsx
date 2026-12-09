@@ -217,7 +217,9 @@ export default function Billing() {
     { key: 'amount_cents', title: '金额', width: '100px', minWidth: 100, priority: 'primary', render: (r) => (
       <span className={`tnum ${r.amount_cents < 0 ? 'text-bad' : 'text-ok'}`}>{r.amount_cents > 0 ? '+' : ''}{yuan(r.amount_cents)}</span>
     ) },
-    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
+    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r) => (
+      <span className={`tnum ${r.balance_after == null ? 'text-muted' : r.balance_after <= 0 ? 'text-bad' : r.balance_after < 1000 ? 'text-warn' : 'text-ink'}`}>{r.balance_after == null ? '—' : yuan(r.balance_after)}</span>
+    ) },
   ]
 
   const podLedgerCols: Column<LedgerRow>[] = [
@@ -229,7 +231,9 @@ export default function Billing() {
     { key: 'amount_cents', title: '金额', width: '100px', minWidth: 100, priority: 'primary', render: (r) => (
       <span className={`tnum ${r.amount_cents < 0 ? 'text-bad' : 'text-ok'}`}>{r.amount_cents > 0 ? '+' : ''}{yuan(r.amount_cents)}</span>
     ) },
-    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r: any) => <span className="tnum text-muted">{r.balance_after == null ? '—' : yuan(r.balance_after)}</span> },
+    { key: 'balance_after', title: '余额', width: '110px', minWidth: 110, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
+      <span className={`tnum ${r.balance_after == null ? 'text-muted' : r.balance_after <= 0 ? 'text-bad' : r.balance_after < 1000 ? 'text-warn' : 'text-ink'}`}>{r.balance_after == null ? '—' : yuan(r.balance_after)}</span>
+    ) },
   ]
 
   const orderCols: Column<PayOrder>[] = [
@@ -344,23 +348,14 @@ export default function Billing() {
                 {items.length === 0 ? (
                   <EmptyState icon={<Receipt size={24} />} title="暂无可充值的金额档位" description="请等待管理员上架充值商品。" />
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                  <div data-ux="ux-billing-amount" className="flex flex-wrap gap-2">
                     {items.map((it) => (
-                      <Card key={it.item_key} padding="md" hover className="flex flex-col">
-                        <div data-ux="ux-billing-amount" className="flex items-baseline gap-2">
-                          <span className="text-title font-semibold text-ink tnum">{yuan(it.credit_cents || it.amount_cents)}</span>
-                          <span className="text-[10px] text-muted">到账</span>
-                        </div>
-                        <div className="text-xs text-muted mb-3">
-                          {it.title}
-                          {it.credit_cents && it.credit_cents !== it.amount_cents
-                            ? `（支付 ${yuan(it.amount_cents)}）` : ''}
-                        </div>
-                        <Button size="sm" className="mt-auto" loading={creating === it.item_key}
-                                disabled={!configured} onClick={() => createOrder(it)}>
-                          充值
-                        </Button>
-                      </Card>
+                      <button key={it.item_key} type="button" onClick={() => createOrder(it)}
+                        disabled={!configured || creating === it.item_key}
+                        title={it.credit_cents && it.credit_cents !== it.amount_cents ? `${it.title}（支付 ${yuan(it.amount_cents)}）` : it.title}
+                        className="h-11 min-h-[44px] px-4 rounded-md border border-line bg-surface-0 text-num font-mono tnum hover:bg-surface-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+                        {yuan(it.credit_cents || it.amount_cents)}
+                      </button>
                     ))}
                   </div>
                 )}

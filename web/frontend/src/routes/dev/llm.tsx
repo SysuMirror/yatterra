@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bot, Plus, Trash2, Star, FlaskConical, BarChart3, Users, Clock, TrendingUp, Pencil } from 'lucide-react'
+import { Bot, Plus, Trash2, Star, FlaskConical, BarChart3, Users, Clock, TrendingUp, Pencil, DollarSign } from 'lucide-react'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid,
   BarChart, Bar, Cell,
@@ -276,7 +276,7 @@ export default function DevLlm() {
               <MetricCard icon={<BarChart3 size={16} />} label="总 Token" value={usage.total_tokens ?? 0} />
               <MetricCard icon={<Bot size={16} />} label="Prompt Token" value={usage.prompt_tokens ?? 0} />
               <MetricCard icon={<Bot size={16} />} label="Completion Token" value={usage.completion_tokens ?? 0} />
-              <MetricCard icon={<TrendingUp size={16} />} label="总费用" value={`¥${(usage.total_cost ?? 0).toFixed(2)}`} />
+              <MetricCard icon={<DollarSign size={16} className="text-muted" />} label="总费用" value={(usage.total_cost ?? 0).toFixed(2)} suffix="¥" />
             </div>
           )}
 
