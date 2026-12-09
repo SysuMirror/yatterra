@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
-import { Cpu, HardDrive, MemoryStick, Server, Box, Users, Plus, Bot, Swords, Shield, Settings, Plug, Workflow, FolderOpen, ChevronRight } from 'lucide-react'
+import { Cpu, HardDrive, MemoryStick, Server, Box, Users, Plus, Bot, Swords, Shield, Settings, Plug, Workflow, FolderOpen, ChevronRight, Thermometer, Zap, Monitor } from 'lucide-react'
+import { cn } from '@/lib/cn'
 import { StatusBanner } from '@/components/ui/StatusBanner'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
@@ -56,7 +57,14 @@ interface PodRow {
 
 interface DashboardData {
   pods: { total: number; running: number; stopped: number; failed: number }
-  metrics: { cpu: number; mem: number; gpu: number; disk: number; diskMount: string }
+  metrics: {
+    cpu: number; mem: number; gpu: number; disk: number; diskMount: string
+    cores?: number | null
+    memUsed?: number | null; memTotal?: number | null
+    memUsedH?: string | null; memTotalH?: string | null
+    diskUsed?: number | null; diskTotal?: number | null
+    diskUsedH?: string | null; diskTotalH?: string | null
+  }
   k3s: { nodeCount: number; version: string } | null
   groupsCount: number
   agents: { total: number; running: number }
@@ -75,6 +83,20 @@ function statIcon(name: MarkIcon) {
   if (name === 'cpu') return <Cpu size={15} />
   if (name === 'memory') return <MemoryStick size={15} />
   return <HardDrive size={15} />
+}
+
+/** 拼出 `used/total` 上下文: 优先字节数换算 GiB/TiB, 缺数字退回 *_h 人串 */
+function memCtx(m: DashboardData['metrics']): string {
+  const { memUsed, memTotal, memUsedH, memTotalH } = m
+  if (memUsed != null && memTotal != null && memTotal > 0) return ` · ${Math.round(memUsed / 2 ** 30)}/${Math.round(memTotal / 2 ** 30)}Gi`
+  if (memUsedH && memTotalH) return ` · ${memUsedH}/${memTotalH}`
+  return ''
+}
+function diskCtx(m: DashboardData['metrics']): string {
+  const { diskUsed, diskTotal, diskUsedH, diskTotalH } = m
+  if (diskUsed != null && diskTotal != null && diskTotal > 0) return ` (${(diskUsed / 2 ** 40).toFixed(1)}/${(diskTotal / 2 ** 40).toFixed(1)}T)`
+  if (diskUsedH && diskTotalH) return ` (${diskUsedH}/${diskTotalH})`
+  return ''
 }
 
 export default function Dashboard() {
@@ -108,11 +130,13 @@ export default function Dashboard() {
         const disks: any[] = Array.isArray(h?.disk) ? h.disk : []
         let peakPct = 0
         let peakMount = ''
+        let peakDisk: any = null
         for (const disk of disks) {
           const pct = disk?.used_pct ?? 0
           if (pct >= peakPct) {
             peakPct = pct
             peakMount = disk?.mount ?? ''
+            peakDisk = disk
           }
         }
         const podList: PodRow[] = (pods.pods ?? []).map((p: any) => ({
@@ -140,6 +164,15 @@ export default function Dashboard() {
             gpu: fleetCards(fleet?.hosts ?? []).filter((card) => !card.empty).length,
             disk: peakPct,
             diskMount: peakMount,
+            cores: h?.load?.cores ?? null,
+            memUsed: h?.mem?.used ?? null,
+            memTotal: h?.mem?.total ?? null,
+            memUsedH: h?.mem?.used_h ?? null,
+            memTotalH: h?.mem?.total_h ?? null,
+            diskUsed: peakDisk?.used ?? null,
+            diskTotal: peakDisk?.total ?? null,
+            diskUsedH: peakDisk?.used_h ?? null,
+            diskTotalH: peakDisk?.total_h ?? null,
           },
           k3s: h?.k3s ? { nodeCount: h.k3s.count ?? (Array.isArray(h.k3s.nodes) ? h.k3s.nodes.length : 0), version: h.k3s.nodes?.[0]?.version ?? '' } : null,
           groupsCount: h?.groups_count?.count ?? 0,
@@ -253,10 +286,10 @@ export default function Dashboard() {
               ) : (
                 <div className="grid grid-cols-2 gap-2">
                   <MetricCard size="sm" icon={<Box size={13} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix="%" percent={d?.metrics.mem} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix="%" percent={d?.metrics.disk} />
-                  <MetricCard size="sm" icon={<Server size={13} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" />
+                  <MetricCard size="sm" icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} suffix={d?.metrics.cores ? `/ ${d.metrics.cores}核` : undefined} />
+                  <MetricCard size="sm" icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix={`%${d ? memCtx(d.metrics) : ''}`} percent={d?.metrics.mem} />
+                  <MetricCard size="sm" icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix={`%${d ? diskCtx(d.metrics) : ''}`} percent={d?.metrics.disk} />
+                  <MetricCard size="sm" icon={<Monitor size={13} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" />
                 </div>
               )}
             </div>
@@ -302,12 +335,6 @@ export default function Dashboard() {
             <div data-onboarding-target="dashboard-cluster" className="glass-card p-3">
               <p className="text-sm font-medium mb-2">集群</p>
               <dl className="flex flex-col gap-1.5">
-                <RailRow label="运行 / 总计" value={
-                  <span className="tnum">
-                    <span className="font-semibold text-ink">{d?.pods.running ?? 0}</span>
-                    <span className="text-muted"> / {d?.pods.total ?? 0}</span>
-                  </span>
-                } />
                 <RailRow label="已停止" value={<span className="tnum text-muted">{d?.pods.stopped ?? 0}</span>} />
                 {(d?.pods.failed ?? 0) > 0 && (
                   <RailRow label="失败" value={<Badge variant="bad" dot>{d?.pods.failed}</Badge>} />
@@ -360,6 +387,16 @@ export default function Dashboard() {
                           <span className="text-title font-semibold">{g.hostName || '本机'} #{g.index} {g.name}</span>
                           <Badge variant={utilColor} dot>{g.util}%</Badge>
                         </div>
+                        <span className="flex items-center gap-2 text-xs">
+                          <Thermometer size={14} className="text-muted" />
+                          <span className={cn('tnum font-mono', g.temp > 88 ? 'text-bad' : g.temp > 80 ? 'text-warn' : undefined)}>{g.temp}°C</span>
+                          {g.power != null && (
+                            <>
+                              <Zap size={14} className="text-muted" />
+                              <span className="tnum font-mono">{Math.round(g.power)}W/{g.power_limit}W</span>
+                            </>
+                          )}
+                        </span>
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-xs">
                             <span className="text-muted">显存</span>
@@ -508,8 +545,7 @@ function buildPodColumns(onJoin: (name: string) => void): Column<PodRow>[] {
     title: 'GPU',
     width: '80px',
     minWidth: 80,
-    hideBelow: 'xl',
-    priority: 'secondary',
+    priority: 'primary',
     render: (r: PodRow) => r.gpus.length > 0 ? <span className="tnum">{r.gpus.join(', ')}</span> : <span className="text-muted">—</span>,
   },
   {

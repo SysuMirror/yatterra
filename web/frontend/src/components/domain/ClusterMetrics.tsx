@@ -3,7 +3,7 @@ import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, AreaChart, Area,
 } from 'recharts'
 import { Card } from '@/components/ui/Card'
-import { Cpu, HardDrive, MemoryStick, Sparkles, Loader2, Network } from 'lucide-react'
+import { Cpu, HardDrive, MemoryStick, Sparkles, Loader2, Network, Wifi } from 'lucide-react'
 import { hostChartMarks, type MarkIcon } from '@/lib/hostCharts'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
@@ -206,10 +206,10 @@ export function ClusterMetrics({ data }: Props) {
             <span className="text-xs text-muted ml-auto">丢包按网卡 drop 计数估算</span>
           </div>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
-            <Stat label="接收丢包率" value={`${latest(network?.rx_drop_pct ?? []).toFixed(3)}%`} />
-            <Stat label="发送丢包率" value={`${latest(network?.tx_drop_pct ?? []).toFixed(3)}%`} />
-            <Stat label="磁盘 await" value={`${latest(disk?.await_ms ?? []).toFixed(1)} ms`} />
-            <Stat label="磁盘繁忙" value={`${latest(disk?.busy_pct ?? []).toFixed(1)}%`} />
+            <Stat icon={<Wifi size={14} className="text-muted" />} label="接收丢包率" value={`${latest(network?.rx_drop_pct ?? []).toFixed(3)}%`} tone={latest(network?.rx_drop_pct ?? []) > 1 ? 'text-warn' : undefined} />
+            <Stat icon={<Wifi size={14} className="text-muted" />} label="发送丢包率" value={`${latest(network?.tx_drop_pct ?? []).toFixed(3)}%`} tone={latest(network?.tx_drop_pct ?? []) > 1 ? 'text-warn' : undefined} />
+            <Stat icon={<HardDrive size={14} className="text-muted" />} label="磁盘 await" value={`${latest(disk?.await_ms ?? []).toFixed(1)} ms`} />
+            <Stat icon={<HardDrive size={14} className="text-muted" />} label="磁盘繁忙" value={`${latest(disk?.busy_pct ?? []).toFixed(1)}%`} tone={latest(disk?.busy_pct ?? []) > 80 ? 'text-bad' : undefined} />
           </div>
         </Card>
       )}
@@ -245,8 +245,13 @@ function pairRows(a: number[] = [], b: number[] = []) {
   return Array.from({ length: n }, (_, i) => ({ i, a: a[i] ?? null, b: b[i] ?? null }))
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-lg bg-black/[0.02] p-3"><p className="text-xs text-muted mb-1">{label}</p><p className="tnum font-semibold">{value}</p></div>
+function Stat({ icon, label, value, tone }: { icon?: React.ReactNode; label: string; value: string; tone?: string }) {
+  return (
+    <div className="rounded-lg bg-black/[0.02] p-3">
+      <p className="text-xs text-muted mb-1 flex items-center gap-1.5">{icon}{label}</p>
+      <p className={`tnum font-semibold ${tone ?? ''}`}>{value}</p>
+    </div>
+  )
 }
 
 function DualSeriesCard({ title, icon, a, b, aName, bName, colorA, colorB, formatter }: {

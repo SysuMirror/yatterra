@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
-import { Download } from 'lucide-react'
+import { Download, Cpu, Gauge, Zap, MemoryStick, FolderOpen, Database, Cloud } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -134,14 +134,14 @@ export default function OpsBilling() {
             </div>
             {!isLoading && t && (
               <>
-                <span className="text-meta text-muted whitespace-nowrap">实测核时 <span className="text-num font-mono tnum text-ink">{(t.core_hours ?? 0).toFixed(2)}</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">申请核时 <span className="text-num font-mono tnum text-ink">{(t.request_core_hours ?? 0).toFixed(2)}</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">整体利用率 <span className="text-num font-mono tnum text-ink">{t.cpu_utilization == null ? '—' : `${(t.cpu_utilization * 100).toFixed(1)}%`}</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">算力卡时 <span className="text-num font-mono tnum text-ink">{(t.compute_card_hours ?? 0).toFixed(2)}</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">内存 <span className="text-num font-mono tnum text-ink">{(t.mem_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">目录 <span className="text-num font-mono tnum text-ink">{(t.storage_home_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">桶 <span className="text-num font-mono tnum text-ink">{(t.storage_minio_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
-                <span className="text-meta text-muted whitespace-nowrap">配额 <span className="text-num font-mono tnum text-ink">{(t.storage_quota_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Cpu size={14} className="text-muted" />实测核时 <span className="text-num font-mono tnum text-ink">{(t.core_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Cpu size={14} className="text-muted" />申请核时 <span className="text-num font-mono tnum text-ink">{(t.request_core_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Gauge size={14} className="text-muted" />利用率 <span className="text-num font-mono tnum text-ink">{t.cpu_utilization == null ? '—' : `${(t.cpu_utilization * 100).toFixed(1)}%`}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Zap size={14} className="text-muted" />算力卡时 <span className="text-num font-mono tnum text-ink">{(t.compute_card_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><MemoryStick size={14} className="text-muted" />内存 <span className="text-num font-mono tnum text-ink">{(t.mem_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><FolderOpen size={14} className="text-muted" />目录 <span className="text-num font-mono tnum text-ink">{(t.storage_home_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Cloud size={14} className="text-muted" />桶 <span className="text-num font-mono tnum text-ink">{(t.storage_minio_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap flex items-center gap-1.5"><Database size={14} className="text-muted" />配额 <span className="text-num font-mono tnum text-ink">{(t.storage_quota_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
               </>
             )}
           </FilterBar>

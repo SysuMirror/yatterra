@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Shield, AlertTriangle, Ban, MapPin, Crosshair, Sparkles,
-  Radar, Activity, Users, Globe2,
+  Radar, Activity, Users, Globe2, Zap, Network,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
@@ -182,9 +182,9 @@ export default function ThreatMap() {
         render: (row: Attack) => {
           const pct = Math.min(100, ((row.count || 0) / maxCount) * 100)
           return (
-            <span className="relative flex items-center justify-between gap-2 px-1.5 py-0.5 rounded-md overflow-hidden bg-black/[0.03]">
+            <span className="relative flex items-center justify-between gap-2 px-1.5 py-0.5 rounded-xs overflow-hidden bg-surface-2">
               <span
-                className="absolute inset-y-0 left-0 rounded-md"
+                className="absolute inset-y-0 left-0 rounded-xs"
                 style={{ width: `${pct}%`, background: 'rgba(255,69,58,0.16)' }}
               />
               <span className="relative font-mono font-bold text-bad tnum text-[13px]">{row.count}</span>
@@ -313,11 +313,11 @@ export default function ThreatMap() {
 
             <ThreatGauge score={riskScore} label={level.label} tone={level.tone} text={level.text} />
 
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 mt-4 pt-4 border-t border-black/[0.06]">
-              <MiniStat label="攻击源 IP" value={stats.total_attacks ?? attacks.length} />
-              <MiniStat label="正常访问" value={stats.total_normal ?? 0} />
-              <MiniStat label="已封禁" value={stats.total_banned ?? bannedCount} tone="#30d158" />
-              <MiniStat label="连接总数" value={stats.total_conns ?? totalAttacks} />
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 mt-4 pt-4 border-t border-line">
+              <MiniStat icon={<Zap size={14} />} label="攻击源 IP" value={stats.total_attacks ?? attacks.length} />
+              <MiniStat icon={<Globe2 size={14} />} label="正常访问" value={stats.total_normal ?? 0} />
+              <MiniStat icon={<Ban size={14} />} label="已封禁" value={stats.total_banned ?? bannedCount} tone="#30d158" />
+              <MiniStat icon={<Network size={14} />} label="连接总数" value={stats.total_conns ?? totalAttacks} />
             </dl>
           </Card>
 
@@ -340,7 +340,7 @@ export default function ThreatMap() {
                         <span className="font-mono tnum text-muted w-11 text-right">{p.pct.toFixed(1)}%</span>
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-black/[0.06] overflow-hidden">
+                    <div className="h-1.5 rounded-full bg-surface-2 overflow-hidden">
                       <div
                         className="h-full rounded-full transition-[width] duration-700 ease-out"
                         style={{ width: `${p.pct}%`, background: p.color, boxShadow: `0 0 8px ${p.color}66` }}
@@ -361,7 +361,7 @@ export default function ThreatMap() {
         <Card data-onboarding-target="threat-ai-brief" padding="md" className="mb-5 animate-fade-in-up relative overflow-hidden" style={{ animationDelay: '160ms' }}>
           <span className="absolute inset-y-0 left-0 w-[3px] bg-gradient-to-b from-[#bf5af2] to-accent" />
           <div className="flex items-start gap-3 pl-1">
-            <Sparkles size={15} className="text-accent flex-shrink-0 mt-0.5" />
+            <Sparkles size={15} className="text-muted flex-shrink-0 mt-0.5" />
             <div className="min-w-0">
               <p className="text-[11px] tracking-wider text-muted mb-1 font-medium">AI 态势简报</p>
               <p className="text-sm text-ink leading-relaxed whitespace-pre-line">{data.ai_summary}</p>
@@ -392,14 +392,14 @@ export default function ThreatMap() {
             {patternFilter && <Badge variant="muted">{patLabel(patternFilter)}</Badge>}
           </div>
           <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
-            <div data-onboarding-target="threat-status-filter" className="inline-flex rounded-lg bg-black/[0.05] p-0.5">
+            <div data-onboarding-target="threat-status-filter" className="inline-flex rounded-md bg-surface-2 p-0.5">
               {STATUS_FILTERS.map((f) => (
                 <button
                   key={f.value}
                   onClick={() => setStatusFilter(f.value)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                  className={`px-3 py-1 rounded-xs text-xs font-medium transition-colors ${
                     statusFilter === f.value
-                      ? 'bg-[var(--surface-3)] text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                      ? 'bg-[var(--surface-3)] text-ink shadow-1'
                       : 'text-muted hover:text-ink'
                   }`}
                 >
@@ -413,7 +413,7 @@ export default function ThreatMap() {
               onChange={(e) => setThreatQuery(e.target.value)}
               placeholder="搜索 IP 或描述"
               aria-label="搜索 IP 或描述"
-              className="h-8 w-full sm:w-44 rounded-md border border-black/10 bg-transparent px-2 text-xs"
+              className="h-8 w-full sm:w-44 rounded-xs border border-line-strong bg-transparent px-2 text-xs"
             />
             <div className="w-full sm:w-48">
               <Select onboardingTarget="threat-pattern" value={patternFilter} onChange={setPatternFilter} options={patternOptions} />
@@ -469,7 +469,7 @@ function StatCard({
   const animated = useCountUp(isNum ? (value as number) : 0, { duration: 600 })
   return (
     <div
-      className="glass-card rounded-2xl p-4 relative overflow-hidden animate-fade-in-up hover:shadow-[0_4px_16px_rgba(0,0,0,0.07)] transition-shadow duration-200"
+      className="glass-card p-4 relative overflow-hidden animate-fade-in-up transition-shadow duration-200"
       style={{ animationDelay: `${delay}ms` }}
     >
       <span
@@ -479,7 +479,7 @@ function StatCard({
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 min-w-0">
           <span
-            className="grid place-items-center w-7 h-7 rounded-[9px] flex-shrink-0"
+            className="grid place-items-center w-7 h-7 rounded-xs flex-shrink-0"
             style={{ background: `${tone}1f`, color: tone }}
           >
             {icon}
@@ -529,11 +529,11 @@ function ThreatGauge({ score, label, tone, text }: { score: number; label: strin
   )
 }
 
-function MiniStat({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function MiniStat({ icon, label, value, tone }: { icon?: React.ReactNode; label: string; value: number; tone?: string }) {
   const animated = useCountUp(value, { duration: 600 })
   return (
     <div className="min-w-0">
-      <dt className="text-[11px] text-muted truncate">{label}</dt>
+      <dt className="text-[11px] text-muted truncate flex items-center gap-1"><span className="text-muted flex-shrink-0 flex items-center">{icon}</span>{label}</dt>
       <dd className="text-[15px] font-semibold tnum mt-0.5" style={tone ? { color: tone } : undefined}>{animated}</dd>
     </div>
   )

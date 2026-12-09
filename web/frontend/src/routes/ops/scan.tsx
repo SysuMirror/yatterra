@@ -494,9 +494,9 @@ function PatrolPanel() {
   return (
     <div className="space-y-4">
       <div id="patrol-overview" className="grid grid-cols-3 gap-3 scroll-mt-20">
-        <MetricCard size="sm" icon={<Activity size={18} />} label="巡检 Pod" value={pods.length} color="accent" />
-        <MetricCard size="sm" icon={<HardDrive size={18} />} label="home 总量" value={`${totalHomeGb}G`} color={totalHomeGb > 500 ? 'bad' : 'ok'} />
-        <MetricCard size="sm" icon={<AlertTriangle size={18} />} label="资源卫生告警" value={flagged} color={flagged ? 'warn' : 'ok'} />
+        <MetricCard size="sm" icon={<Activity size={15} />} label="巡检 Pod" value={pods.length} color="accent" />
+        <MetricCard size="sm" icon={<HardDrive size={15} />} label="home 总量" value={`${totalHomeGb}G`} color={totalHomeGb > 500 ? 'bad' : 'ok'} />
+        <MetricCard size="sm" icon={<AlertTriangle size={15} />} label="资源卫生告警" value={flagged} color={flagged ? 'warn' : 'ok'} />
       </div>
 
       <div className="flex items-center gap-2">

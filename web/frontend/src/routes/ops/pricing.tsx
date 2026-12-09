@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, AlertTriangle, CheckCircle2, Coins, CreditCard, PackageCheck,
-  PackagePlus, Play, Receipt, RefreshCw, Save, TrendingUp, Wand2,
+  PackagePlus, Play, Receipt, RefreshCw, Save, Wand2,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
@@ -531,10 +531,10 @@ export default function OpsPricing() {
       {/* 平台充值汇总（原计费总览页头数字）—— 仅台账管理员 */}
       {canAccount && stats && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <MetricCard icon={<TrendingUp size={15} className="text-muted" />} label="平台累计充值" value={yuan(stats.total.amount_cents)} />
-          <MetricCard icon={<TrendingUp size={15} className="text-ok" />} label="今日充值" value={yuan(stats.today.amount_cents)} />
-          <MetricCard icon={<Receipt size={15} className="text-muted" />} label="已支付订单" value={stats.total.paid} suffix="笔" />
-          <MetricCard icon={<PackageCheck size={15} className="text-muted" />} label="上架档位" value={stats.active_items} suffix="个" />
+          <MetricCard icon={<Coins size={15} />} label="平台累计充值" value={yuan(stats.total.amount_cents)} />
+          <MetricCard icon={<Coins size={15} />} label="今日充值" value={yuan(stats.today.amount_cents)} />
+          <MetricCard icon={<Receipt size={15} />} label="已支付订单" value={stats.total.paid} suffix="笔" />
+          <MetricCard icon={<PackageCheck size={15} />} label="上架档位" value={stats.active_items} suffix="个" />
         </div>
       )}
 

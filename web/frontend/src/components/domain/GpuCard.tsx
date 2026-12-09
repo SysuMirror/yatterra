@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Sparkles, Loader2 } from 'lucide-react'
+import { Sparkles, Loader2, Gauge, MemoryStick, Thermometer } from 'lucide-react'
 import { Progress } from '@/components/ui/Progress'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
@@ -61,16 +61,16 @@ export function GpuCard({ index, util, memUsed, memTotal, temp, name, ownMemUsed
 
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs">
-          <span className="text-muted">利用率</span>
-          <span className="font-medium">{util.toFixed(0)}%</span>
+          <span className="text-muted flex items-center gap-1.5"><Gauge size={14} className="text-muted" />利用率</span>
+          <span className="font-medium font-mono tnum">{util.toFixed(0)}%</span>
         </div>
         <Progress value={util} size="sm" color={util > 90 ? 'bad' : util > 70 ? 'warn' : 'accent'} />
       </div>
 
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs">
-          <span className="text-muted">整卡显存</span>
-          <span className="font-medium">{formatBytes(memUsed * 1024 * 1024)} / {formatBytes(memTotal * 1024 * 1024)}</span>
+          <span className="text-muted flex items-center gap-1.5"><MemoryStick size={14} className="text-muted" />整卡显存</span>
+          <span className="font-medium font-mono tnum">{formatBytes(memUsed * 1024 * 1024)} / {formatBytes(memTotal * 1024 * 1024)}</span>
         </div>
         <Progress value={memPercent} size="sm" color={memPercent > 90 ? 'bad' : memPercent > 70 ? 'warn' : 'accent'} />
       </div>
@@ -78,16 +78,16 @@ export function GpuCard({ index, util, memUsed, memTotal, temp, name, ownMemUsed
       {ownPercent !== null && (
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-muted">本组占用</span>
-            <span className="font-medium">{formatBytes((ownMemUsed ?? 0) * 1024 * 1024)} / {formatBytes(memTotal * 1024 * 1024)}</span>
+            <span className="text-muted flex items-center gap-1.5"><MemoryStick size={14} className="text-muted" />本组占用</span>
+            <span className="font-medium font-mono tnum">{formatBytes((ownMemUsed ?? 0) * 1024 * 1024)} / {formatBytes(memTotal * 1024 * 1024)}</span>
           </div>
           <Progress value={ownPercent} size="sm" color="accent" />
         </div>
       )}
 
       <div className="flex items-center justify-between text-xs">
-        <span className="text-muted">温度</span>
-        <span className={`font-medium ${tempColor === 'bad' ? 'text-bad' : tempColor === 'warn' ? 'text-warn' : 'text-ok'}`}>
+        <span className="text-muted flex items-center gap-1.5"><Thermometer size={14} className="text-muted" />温度</span>
+        <span className={`font-medium font-mono tnum ${tempColor === 'bad' ? 'text-bad' : tempColor === 'warn' ? 'text-warn' : 'text-ok'}`}>
           {temp}°C
         </span>
       </div>

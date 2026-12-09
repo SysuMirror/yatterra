@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { StatusBanner } from '@/components/ui/Banner'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, Bot } from 'lucide-react'
+import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, Bot, MemoryStick, HardDrive, Cpu, Server, Hash, MessageSquareText, PenLine, DollarSign } from 'lucide-react'
+import { cn } from '@/lib/cn'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -118,10 +119,10 @@ export default function OpsOverview() {
                 </Link>
               </div>
               <dl className="space-y-1.5">
-                <RailRow label="总 Token" value={(llmUsage.total_tokens ?? 0).toLocaleString()} />
-                <RailRow label="Prompt" value={(llmUsage.prompt_tokens ?? 0).toLocaleString()} />
-                <RailRow label="Completion" value={(llmUsage.completion_tokens ?? 0).toLocaleString()} />
-                <RailRow label="总费用" value={`¥${(llmUsage.total_cost ?? 0).toFixed(2)}`} />
+                <RailRow icon={<Hash size={14} className="text-muted" />} label="总 Token" value={(llmUsage.total_tokens ?? 0).toLocaleString()} />
+                <RailRow icon={<MessageSquareText size={14} className="text-muted" />} label="Prompt" value={(llmUsage.prompt_tokens ?? 0).toLocaleString()} />
+                <RailRow icon={<PenLine size={14} className="text-muted" />} label="Completion" value={(llmUsage.completion_tokens ?? 0).toLocaleString()} />
+                <RailRow icon={<DollarSign size={14} className="text-muted" />} label="总费用" value={`¥${(llmUsage.total_cost ?? 0).toFixed(2)}`} />
               </dl>
             </div>
           )}
@@ -130,11 +131,11 @@ export default function OpsOverview() {
           <section data-onboarding-target="ops-stats" className="glass-card p-3 flex flex-col gap-2">
             <div className="text-sm font-medium mb-0.5">快捷操作</div>
             {canApprove && (
-              <QuickAction icon={<ShieldQuestion size={16} />} label="审批队列" to="/ops/approvals" />
+              <QuickAction icon={<ShieldQuestion size={16} />} label="审批队列" desc="待处理申请" to="/ops/approvals" />
             )}
-            <QuickAction icon={<ShieldCheck size={16} />} label="查看审计" to="/ops/audit" />
-            <QuickAction icon={<FolderOpen size={16} />} label="浏览共享" to="/ops/shared" />
-            <QuickAction icon={<Swords size={16} />} label="攻防地图" to="/threat-map" />
+            <QuickAction icon={<ShieldCheck size={16} />} label="查看审计" desc="操作留痕" to="/ops/audit" />
+            <QuickAction icon={<FolderOpen size={16} />} label="浏览共享" desc="共享盘文件" to="/ops/shared" />
+            <QuickAction icon={<Swords size={16} />} label="攻防地图" desc="实时威胁" to="/threat-map" />
           </section>
         </>
       }
@@ -153,28 +154,39 @@ export default function OpsOverview() {
             {host && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm mb-4">
                 <div>
-                  <p className="text-xs text-muted mb-1">K3s 集群</p>
+                  <p className="text-xs text-muted mb-1 flex items-center gap-1.5"><Server size={14} className="text-muted" />K3s 集群</p>
                   <Badge variant={k3sReady ? 'ok' : 'bad'} dot>{k3sReady ? '正常' : '异常'}</Badge>
+                  {(host.k3s?.count ?? (host.k3s?.nodes?.length ?? 0)) > 0 && host.k3s?.nodes?.[0]?.version && (
+                    <p className="text-meta text-muted mt-1 tnum font-mono">{host.k3s.count ?? host.k3s.nodes.length} 节点 · {host.k3s.nodes[0].version}</p>
+                  )}
                 </div>
                 <div>
-                  <p className="text-xs text-muted mb-1">内存</p>
+                  <p className="text-xs text-muted mb-1 flex items-center gap-1.5"><MemoryStick size={14} className="text-muted" />内存</p>
                   <div className="flex items-center gap-1">
                     <Progress value={host.mem?.used_pct ?? 0} size="sm" color={host.mem?.used_pct > 90 ? 'bad' : host.mem?.used_pct > 70 ? 'warn' : 'ok'} />
                     <span className="tnum text-xs">{Math.round(host.mem?.used_pct ?? 0)}%</span>
                   </div>
+                  <p className="text-meta text-muted mt-1 tnum font-mono">
+                    {host.mem?.used != null && host.mem?.total != null
+                      ? `${Math.round(host.mem.used / 2 ** 30)}/${Math.round(host.mem.total / 2 ** 30)}Gi`
+                      : (host.mem?.used_h && host.mem?.total_h ? `${host.mem.used_h}/${host.mem.total_h}` : '')}
+                  </p>
                 </div>
                 <div>
                   <div className="mb-1 flex items-center justify-between gap-2">
-                    <p className="text-xs text-muted">磁盘</p>
+                    <p className="text-xs text-muted flex items-center gap-1.5"><HardDrive size={14} className="text-muted" />磁盘</p>
                   </div>
                   <div className="space-y-1.5">
                     {shownDisks.map((d: any, i: number) => {
                       const pct = d.used_pct ?? 0
+                      const sub = d.used != null && d.total != null
+                        ? `${(d.used / 2 ** 40).toFixed(1)}/${(d.total / 2 ** 40).toFixed(1)}T`
+                        : (d.used_h && d.total_h ? `${d.used_h}/${d.total_h}` : '')
                       return (
                         <div key={`${d.mount}-${i}`}>
                           <div className="flex items-center justify-between text-[10px] text-muted mb-0.5">
                             <span className="font-mono truncate">{d.mount}</span>
-                            <span className="tnum">{d.error ? d.error : `${Math.round(pct)}%`}</span>
+                            <span className="tnum">{d.error ? d.error : `${Math.round(pct)}%${sub ? ` · ${sub}` : ''}`}</span>
                           </div>
                           {!d.error && (
                             <Progress value={pct} size="sm" color={pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'} />
@@ -185,8 +197,10 @@ export default function OpsOverview() {
                   </div>
                 </div>
                 <div>
-                  <p className="text-xs text-muted mb-1">负载</p>
-                  <p className="font-medium tnum">{host.load?.load1?.toFixed(2) ?? '—'}</p>
+                  <p className="text-xs text-muted mb-1 flex items-center gap-1.5"><Cpu size={14} className="text-muted" />负载</p>
+                  <p className={cn('font-medium tnum font-mono', (host.load?.load1 ?? 0) > 4 ? 'text-bad' : (host.load?.load1 ?? 0) > 2 ? 'text-warn' : undefined)}>
+                    {host.load?.load1?.toFixed(2) ?? '—'}{host.load?.cores ? ` / ${host.load.cores}核` : ''}
+                  </p>
                 </div>
               </div>
             )}
@@ -245,10 +259,13 @@ export default function OpsOverview() {
   )
 }
 
-function RailRow({ label, value }: { label: string; value: string }) {
+function RailRow({ icon, label, value }: { icon?: React.ReactNode; label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
-      <dt className="text-meta text-muted">{label}</dt>
+      <dt className="text-meta text-muted flex items-center gap-1.5">
+        {icon}
+        {label}
+      </dt>
       <dd className="text-num font-mono tnum">{value}</dd>
     </div>
   )
@@ -267,7 +284,7 @@ function ServiceBadge({ name, ready, deployed }: { name: string; ready?: boolean
   )
 }
 
-function QuickAction({ icon, label, to }: { icon: React.ReactNode; label: string; to: string }) {
+function QuickAction({ icon, label, desc, to }: { icon: React.ReactNode; label: string; desc?: string; to: string }) {
   return (
     <Link
       data-onboarding-target={`goto-${to}`}
@@ -275,7 +292,10 @@ function QuickAction({ icon, label, to }: { icon: React.ReactNode; label: string
       className="flex items-center gap-3 rounded-md px-2 py-2 text-sm font-medium text-ink hover:bg-surface-2 active:bg-surface-2 transition-colors group"
     >
       <span className="text-muted flex-shrink-0">{icon}</span>
-      <span className="min-w-0 truncate group-hover:text-ink">{label}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate group-hover:text-ink">{label}</span>
+        {desc && <span className="block text-meta text-muted truncate font-normal">{desc}</span>}
+      </span>
       <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
     </Link>
   )
