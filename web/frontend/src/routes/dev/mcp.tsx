@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plug, Plus, Trash2, ToggleLeft, Pencil, FlaskConical } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -98,7 +100,7 @@ export default function DevMCP() {
 
   const { data: catalog } = useQuery<any[]>({
     queryKey: ['mcp-catalog'],
-    queryFn: () => api.get('/mcp/catalog'),
+    queryFn: () => api.get<any>('/mcp/catalog').then(d => d?.catalog ?? d?.servers ?? d),
   })
 
   const addMut = useMutation({
@@ -139,95 +141,96 @@ export default function DevMCP() {
   })
 
   return (
-    <>
-      <PageHeader title="MCP 服务器" description="Model Context Protocol 服务管理" doc={{ section: 'dev', item: 2, label: 'MCP 文档' }}>
-        <div className="flex items-center gap-2">
-          <PageAiAssistant page="mcp" context={data && data.length > 0 ? `MCP 服务器: ${data.length} 个\n${data.map((s: any) => `  ${s.name ?? s.id} [${s.transport ?? '?'}] ${s.enabled === false ? '(禁用)' : '(启用)'}`).join('\n')}` : '暂无 MCP 服务器'} />
-          <Button data-onboarding-target="mcp-add" size="sm" onClick={() => openAdd()}><Plus size={14} /> 添加</Button>
-        </div>
-      </PageHeader>
+    <PageShell
+      archetype="list"
+      header={
+        <PageHeader title="MCP 服务器" description="Model Context Protocol 服务管理" doc={{ section: 'dev', item: 2, label: 'MCP 文档' }}>
+          <div className="flex items-center gap-2">
+            <PageAiAssistant page="mcp" context={data && data.length > 0 ? `MCP 服务器: ${data.length} 个\n${data.map((s: any) => `  ${s.name ?? s.id} [${s.transport ?? '?'}] ${s.enabled === false ? '(禁用)' : '(启用)'}`).join('\n')}` : '暂无 MCP 服务器'} />
+            <Button data-onboarding-target="mcp-add" size="sm" onClick={() => openAdd()}><Plus size={14} /> 添加</Button>
+          </div>
+        </PageHeader>
+      }
+      main={
+        <>
+          {/* AI Insight */}
+          {!isLoading && data && data.length > 0 && (
+            <div data-onboarding-target="mcp-insight" className="min-w-0">
+            <AiInsightPanel
+              page="mcp"
+              title="MCP 服务洞察"
+              context={`MCP 服务器: ${data.length} 个 (${data.filter((s: any) => s.enabled !== false).length} 启用, ${data.filter((s: any) => s.enabled === false).length} 禁用)\n${data.map((s: any) => `  ${s.name ?? s.id} [${s.transport ?? 'stdio'}] ${s.enabled === false ? '(禁用)' : '(启用)'}`).join('\n')}\nMCP 目录: ${catalog?.length ?? 0} 个可用`}
+            />
+            </div>
+          )}
 
-      {/* AI Insight */}
-      {!isLoading && data && data.length > 0 && (
-        <div data-onboarding-target="mcp-insight" className="mb-5">
-        <AiInsightPanel
-          page="mcp"
-          title="MCP 服务洞察"
-          context={`MCP 服务器: ${data.length} 个 (${data.filter((s: any) => s.enabled !== false).length} 启用, ${data.filter((s: any) => s.enabled === false).length} 禁用)\n${data.map((s: any) => `  ${s.name ?? s.id} [${s.transport ?? 'stdio'}] ${s.enabled === false ? '(禁用)' : '(启用)'}`).join('\n')}\nMCP 目录: ${catalog?.length ?? 0} 个可用`}
-        />
-        </div>
-      )}
-
-      <Card data-onboarding-target="mcp-table" padding="none">
-        <DataTable
-          columns={[
-            { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
-              <div className="flex items-center gap-2">
-                <Plug size={14} className="text-muted" />
-                <span className="font-medium">{r.name}</span>
-              </div>
-            )},
-            { key: 'transport', title: '传输', minWidth: 90, priority: 'secondary', render: (r: any) => <Badge variant="muted">{r.transport || 'stdio'}</Badge> },
-            { key: 'enabled', title: '启用', minWidth: 90, priority: 'primary', render: (r: any) => (
-              <Switch checked={r.enabled !== false} onChange={() => toggleMut.mutate(r.name)} />
-            )},
-            { key: 'actions', title: '', width: '120px', minWidth: 120, render: (r: any) => (
-              <div className="flex items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={() => openEdit(r)} aria-label="编辑"><Pencil size={14} /></Button>
-                <Button data-onboarding-target="mcp-test" variant="ghost" size="sm" onClick={() => testMut.mutate(r.name)} aria-label="测试"><FlaskConical size={14} /></Button>
-                <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(r)} aria-label="删除"><Trash2 size={14} /></Button>
-              </div>
-            )},
-          ]}
-          data={shownServers}
-          keyFn={(r: any) => r.name}
-          empty={<p className="text-sm text-muted text-center py-8">暂无 MCP 服务器</p>}
-        />
-      </Card>
-
-      {/* MCP Catalog */}
-      <Card data-onboarding-target="mcp-catalog" className="mt-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-title font-semibold">MCP 目录</h2>
-          <Badge variant="muted">{shownCatalog.length} 个</Badge>
-        </div>
-        <div className="mb-4">
-          <input
-            data-ux="ux-mcp-find"
-            value={catalogFind}
-            onChange={(e) => setCatalogFind(e.target.value)}
-            placeholder="筛选目录名称或 ID"
-            aria-label="筛选 MCP 目录"
-            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
-          />
-        </div>
-        {shownCatalog.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {shownCatalog.map((item: any) => (
-              <Card key={item.name} padding="md">
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Plug size={14} className="text-muted" />
-                      <span className="font-medium text-sm">{item.name}</span>
-                    </div>
-                    <Badge variant="muted">{item.transport || 'stdio'}</Badge>
+          <SectionHeader title="MCP 服务器" onboardingTarget="mcp-table" meta={`${shownServers.length} 个`}>
+            <DataTable
+              columns={[
+                { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
+                  <div className="flex items-center gap-2">
+                    <Plug size={14} className="text-muted" />
+                    <span className="font-medium">{r.name}</span>
                   </div>
-                  {item.description && <p className="text-xs text-muted">{item.description}</p>}
-                  <Button data-onboarding-target="mcp-install" size="sm" variant="outline" onClick={() => openAdd(item)}>
-                    <Plus size={14} /> 安装
-                  </Button>
-                </div>
-              </Card>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-col items-center gap-2 py-8">
-            <Plug size={28} className="text-muted/40" />
-            <p className="text-sm text-muted">{catalog && catalog.length > 0 ? '无匹配目录' : '暂无可用目录'}</p>
-          </div>
-        )}
-      </Card>
+                )},
+                { key: 'transport', title: '传输', minWidth: 90, priority: 'secondary', render: (r: any) => <Badge variant="muted">{r.transport || 'stdio'}</Badge> },
+                { key: 'enabled', title: '启用', minWidth: 90, priority: 'primary', render: (r: any) => (
+                  <Switch checked={r.enabled !== false} onChange={() => toggleMut.mutate(r.name)} />
+                )},
+                { key: 'actions', title: '', width: '120px', minWidth: 120, render: (r: any) => (
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(r)} aria-label="编辑"><Pencil size={14} /></Button>
+                    <Button data-onboarding-target="mcp-test" variant="ghost" size="sm" onClick={() => testMut.mutate(r.name)} aria-label="测试"><FlaskConical size={14} /></Button>
+                    <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(r)} aria-label="删除"><Trash2 size={14} /></Button>
+                  </div>
+                )},
+              ]}
+              data={shownServers}
+              keyFn={(r: any) => r.name}
+              empty={<p className="text-sm text-muted text-center py-8">暂无 MCP 服务器</p>}
+            />
+          </SectionHeader>
+
+          {/* MCP Catalog */}
+          <SectionHeader title="MCP 目录" onboardingTarget="mcp-catalog" meta={`${shownCatalog.length} 个`}>
+            <div className="mb-4">
+              <input
+                data-ux="ux-mcp-find"
+                value={catalogFind}
+                onChange={(e) => setCatalogFind(e.target.value)}
+                placeholder="筛选目录名称或 ID"
+                aria-label="筛选 MCP 目录"
+                className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
+              />
+            </div>
+            {shownCatalog.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {shownCatalog.map((item: any) => (
+                  <Card key={item.name} padding="md">
+                    <div className="flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Plug size={14} className="text-muted" />
+                          <span className="font-medium text-sm">{item.name}</span>
+                        </div>
+                        <Badge variant="muted">{item.transport || 'stdio'}</Badge>
+                      </div>
+                      {item.description && <p className="text-xs text-muted">{item.description}</p>}
+                      <Button data-onboarding-target="mcp-install" size="sm" variant="outline" onClick={() => openAdd(item)}>
+                        <Plus size={14} /> 安装
+                      </Button>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-2 py-8">
+                <Plug size={28} className="text-muted/40" />
+                <p className="text-sm text-muted">{catalog && catalog.length > 0 ? '无匹配目录' : '暂无可用目录'}</p>
+              </div>
+            )}
+          </SectionHeader>
+
 
       {/* Delete server confirm */}
       <ConfirmDialog
@@ -318,6 +321,8 @@ export default function DevMCP() {
           </div>
         </div>
       </Dialog>
-    </>
+        </>
+      }
+    />
   )
 }

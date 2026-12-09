@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Bot, Plus, Play, Trash2, Settings, Square, ChevronDown, ChevronRight, Package } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -110,31 +112,48 @@ export default function DevHarness() {
   })
 
   return (
-    <>
-      <PageHeader title="Agent 编排" description="多 Agent 工作流编排与调试" doc={{ section: 'dev', item: 1, label: '编排文档' }}>
-        <PageAiAssistant page="harness" context={`Agent 编排: ${agents?.length ?? 0} 个 Agent, ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.run_id ? '运行中' : '空闲'}]`).join('\n')}`} />
-      </PageHeader>
+    <PageShell
+      archetype="detail"
+      header={
+        <PageHeader title="Agent 编排" description="多 Agent 工作流编排与调试" doc={{ section: 'dev', item: 1, label: '编排文档' }}>
+          <PageAiAssistant page="harness" context={`Agent 编排: ${agents?.length ?? 0} 个 Agent, ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.run_id ? '运行中' : '空闲'}]`).join('\n')}`} />
+        </PageHeader>
+      }
+      rail={
+        <div className="flex min-w-0 flex-col gap-6">
+          {/* AI Insight */}
+          {!isLoading && (
+            <div data-onboarding-target="harness-insight" className="min-w-0">
+            <AiInsightPanel
+              page="harness"
+              title="编排洞察"
+              context={`Agent 编排: ${agents?.length ?? 0} 个 Agent (${(agents ?? []).filter((a: any) => a.run_id).length} 运行中), ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话, 商店 ${storeHarnesses?.length ?? 0} 个\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.runner ?? 'host'}] ${a.run_id ? '运行中' : '空闲'}`).join('\n')}\n编排:\n${(harnesses ?? []).slice(0, 10).map((h: any) => `  ${typeof h === 'string' ? h : h.name}`).join('\n')}`}
+            />
+            </div>
+          )}
 
-      {/* AI Insight */}
-      {!isLoading && (
-        <div data-onboarding-target="harness-insight" className="mb-5">
-        <AiInsightPanel
-          page="harness"
-          title="编排洞察"
-          context={`Agent 编排: ${agents?.length ?? 0} 个 Agent (${(agents ?? []).filter((a: any) => a.run_id).length} 运行中), ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话, 商店 ${storeHarnesses?.length ?? 0} 个\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.runner ?? 'host'}] ${a.run_id ? '运行中' : '空闲'}`).join('\n')}\n编排:\n${(harnesses ?? []).slice(0, 10).map((h: any) => `  ${typeof h === 'string' ? h : h.name}`).join('\n')}`}
-        />
+          {/* 筛选 + 新建会话 —— 右栏快速操作 */}
+          <Card padding="sm">
+            <div className="flex flex-col gap-3">
+              <input
+                data-ux="ux-harness-find"
+                value={harnessFind}
+                onChange={(e) => setHarnessFind(e.target.value)}
+                placeholder="筛选编排名称"
+                aria-label="筛选编排"
+                className="h-9 w-full rounded-xs border border-line-strong bg-transparent px-2.5 text-sm"
+              />
+              <Button data-onboarding-target="harness-session" size="sm" variant="outline" onClick={() => setNewSessionOpen(true)}>
+                <Plus size={14} /> 新建会话
+              </Button>
+            </div>
+          </Card>
         </div>
-      )}
-
+      }
+      main={
+        <>
       {/* Agents + Sessions */}
-      <Card data-onboarding-target="harness-agents" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Bot size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">Agent 列表</h2>
-          </div>
-          <Badge variant="muted">{agents?.length ?? 0} 个</Badge>
-        </div>
+      <SectionHeader title="Agent 列表" onboardingTarget="harness-agents" meta={`${agents?.length ?? 0} 个`}>
         {isLoading ? <Skeleton height={100} /> : (
           <DataTable
             columns={[
@@ -184,9 +203,6 @@ export default function DevHarness() {
               Agent 会话
               <Badge variant="muted">{sessions?.length ?? 0} 个</Badge>
             </button>
-            <Button data-onboarding-target="harness-session" size="sm" variant="outline" onClick={() => setNewSessionOpen(true)}>
-              <Plus size={14} /> 新建会话
-            </Button>
           </div>
           {sessionsOpen && (
             sessions && sessions.length > 0 ? (
@@ -219,27 +235,10 @@ export default function DevHarness() {
             )
           )}
         </div>
-      </Card>
+      </SectionHeader>
 
       {/* Harnesses */}
-      <Card data-onboarding-target="harness-list" padding="lg" className="mb-6">
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <input
-            data-ux="ux-harness-find"
-            value={harnessFind}
-            onChange={(e) => setHarnessFind(e.target.value)}
-            placeholder="筛选编排名称"
-            aria-label="筛选编排"
-            className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
-          />
-        </div>
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Settings size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">编排流程</h2>
-          </div>
-          <Badge variant="muted">{harnesses?.length ?? 0} 个</Badge>
-        </div>
+      <SectionHeader title="编排流程" onboardingTarget="harness-list" meta={`${shownHarnessNames.length}/${harnesses?.length ?? 0} 个`}>
         <DataTable
           columns={[
             { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
@@ -296,15 +295,10 @@ export default function DevHarness() {
             )}
           </div>
         )}
-      </Card>
+      </SectionHeader>
 
       {/* Harness Store */}
-      <Card data-onboarding-target="harness-store" padding="lg">
-        <div className="flex items-center gap-2 mb-4">
-          <Package size={16} className="text-muted" />
-          <h2 className="text-title font-semibold">编排商店</h2>
-          <Badge variant="muted">{shownStore.length} 个</Badge>
-        </div>
+      <SectionHeader title="编排商店" onboardingTarget="harness-store" meta={`${shownStore.length} 个`}>
         {shownStore.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {shownStore.map((item: any) => (
@@ -328,7 +322,7 @@ export default function DevHarness() {
             <p className="text-sm text-muted">{storeSource.length ? '无匹配编排' : '暂无可用编排'}</p>
           </div>
         )}
-      </Card>
+      </SectionHeader>
 
       {/* Delete session confirm */}
       <ConfirmDialog
@@ -368,6 +362,8 @@ export default function DevHarness() {
           </div>
         </div>
       </Dialog>
-    </>
+        </>
+      }
+    />
   )
 }

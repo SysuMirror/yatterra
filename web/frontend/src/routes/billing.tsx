@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { StatusBanner } from '@/components/ui/Banner'
 import { useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CreditCard, ExternalLink, Copy, RefreshCw, Wallet, Receipt, Info, Layers, ArrowRightLeft } from 'lucide-react'
+import { CreditCard, ExternalLink, Copy, RefreshCw, Receipt, Layers, ArrowRightLeft } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -242,187 +245,166 @@ export default function Billing() {
     + `\n可分配 Pod：${pods.map((p) => `${p.name}(${yuan(p.balance_cents)})`).join('、') || '无'}`
     + `\n待支付 ${pendingCount} 笔`
 
+  // 初始只展示前 8 行 Pod 额度，点「展开全部」看完整列表（纯前端 slice）
+  const POD_PREVIEW = 8
+  const [podsExpanded, setPodsExpanded] = useState(false)
+  const shownPods = podsExpanded ? pods : pods.slice(0, POD_PREVIEW)
+
   return (
-    <>
-      <PageHeader
-        title="钱包与额度"
-        description="充进个人钱包，再分配给各个 Pod 独立扣费"
-        doc={{ section: 'ops', item: 3, label: '计费说明' }}
-      >
-        <Button variant="secondary" size="sm" onClick={() => { void refetchWallet(); void refetchOrders() }} aria-label="刷新">
-          <RefreshCw size={14} /> 刷新
-        </Button>
-        <PageAiAssistant page="mybilling" context={aiContext} />
-      </PageHeader>
-
-      {/* 怎么用 —— 三步 */}
-      <Card padding="md" className="mb-5 bg-surface-2 border-line">
-        <div className="flex items-center gap-2 mb-3 text-title font-semibold text-ink"><Info size={15} className="text-muted" /> 怎么用</div>
-        <div data-ux="ux-billing-step-jump" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {STEPS.map((s, i) => {
-            const done = i < payStep
-            const current = i === payStep
-            return (
-              <button
-                key={s.n}
-                type="button"
-                aria-current={current ? 'step' : undefined}
-                onClick={() => jumpPayStep(i)}
-                className={`flex gap-2 text-left rounded-md p-1 transition-colors ${current ? 'bg-surface-0 ring-1 ring-accent/30' : done ? 'hover:bg-surface-0' : 'cursor-default'}`}
-              >
-                <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${current || done ? 'bg-accent-solid' : 'bg-surface-3'}`}>{s.n}</span>
-                <span>
-                  <span className="block text-sm font-medium text-ink">{s.t}</span>
-                  <span className="block text-xs text-muted leading-relaxed">{s.d}</span>
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-      </Card>
-
-      {walletLoading ? <SkeletonCard /> : (
+    <PageShell
+      archetype="list"
+      header={
+        <PageHeader
+          title="钱包与额度"
+          description="充进个人钱包，再分配给各个 Pod 独立扣费"
+          doc={{ section: 'ops', item: 3, label: '计费说明' }}
+        >
+          <Button variant="secondary" size="sm" onClick={() => { void refetchWallet(); void refetchOrders() }} aria-label="刷新">
+            <RefreshCw size={14} /> 刷新
+          </Button>
+          <PageAiAssistant page="mybilling" context={aiContext} />
+        </PageHeader>
+      }
+      main={
         <>
-          {/* 钱包概览 */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
-            <Card padding="md">
-              <div className="text-xs text-muted mb-1 flex items-center gap-1" title="已充值、尚未分配的钱"><Wallet size={13} /> 钱包余额</div>
-              <div className={`text-num font-medium tnum ${balance <= 0 ? 'text-bad' : 'text-ink'}`}>{yuan(balance)}</div>
-            </Card>
-            <Card padding="md">
-              <div className="text-xs text-muted mb-1 flex items-center gap-1" title="各 Pod 当前额度合计"><Layers size={13} /> 已分配到 Pod</div>
-              <div className="text-num font-medium tnum text-ink">{yuan(allocated)}</div>
-            </Card>
-            <Card padding="md">
-              <div className="text-xs text-muted mb-1" title="你是其创建者或成员">可分配 Pod</div>
-              <div className="text-num font-medium tnum text-ink">{pods.length}</div>
-            </Card>
-            <Card padding="md">
-              <div className="text-xs text-muted mb-1" title="下单后未付款的数量">待支付订单</div>
-              <div className="text-num font-medium tnum text-ink">{pendingCount}</div>
-            </Card>
-          </div>
-
-          {account?.status && account.status !== 'active' && (
-            <StatusBanner className="mb-5">
-              你的钱包已被{account.status === 'suspended' ? '冻结' : '关闭'}，暂不能分配额度。请联系管理员。
-            </StatusBanner>
-          )}
-
-          {/* 待支付：小程序入口 */}
-          {pending && (
-            <Card padding="md" className="mb-5 border-line">
-              <div className="flex flex-wrap items-center gap-3">
-                <CreditCard size={18} className="text-muted" />
-                <div className="text-sm">
-                  <div className="font-semibold text-ink">订单 {pending.no} 待支付</div>
-                  <div className="text-xs text-muted">用微信小程序打开下方链接完成付款；支付成功后本页会自动刷新并进钱包。</div>
-                </div>
-                <div className="flex items-center gap-2 ml-auto">
-                  {(pending.scheme_url || pending.short_url) && (
-                    <a href={pending.scheme_url || pending.short_url} target="_blank" rel="noreferrer">
-                      <Button size="sm"><ExternalLink size={14} /> 去支付</Button>
-                    </a>
-                  )}
-                  <Button size="sm" variant="outline" onClick={() => copy(pending.scheme_url || pending.short_url)}>
-                    <Copy size={14} /> 复制链接
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setPending(null)}>关闭</Button>
-                </div>
-              </div>
-            </Card>
-          )}
-
-          {/* 充值 */}
-          <h2 className="text-title font-semibold text-ink mb-2">给钱包充值</h2>
-          {!configured && (
-            <div className="mb-5 rounded-md bg-warn/10 border border-warn/25 px-4 py-3 text-sm text-warn">
-              支付功能尚未配置（缺少 PAY_APP_SECRET），暂时无法下单充值。请联系管理员。
+          {/* 怎么用 —— 三步（次要说明，默认收起） */}
+          <SectionHeader title="怎么用" collapsible defaultOpen={false}>
+            <div data-ux="ux-billing-step-jump" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {STEPS.map((s, i) => {
+                const done = i < payStep
+                const current = i === payStep
+                return (
+                  <button
+                    key={s.n}
+                    type="button"
+                    aria-current={current ? 'step' : undefined}
+                    onClick={() => jumpPayStep(i)}
+                    className={`flex gap-2 text-left rounded-md p-1 transition-colors ${current ? 'bg-surface-2 ring-1 ring-accent/30' : done ? 'hover:bg-surface-2' : 'cursor-default'}`}
+                  >
+                    <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${current || done ? 'bg-accent-solid' : 'bg-surface-3'}`}>{s.n}</span>
+                    <span>
+                      <span className="block text-sm font-medium text-ink">{s.t}</span>
+                      <span className="block text-xs text-muted leading-relaxed">{s.d}</span>
+                    </span>
+                  </button>
+                )
+              })}
             </div>
-          )}
-          {items.length === 0 ? (
-            <EmptyState icon={<Receipt size={24} />} title="暂无可充值的金额档位" description="请等待管理员上架充值商品。" />
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 mb-5">
-              {items.map((it) => (
-                <Card key={it.item_key} padding="md" hover className="flex flex-col">
-                  <div data-ux="ux-billing-amount" className="flex items-baseline gap-2">
-                    <span className="text-title font-semibold text-ink tnum">{yuan(it.credit_cents || it.amount_cents)}</span>
-                    <span className="text-[10px] text-muted">到账</span>
+          </SectionHeader>
+
+          {walletLoading ? <SkeletonCard /> : (
+            <>
+              {/* 钱包概览数字（原 4 张卡收进工具行） */}
+              <FilterBar
+                stats={[
+                  { label: '钱包余额', value: yuan(balance) },
+                  { label: '已分配到 Pod', value: yuan(allocated) },
+                  { label: '可分配 Pod', value: pods.length },
+                  { label: '待支付订单', value: pendingCount },
+                ]}
+              />
+
+              {account?.status && account.status !== 'active' && (
+                <StatusBanner>
+                  你的钱包已被{account.status === 'suspended' ? '冻结' : '关闭'}，暂不能分配额度。请联系管理员。
+                </StatusBanner>
+              )}
+
+              {/* 待支付：小程序入口 */}
+              {pending && (
+                <Card padding="md" className="border-line">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <CreditCard size={18} className="text-muted" />
+                    <div className="text-sm">
+                      <div className="font-semibold text-ink">订单 {pending.no} 待支付</div>
+                      <div className="text-xs text-muted">用微信小程序打开下方链接完成付款；支付成功后本页会自动刷新并进钱包。</div>
+                    </div>
+                    <div className="flex items-center gap-2 ml-auto">
+                      {(pending.scheme_url || pending.short_url) && (
+                        <a href={pending.scheme_url || pending.short_url} target="_blank" rel="noreferrer">
+                          <Button size="sm"><ExternalLink size={14} /> 去支付</Button>
+                        </a>
+                      )}
+                      <Button size="sm" variant="outline" onClick={() => copy(pending.scheme_url || pending.short_url)}>
+                        <Copy size={14} /> 复制链接
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setPending(null)}>关闭</Button>
+                    </div>
                   </div>
-                  <div className="text-xs text-muted mb-3">
-                    {it.title}
-                    {it.credit_cents && it.credit_cents !== it.amount_cents
-                      ? `（支付 ${yuan(it.amount_cents)}）` : ''}
-                  </div>
-                  <Button size="sm" className="mt-auto" loading={creating === it.item_key}
-                          disabled={!configured} onClick={() => createOrder(it)}>
-                    充值
-                  </Button>
                 </Card>
-              ))}
-            </div>
-          )}
+              )}
 
-          {/* 我的 Pod 额度 */}
-          <Card padding="none" className="mb-5">
-            <div className="px-4 py-3 border-b border-line">
-              <div className="text-title font-semibold text-ink">我的 Pod 额度</div>
-            </div>
-            <div className="p-2">
-              <DataTable columns={podCols} data={pods} keyFn={(p) => p.name}
-                         empty={<EmptyState icon={<Layers size={20} />} title="还没有可分配的 Pod"
-                                            description="加入或创建 Pod 后即可分配额度。" />} />
-            </div>
-          </Card>
-
-          {/* 选中 Pod 的额度明细 */}
-          {openPod && (
-            <Card padding="none" className="mb-5 border-line">
-              <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-3">
-                <div>
-                  <div className="text-title font-semibold text-ink">Pod「{openPod}」额度明细</div>
-                  <div className="text-xs text-muted">
-                    当前额度 {podLoading ? '…' : yuan(podAccount?.balance_cents ?? 0)}
-                    {podAccount?.status && podAccount.status !== 'active' ? ` · ${POD_STATUS[podAccount.status] ?? podAccount.status}` : ''}
+              {/* 充值 */}
+              <SectionHeader title="给钱包充值" meta={configured ? `${items.length} 档` : '未配置'}>
+                {!configured && (
+                  <div className="mb-4 rounded-md bg-warn/10 border border-warn/25 px-4 py-3 text-sm text-warn">
+                    支付功能尚未配置（缺少 PAY_APP_SECRET），暂时无法下单充值。请联系管理员。
                   </div>
-                </div>
-                <div className="ml-auto flex items-center gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setOpenPod(null)}>收起</Button>
-                </div>
-              </div>
-              <div className="p-2">
-                <DataTable columns={podLedgerCols} data={podLedger as any} keyFn={(r: any) => String(r.id)}
-                           empty={<EmptyState icon={<Receipt size={20} />} title="暂无记录" description="分配额度或产生用量后出现。" />} />
-              </div>
-            </Card>
-          )}
+                )}
+                {items.length === 0 ? (
+                  <EmptyState icon={<Receipt size={24} />} title="暂无可充值的金额档位" description="请等待管理员上架充值商品。" />
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                    {items.map((it) => (
+                      <Card key={it.item_key} padding="md" hover className="flex flex-col">
+                        <div data-ux="ux-billing-amount" className="flex items-baseline gap-2">
+                          <span className="text-title font-semibold text-ink tnum">{yuan(it.credit_cents || it.amount_cents)}</span>
+                          <span className="text-[10px] text-muted">到账</span>
+                        </div>
+                        <div className="text-xs text-muted mb-3">
+                          {it.title}
+                          {it.credit_cents && it.credit_cents !== it.amount_cents
+                            ? `（支付 ${yuan(it.amount_cents)}）` : ''}
+                        </div>
+                        <Button size="sm" className="mt-auto" loading={creating === it.item_key}
+                                disabled={!configured} onClick={() => createOrder(it)}>
+                          充值
+                        </Button>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+              </SectionHeader>
 
-          {/* 钱包流水 + 充值订单 */}
-          <div className="space-y-5">
-            <Card padding="none">
-              <div className="px-4 py-3 border-b border-line">
-                <div className="text-title font-semibold text-ink">钱包流水</div>
-              </div>
-              <div className="p-2">
+              {/* 我的 Pod 额度（初始截断 8 行） */}
+              <SectionHeader
+                title="我的 Pod 额度"
+                meta={`${shownPods.length}/${pods.length} 个`}
+                actions={pods.length > POD_PREVIEW && !podsExpanded ? (
+                  <Button size="sm" variant="outline" onClick={() => setPodsExpanded(true)}>展开全部</Button>
+                ) : undefined}
+              >
+                <DataTable columns={podCols} data={shownPods} keyFn={(p) => p.name}
+                           empty={<EmptyState icon={<Layers size={20} />} title="还没有可分配的 Pod"
+                                              description="加入或创建 Pod 后即可分配额度。" />} />
+              </SectionHeader>
+
+              {/* 选中 Pod 的额度明细 */}
+              {openPod && (
+                <SectionHeader
+                  title={`Pod「${openPod}」额度明细`}
+                  meta={podLoading ? '…' : `当前额度 ${yuan(podAccount?.balance_cents ?? 0)}${podAccount?.status && podAccount.status !== 'active' ? ` · ${POD_STATUS[podAccount.status] ?? podAccount.status}` : ''}`}
+                  actions={<Button size="sm" variant="outline" onClick={() => setOpenPod(null)}>收起</Button>}
+                >
+                  <DataTable columns={podLedgerCols} data={podLedger as any} keyFn={(r: any) => String(r.id)}
+                             empty={<EmptyState icon={<Receipt size={20} />} title="暂无记录" description="分配额度或产生用量后出现。" />} />
+                </SectionHeader>
+              )}
+
+              {/* 钱包流水（主列表） */}
+              <SectionHeader title="钱包流水" meta={`${wLedger.length} 条`}>
                 <DataTable columns={wLedgerCols} data={wLedger as any} keyFn={(r: any) => String(r.id)}
                            empty={<EmptyState icon={<Receipt size={20} />} title="暂无流水" description="去上方选档位充值。" />} />
-              </div>
-            </Card>
+              </SectionHeader>
 
-            <Card padding="none">
-              <div className="px-4 py-3 border-b border-line">
-                <div className="text-title font-semibold text-ink">充值订单</div>
-              </div>
-              <div className="p-2">
+              {/* 充值订单（历史，默认收起） */}
+              <SectionHeader title="充值订单" meta={`${orders.length} 笔`} collapsible defaultOpen={false}>
                 <DataTable columns={orderCols} data={orders} keyFn={(o) => o.out_trade_no}
                            empty={<EmptyState icon={<Receipt size={20} />} title="暂无订单" description="点击上方金额档位即可下单。" />} />
-              </div>
-            </Card>
-          </div>
-        </>
-      )}
+              </SectionHeader>
+            </>
+          )}
+
 
       {/* 分配额度 */}
       <Dialog open={!!allocFor} onClose={() => setAllocFor(null)}
@@ -457,6 +439,8 @@ export default function Billing() {
           </div>
         </div>
       </Dialog>
-    </>
+        </>
+      }
+    />
   )
 }

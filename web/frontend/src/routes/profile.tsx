@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { User, Key, Link, Unlink, RefreshCw, Bell, BellOff, Check, Download, Smartphone, ShieldCheck, Loader2 } from 'lucide-react'
+import { User, Key, Link, Unlink, RefreshCw, Check, Download, Smartphone, ShieldCheck, Loader2 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -229,281 +231,253 @@ export default function Profile() {
   }
 
   return (
-    <>
-      <PageHeader title="个人管理" description="账户设置与身份绑定" doc={{ section: 'profile', item: 0, label: '账户文档' }}>
-        <PageAiAssistant page="profile" context={profile ? `用户: ${profile.user ?? '?'}, 角色: ${profile.role ?? '?'}, 身份绑定: ${identities.length} 个 (${boundProviders.join(', ') || '无'}), OAuth: ${oauthProvider ?? '无'}${oauthName ? ` (${oauthName})` : ''}` : '暂无用户数据'} />
-      </PageHeader>
-
-      {/* Account Info */}
-      <Card data-onboarding-target="profile-account" padding="lg" className="mb-6">
-        <div className="flex items-center gap-4 mb-6">
-          <div className="w-14 h-14 rounded-2xl bg-accent-light flex items-center justify-center">
-            <User size={28} className="text-accent" />
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold">{auth.user || profile?.user || '—'}</h2>
-            <Badge variant="accent">{auth.role || profile?.role || 'user'}</Badge>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-          <div><span className="text-muted">用户名</span><p className="font-medium mt-0.5">{auth.user || '—'}</p></div>
-          <div><span className="text-muted">角色</span><p className="font-medium mt-0.5">{auth.role || '—'}</p></div>
-          <div><span className="text-muted">权限数</span><p className="font-medium mt-0.5">{auth.perms.size}</p></div>
-          {oauthProvider && (
-            <div>
-              <span className="text-muted">登录方式</span>
-              <p className="font-medium mt-0.5 flex items-center gap-1.5">
-                <span
-                  className="inline-flex items-center justify-center w-5 h-5 rounded-full text-white text-xs font-bold flex-shrink-0"
-                  style={{ background: PROVIDER_COLORS[oauthProvider] || PROVIDER_FALLBACK_COLOR }}
-                >
-                  {PROVIDER_LETTER[oauthProvider] || '?'}
-                </span>
-                {PROVIDER_LABELS[oauthProvider] || oauthProvider}
-              </p>
-            </div>
-          )}
-          {oauthName && <div><span className="text-muted">显示名</span><p className="font-medium mt-0.5">{oauthName}</p></div>}
-          {oauthEmail && <div><span className="text-muted">邮箱</span><p className="font-medium mt-0.5">{oauthEmail}</p></div>}
-        </div>
-      </Card>
-
-      {/* Identities */}
-      <Card data-onboarding-target="profile-oauth" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm font-semibold">身份绑定</h2>
-        </div>
-        {identities.length > 0 ? (
-          <div className="space-y-2">
-            {identities.map((id: any, i: number) => {
-              const prov = id.provider || id.kind
-              const color = PROVIDER_COLORS[prov] || PROVIDER_FALLBACK_COLOR
-              const letter = PROVIDER_LETTER[prov] || '?'
-              const label = PROVIDER_LABELS[prov] || prov
-              return (
-                <div key={i} className="flex items-center gap-3 p-3 rounded-xl hover:bg-black/[0.02]">
-                  <span
-                    className="inline-flex items-center justify-center w-9 h-9 rounded-full text-white text-sm font-bold flex-shrink-0"
-                    style={{ background: color, boxShadow: `0 2px 8px ${color}40` }}
-                  >
-                    {letter}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold">{label} — {id.provider_name || id.provider_uid || id.display_name || id.uid || '—'}</div>
-                    {id.provider_email && <div className="text-xs text-muted mt-0.5">{id.provider_email}</div>}
-                  </div>
-                  <Button variant="ghost" size="sm" onClick={() => api.post('/profile/unbind', { id: id.id }).then(() => { toast({ type: 'success', message: '已解绑' }); qc.invalidateQueries({ queryKey: ['profile'] }) })}>
-                    <Unlink size={14} />
-                  </Button>
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <p className="text-sm text-muted">暂无绑定身份</p>
-        )}
-        <div className="space-y-3 mt-4">
-          {(['ssemarket', 'unisso'] as const).map((prov) => {
-            const color = PROVIDER_COLORS[prov]
-            const letter = PROVIDER_LETTER[prov]
-            const label = PROVIDER_LABELS[prov]
-            const isBound = boundProviders.includes(prov)
-            return (
-              <div key={prov}>
-                <button
-                  data-onboarding-target="profile-oauth-bind"
-                  className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-xl text-white font-semibold text-sm transition-all"
-                  style={{
-                    background: isBound ? `${color}60` : color,
-                    boxShadow: isBound ? 'none' : `0 0 0 0.5px ${color}4D, 0 2px 8px ${color}33`,
-                    opacity: isBound ? 0.4 : 1,
-                    cursor: isBound ? 'default' : 'pointer',
-                  }}
-                  disabled={isBound}
-                  onClick={() => { if (!isBound) window.location.href = `/api/auth/oauth/${prov}` }}
-                >
-                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/20 text-xs font-bold">{letter}</span>
-                  绑定 {label}
-                </button>
-                {isBound && (
-                  <span className="flex items-center gap-1 text-xs font-semibold mt-1 text-ok">
-                    <Check size={12} /> 已绑定
-                  </span>
-                )}
+    <PageShell
+      archetype="detail"
+      header={
+        <PageHeader title="个人管理" description="账户设置与身份绑定" doc={{ section: 'profile', item: 0, label: '账户文档' }}>
+          <PageAiAssistant page="profile" context={profile ? `用户: ${profile.user ?? '?'}, 角色: ${profile.role ?? '?'}, 身份绑定: ${identities.length} 个 (${boundProviders.join(', ') || '无'}), OAuth: ${oauthProvider ?? '无'}${oauthName ? ` (${oauthName})` : ''}` : '暂无用户数据'} />
+        </PageHeader>
+      }
+      rail={
+        <>
+          {/* Identities —— 低频身份绑定入右栏 */}
+          <SectionHeader title="身份绑定" onboardingTarget="profile-oauth" meta={`${identities.length} 个`}>
+            {identities.length > 0 ? (
+              <div className="space-y-2">
+                {identities.map((id: any, i: number) => {
+                  const prov = id.provider || id.kind
+                  const color = PROVIDER_COLORS[prov] || PROVIDER_FALLBACK_COLOR
+                  const letter = PROVIDER_LETTER[prov] || '?'
+                  const label = PROVIDER_LABELS[prov] || prov
+                  return (
+                    <div key={i} className="flex items-center gap-3 p-3 rounded-md hover:bg-surface-2">
+                      <span
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-full text-white text-sm font-bold flex-shrink-0"
+                        style={{ background: color }}
+                      >
+                        {letter}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold">{label} — {id.provider_name || id.provider_uid || id.display_name || id.uid || '—'}</div>
+                        {id.provider_email && <div className="text-xs text-muted mt-0.5">{id.provider_email}</div>}
+                      </div>
+                      <Button variant="ghost" size="sm" onClick={() => api.post('/profile/unbind', { id: id.id }).then(() => { toast({ type: 'success', message: '已解绑' }); qc.invalidateQueries({ queryKey: ['profile'] }) })}>
+                        <Unlink size={14} />
+                      </Button>
+                    </div>
+                  )
+                })}
               </div>
-            )
-          })}
-        </div>
-      </Card>
-
-      <Card data-onboarding-target="profile-theme" padding="lg" className="mb-6">
-        <h2 className="text-sm font-semibold">外观主题</h2>
-        <p className="mb-3 mt-1 text-xs text-muted">选择白天、黑夜，或自动跟随浏览器。偏好保存在当前浏览器。</p>
-        <div className="max-w-sm"><ThemePicker /></div>
-      </Card>
-
-      {/* Password */}
-      <Card padding="lg" className="mb-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold">修改密码</h2>
-            <p className="text-xs text-muted mt-0.5">更新你的登录密码</p>
-          </div>
-          <Button data-onboarding-target="profile-password" variant="secondary" size="sm" onClick={() => setPwOpen(true)}><Key size={14} /> 修改</Button>
-        </div>
-      </Card>
-
-      {/* Account Security Check */}
-      <Card data-onboarding-target="profile-security" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-light text-accent">
-              <ShieldCheck size={18} />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold">账户安全体检</h2>
-              <p className="mt-0.5 text-xs text-muted">基于你当前的账户状态，让 AI 现场给出安全评估与改进建议。</p>
-            </div>
-          </div>
-          <Button data-onboarding-target="profile-security-run" variant="secondary" size="sm" onClick={handleSecurityCheck} disabled={secBusy}>
-            {secBusy ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
-            {secBusy ? '体检中…' : '开始体检'}
-          </Button>
-        </div>
-        {secResult && (
-          <div className="mt-4 rounded-xl bg-black/[0.02] p-4 text-sm">
-            <MarkdownContent content={secResult} />
-          </div>
-        )}
-      </Card>
-
-      {/* PWA Install */}
-      <Card data-onboarding-target="profile-install" padding="lg" className="mb-6">
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-light text-accent">
-            <Smartphone size={18} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold">YatTerra 应用</h2>
-            <p className="mt-0.5 text-xs leading-5 text-muted">
-              {isInstalled
-                ? '应用已安装，可从桌面或主屏幕直接打开；资源管理和终端操作仍需联网。'
-                : isIos
-                  ? '在 Safari 中点击分享 → 添加到主屏幕，即可像应用一样使用。'
-                  : '安装到桌面或主屏幕，通过独立窗口快速打开。资源管理和终端操作仍需联网。'}
-            </p>
-            {isInstalled ? (
-              <p className="mt-2 text-xs font-semibold text-ok">已安装</p>
-            ) : canInstall ? (
-              <Button data-onboarding-target="profile-install-btn" className="mt-3" size="sm" onClick={() => { void promptInstall().catch(() => toast({ type: 'error', message: '未能打开安装提示，请通过浏览器菜单安装。' })) }}>
-                <Download size={14} /> 安装应用
-              </Button>
             ) : (
-              <p className="mt-2 text-xs text-muted">也可以使用浏览器菜单中的「安装应用」或「添加到主屏幕」。</p>
+              <p className="text-sm text-muted">暂无绑定身份</p>
             )}
-
-            {/* 增强能力：仅在支持的浏览器/已安装场景下点亮 */}
-            <div className="mt-3 space-y-1.5 border-t border-black/[0.06] pt-3">
-              {[
-                { label: '图标未读角标', on: badgeSupported },
-                { label: '后台同步未读', on: periodicSupported && periodicSync },
-                { label: '离线资源持久化', on: persisted },
-              ].map((cap) => (
-                <div key={cap.label} className="flex items-center gap-2 text-xs">
-                  <span className={`h-1.5 w-1.5 rounded-full ${cap.on ? 'bg-ok' : 'bg-black/20'}`} />
-                  <span className={cap.on ? 'text-ink-2' : 'text-muted'}>{cap.label}</span>
-                  <span className="ml-auto text-[11px] text-muted">{cap.on ? '已启用' : '不可用'}</span>
-                </div>
-              ))}
-              {!persisted && (
-                <button
-                  className="mt-1 text-xs text-accent hover:underline"
-                  onClick={() => { void requestPersistentStorage().then(setPersisted) }}
-                >
-                  申请持久化存储
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      {/* Version Update */}
-      <Card padding="lg" className="mb-6">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold">版本更新</h2>
-            <p className="mt-0.5 text-xs text-muted">检查并获取最新版本，刷新后即可使用。</p>
-          </div>
-          <Button data-onboarding-target="profile-update" variant="secondary" size="sm" onClick={handleCheckUpdate} disabled={checking}>
-            <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-            {checking ? '检查中…' : '检查更新'}
-          </Button>
-        </div>
-      </Card>
-
-      {/* Push Notifications */}
-      <Card data-onboarding-target="profile-push" padding="lg" className="">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            {pushEnabled ? <Bell size={18} className="text-accent" /> : <BellOff size={18} className="text-muted" />}
-            <div>
-              <h2 className="text-sm font-semibold">推送通知</h2>
-              <p data-ux="ux-profile-push-why" className="text-xs text-muted mt-0.5">
-                {!pushSupported ? '此浏览器不支持推送' :
-                  pushState === 'denied' ? '通知权限被拒绝。请到系统或浏览器的网站设置里允许通知，回到这里再打开开关。' :
-                  pushEnabled ? '已开启：风险告警等重要通知会推送到本设备' :
-                  '开启后，风险告警等重要通知会推送到本设备'}
-              </p>
-            </div>
-          </div>
-          <Switch
-            data-onboarding-target="profile-push-toggle"
-            checked={pushEnabled}
-            onChange={handlePushToggle}
-            disabled={!pushSupported || pushState === 'denied' || pushBusy}
-          />
-        </div>
-        {pushSupported && pushPrefs !== undefined && (
-          <div data-onboarding-target="profile-push-kinds" className="mt-4 pt-4 border-t border-black/[0.06]">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-ink-2">通知类型偏好</p>
-              <Button
-                data-onboarding-target="profile-push-save"
-                variant="secondary"
-                size="sm"
-                onClick={() => savePrefsMut.mutate()}
-                disabled={!prefsDirty || savePrefsMut.isPending}
-              >
-                {savePrefsMut.isPending ? '保存中…' : '保存偏好'}
-              </Button>
-            </div>
-            <p className="text-xs text-muted mb-3">选择要接收的推送类型，默认全部开启。</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {PUSH_KINDS.map(({ kind, label }) => {
-                const on = enabledKinds === null || enabledKinds.has(kind)
+            <div className="space-y-3 mt-4">
+              {(['ssemarket', 'unisso'] as const).map((prov) => {
+                const color = PROVIDER_COLORS[prov]
+                const letter = PROVIDER_LETTER[prov]
+                const label = PROVIDER_LABELS[prov]
+                const isBound = boundProviders.includes(prov)
                 return (
-                  <button
-                    key={kind}
-                    onClick={() => { haptic('light'); toggleKind(kind) }}
-                    className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-black/[0.03] active:bg-black/[0.06] transition-colors text-left"
-                  >
-                    <span
-                      className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
-                        on ? 'bg-accent border-accent text-white' : 'border-black/20 bg-white'
-                      }`}
+                  <div key={prov}>
+                    <button
+                      data-onboarding-target="profile-oauth-bind"
+                      className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-md text-white font-semibold text-sm transition-all"
+                      style={{
+                        background: isBound ? `${color}60` : color,
+                        opacity: isBound ? 0.4 : 1,
+                        cursor: isBound ? 'default' : 'pointer',
+                      }}
+                      disabled={isBound}
+                      onClick={() => { if (!isBound) window.location.href = `/api/auth/oauth/${prov}` }}
                     >
-                      {on && <Check size={12} strokeWidth={3} />}
-                    </span>
-                    <span className={`text-sm ${on ? 'text-ink' : 'text-muted'}`}>{label}</span>
-                  </button>
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/20 text-xs font-bold">{letter}</span>
+                      绑定 {label}
+                    </button>
+                    {isBound && (
+                      <span className="flex items-center gap-1 text-xs font-semibold mt-1 text-ok">
+                        <Check size={12} /> 已绑定
+                      </span>
+                    )}
+                  </div>
                 )
               })}
             </div>
-          </div>
-        )}
-      </Card>
+          </SectionHeader>
+
+          <SectionHeader title="外观主题" onboardingTarget="profile-theme">
+            <p className="mb-3 mt-1 text-xs text-muted">选择白天、黑夜，或自动跟随浏览器。偏好保存在当前浏览器。</p>
+            <div className="max-w-sm"><ThemePicker /></div>
+          </SectionHeader>
+        </>
+      }
+      main={
+        <>
+          {/* Account Info —— 主列身份摘要 */}
+          <Card data-onboarding-target="profile-account" padding="lg">
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-14 h-14 rounded-md bg-surface-2 flex items-center justify-center">
+                <User size={28} className="text-muted" />
+              </div>
+              <div>
+                <h2 className="text-title font-semibold">{auth.user || profile?.user || '—'}</h2>
+                <Badge variant="accent">{auth.role || profile?.role || 'user'}</Badge>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+              <div><span className="text-muted">用户名</span><p className="font-medium mt-0.5">{auth.user || '—'}</p></div>
+              <div><span className="text-muted">角色</span><p className="font-medium mt-0.5">{auth.role || '—'}</p></div>
+              <div><span className="text-muted">权限数</span><p className="font-medium mt-0.5">{auth.perms.size}</p></div>
+              {oauthProvider && (
+                <div>
+                  <span className="text-muted">登录方式</span>
+                  <p className="font-medium mt-0.5 flex items-center gap-1.5">
+                    <span
+                      className="inline-flex items-center justify-center w-5 h-5 rounded-full text-white text-xs font-bold flex-shrink-0"
+                      style={{ background: PROVIDER_COLORS[oauthProvider] || PROVIDER_FALLBACK_COLOR }}
+                    >
+                      {PROVIDER_LETTER[oauthProvider] || '?'}
+                    </span>
+                    {PROVIDER_LABELS[oauthProvider] || oauthProvider}
+                  </p>
+                </div>
+              )}
+              {oauthName && <div><span className="text-muted">显示名</span><p className="font-medium mt-0.5">{oauthName}</p></div>}
+              {oauthEmail && <div><span className="text-muted">邮箱</span><p className="font-medium mt-0.5">{oauthEmail}</p></div>}
+            </div>
+          </Card>
+
+          {/* Password */}
+          <SectionHeader title="修改密码" meta="更新你的登录密码" actions={<Button data-onboarding-target="profile-password" variant="secondary" size="sm" onClick={() => setPwOpen(true)}><Key size={14} /> 修改</Button>}>
+            {null}
+          </SectionHeader>
+
+          {/* Account Security Check */}
+          <SectionHeader title="账户安全体检" onboardingTarget="profile-security" meta="基于你当前的账户状态，让 AI 现场给出安全评估与改进建议。" actions={
+            <Button data-onboarding-target="profile-security-run" variant="secondary" size="sm" onClick={handleSecurityCheck} disabled={secBusy}>
+              {secBusy ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+              {secBusy ? '体检中…' : '开始体检'}
+            </Button>
+          }>
+            {secResult && (
+              <div className="mt-1 rounded-md bg-surface-2 p-4 text-sm">
+                <MarkdownContent content={secResult} />
+              </div>
+            )}
+          </SectionHeader>
+
+          {/* PWA Install */}
+          <SectionHeader title="YatTerra 应用" onboardingTarget="profile-install">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-surface-2 text-muted">
+                <Smartphone size={18} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="mt-0.5 text-xs leading-5 text-muted">
+                  {isInstalled
+                    ? '应用已安装，可从桌面或主屏幕直接打开；资源管理和终端操作仍需联网。'
+                    : isIos
+                      ? '在 Safari 中点击分享 → 添加到主屏幕，即可像应用一样使用。'
+                      : '安装到桌面或主屏幕，通过独立窗口快速打开。资源管理和终端操作仍需联网。'}
+                </p>
+                {isInstalled ? (
+                  <p className="mt-2 text-xs font-semibold text-ok">已安装</p>
+                ) : canInstall ? (
+                  <Button data-onboarding-target="profile-install-btn" className="mt-3" size="sm" onClick={() => { void promptInstall().catch(() => toast({ type: 'error', message: '未能打开安装提示，请通过浏览器菜单安装。' })) }}>
+                    <Download size={14} /> 安装应用
+                  </Button>
+                ) : (
+                  <p className="mt-2 text-xs text-muted">也可以使用浏览器菜单中的「安装应用」或「添加到主屏幕」。</p>
+                )}
+
+                {/* 增强能力：仅在支持的浏览器/已安装场景下点亮 */}
+                <div className="mt-3 space-y-1.5 border-t border-line pt-3">
+                  {[
+                    { label: '图标未读角标', on: badgeSupported },
+                    { label: '后台同步未读', on: periodicSupported && periodicSync },
+                    { label: '离线资源持久化', on: persisted },
+                  ].map((cap) => (
+                    <div key={cap.label} className="flex items-center gap-2 text-xs">
+                      <span className={`h-1.5 w-1.5 rounded-full ${cap.on ? 'bg-ok' : 'bg-line-strong'}`} />
+                      <span className={cap.on ? 'text-ink-2' : 'text-muted'}>{cap.label}</span>
+                      <span className="ml-auto text-[11px] text-muted">{cap.on ? '已启用' : '不可用'}</span>
+                    </div>
+                  ))}
+                  {!persisted && (
+                    <button
+                      className="mt-1 text-xs text-accent-link hover:underline"
+                      onClick={() => { void requestPersistentStorage().then(setPersisted) }}
+                    >
+                      申请持久化存储
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </SectionHeader>
+
+          {/* Version Update */}
+          <SectionHeader title="版本更新" meta="检查并获取最新版本，刷新后即可使用。" actions={
+            <Button data-onboarding-target="profile-update" variant="secondary" size="sm" onClick={handleCheckUpdate} disabled={checking}>
+              <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
+              {checking ? '检查中…' : '检查更新'}
+            </Button>
+          } >{null}</SectionHeader>
+
+          {/* Push Notifications */}
+          <SectionHeader title="推送通知" onboardingTarget="profile-push" actions={
+            <Switch
+              data-onboarding-target="profile-push-toggle"
+              checked={pushEnabled}
+              onChange={handlePushToggle}
+              disabled={!pushSupported || pushState === 'denied' || pushBusy}
+            />
+          }>
+            <p data-ux="ux-profile-push-why" className="text-xs text-muted mt-0.5">
+              {!pushSupported ? '此浏览器不支持推送' :
+                pushState === 'denied' ? '通知权限被拒绝。请到系统或浏览器的网站设置里允许通知，回到这里再打开开关。' :
+                pushEnabled ? '已开启：风险告警等重要通知会推送到本设备' :
+                '开启后，风险告警等重要通知会推送到本设备'}
+            </p>
+            {pushSupported && pushPrefs !== undefined && (
+              <div data-onboarding-target="profile-push-kinds" className="mt-4 pt-4 border-t border-line">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-xs font-semibold text-ink-2">通知类型偏好</p>
+                  <Button
+                    data-onboarding-target="profile-push-save"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => savePrefsMut.mutate()}
+                    disabled={!prefsDirty || savePrefsMut.isPending}
+                  >
+                    {savePrefsMut.isPending ? '保存中…' : '保存偏好'}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted mb-3">选择要接收的推送类型，默认全部开启。</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {PUSH_KINDS.map(({ kind, label }) => {
+                    const on = enabledKinds === null || enabledKinds.has(kind)
+                    return (
+                      <button
+                        key={kind}
+                        onClick={() => { haptic('light'); toggleKind(kind) }}
+                        className="flex items-center gap-2.5 px-3 py-2.5 rounded-md hover:bg-surface-2 active:bg-surface-3 transition-colors text-left"
+                      >
+                        <span
+                          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-xs border transition-colors ${
+                            on ? 'bg-accent-solid border-accent-solid text-white' : 'border-line bg-surface-0'
+                          }`}
+                        >
+                          {on && <Check size={12} strokeWidth={3} />}
+                        </span>
+                        <span className={`text-sm ${on ? 'text-ink' : 'text-muted'}`}>{label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </SectionHeader>
 
       {/* Change Password Dialog */}
       <Dialog open={pwOpen} onClose={() => setPwOpen(false)} title="修改密码">
@@ -516,6 +490,8 @@ export default function Profile() {
           </div>
         </div>
       </Dialog>
-    </>
+        </>
+      }
+    />
   )
 }

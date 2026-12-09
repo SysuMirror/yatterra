@@ -6,6 +6,7 @@ import {
   Cpu, Container, Cloud, Lock, Webhook, FileText, Layers,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
@@ -32,18 +33,18 @@ interface DocItem {
   content: React.ReactNode
 }
 
-const CODE = (s: string) => <code className="px-1.5 py-0.5 rounded bg-black/[0.05] text-[13px] font-mono text-ink">{s}</code>
+const CODE = (s: string) => <code className="px-1.5 py-0.5 rounded-xs bg-surface-2 text-[13px] font-mono text-ink">{s}</code>
 function DocPre({ text }: { text: string }) {
   const [done, setDone] = useState(false)
   return (
     <div className="relative mb-3">
-      <button data-ux="ux-docs-copy" type="button" className="absolute right-2 top-2 px-2 text-[11px] text-accent" onClick={() => { navigator.clipboard.writeText(text).then(() => { setDone(true); window.setTimeout(() => setDone(false), 1200) }) }}>{done ? '已复制' : '复制'}</button>
-      <pre className="overflow-x-auto rounded-lg bg-black/[0.04] px-4 py-3 pr-16 text-[12.5px] leading-relaxed font-mono text-ink whitespace-pre">{text}</pre>
+      <button data-ux="ux-docs-copy" type="button" className="absolute right-2 top-2 px-2 text-[11px] text-accent-link" onClick={() => { navigator.clipboard.writeText(text).then(() => { setDone(true); window.setTimeout(() => setDone(false), 1200) }) }}>{done ? '已复制' : '复制'}</button>
+      <pre className="overflow-x-auto rounded-xs bg-surface-2 px-4 py-3 pr-16 text-[12.5px] leading-relaxed font-mono text-ink whitespace-pre">{text}</pre>
     </div>
   )
 }
 const PRE = (s: string) => <DocPre text={s} />
-const LINK = (label: string, href: string) => <a href={href} className="text-accent hover:underline inline-flex items-center gap-1">{label}<ArrowRight size={12} /></a>
+const LINK = (label: string, href: string) => <a href={href} className="text-accent-link hover:underline inline-flex items-center gap-1">{label}<ArrowRight size={12} /></a>
 const P = (...children: React.ReactNode[]) => <p className="text-sm text-ink-2 leading-relaxed mb-3">{children}</p>
 const H4 = (s: string) => <h4 className="text-sm font-semibold text-ink mb-2 mt-4">{s}</h4>
 const UL = (...items: React.ReactNode[]) => <ul className="list-disc list-inside text-sm text-ink-2 space-y-1 mb-3 ml-1">{items.map((i, idx) => <li key={idx}>{i}</li>)}</ul>
@@ -51,13 +52,13 @@ const TB = ({ headers, rows }: { headers: string[]; rows: string[][] }) => (
   <div className="overflow-x-auto mb-3 -mx-1 px-1">
     <table className="w-full text-sm border-collapse">
       <thead>
-        <tr className="border-b border-black/[0.06]">
+        <tr className="border-b-2 border-line-strong">
           {headers.map((h, i) => <th key={i} className="text-left py-2 pr-4 text-xs font-semibold text-muted whitespace-nowrap">{h}</th>)}
         </tr>
       </thead>
       <tbody>
         {rows.map((row, ri) => (
-          <tr key={ri} className="border-b border-black/[0.03]">
+          <tr key={ri} className="border-b border-line">
             {row.map((cell, ci) => <td key={ci} className="py-1.5 pr-4 text-ink-2 whitespace-nowrap">{cell}</td>)}
           </tr>
         ))}
@@ -109,7 +110,7 @@ const sections: DocSection[] = [
                 ['CPU', '分配的 CPU 核数', '2'],
                 ['内存', '分配的内存 (GB)', '4'],
                 ['GPU', '挂载的 GPU 数量 (0=无)', '0'],
-                ['存储', '持久化存储大小 (GB)', '20'],
+                ['存储', '容器 /data 的硬上限 (GB)。只增不减，在线扩容，不重启。/home/cloud 不受这个数字限制', '20'],
               ],
             })}
           </>
@@ -175,7 +176,7 @@ const sections: DocSection[] = [
                 ['凭证', '数据库 / MinIO 连接信息'],
                 ['部署', '应用部署配置与运行管理'],
                 ['成员', 'Pod 成员邀请 / 审批 / 移除'],
-                ['设置', '资源、环境变量、改名、换节点、重置密码'],
+                ['设置', '资源、节点和磁盘检查、环境变量、改名、换节点、重置密码'],
               ],
             })}
           </>
@@ -296,8 +297,9 @@ exec python app.py`)}
             {UL(
               <>选一台具体节点。{CODE('auto')} 不能当目标</>,
               <>目标上已经有同一份目录时，只改调度并重新启动，不拷贝文件</>,
-              <>目录还没共享时会先停止，再把 home 拷到目标节点。权重文件（{CODE('*.pt')}、{CODE('*.safetensors')}、{CODE('*.gguf')} 等）默认不传，确认框里可以改</>,
-              <>Pod 已经分配了 GPU 时，目标节点必须有这些卡，否则先到设置里调整 GPU，再换节点</>,
+              <>目录还没共享时会先停止，再把 home 和 /data 拷到目标节点。权重文件（{CODE('*.pt')}、{CODE('*.safetensors')}、{CODE('*.gguf')} 等）默认不传。进度在窗口里看，不用守着一条会超时的请求</>,
+              <>拷贝失败会删掉目标上的半份目录，并回到原节点重新启动。源目录没删干净时，设置页的「节点和磁盘」会再删</>,
+              <>Pod 已经分配了 GPU 时，目标节点必须有这些卡。GPU 编号创建后不能在设置里改，要先调整分配再换节点</>,
               <>这是整台 Pod 换机器。部署页里训练任务换 GPU 卡是另一件事，不在这张卡上</>,
             )}
           </>
@@ -1041,8 +1043,10 @@ Content-Type: application/json
                 ['POST', '/api/pods/:name/restart', '重启 Pod'],
                 ['POST', '/api/pods/:name/rename', '改名 {name}。负责人。index 与 ssh/web 公网端口不变'],
                 ['GET', '/api/pods/:name/migrate-mode', '换节点方式 ?node=。shared 只改调度，copy 停机后拷贝 home'],
-                ['POST', '/api/pods/:name/migrate', '换节点 {node, exclude_weights?}。负责人。端口不变。有 GPU 时目标须覆盖这些卡。默认不传权重'],
-                ['POST', '/api/pods/:name/resize', '调整资源规格'],
+                ['POST', '/api/pods/:name/migrate', '换节点 {node, exclude_weights?}。立刻返回 job_id，进度看 GET /api/pods/migrate-jobs/:id/stream。负责人。端口不变'],
+                ['POST', '/api/pods/:name/resize', '调整 CPU / 内存（会重启）和 /data（只扩不缩，在线）'],
+                ['GET', '/api/pods/:name/placement', '节点、/data 镜像和可自动修复的偏差'],
+                ['POST', '/api/pods/:name/placement-repair', '立即做安全修复：在线扩 /data、补挂载、删换节点残留'],
                 ['POST', '/api/pods/:name/reset-pw', '重置 SSH 密码'],
                 ['GET', '/api/pods/:name/metrics', '实时指标'],
                 ['GET', '/api/pods/:name/metrics/history', '历史指标'],
@@ -1275,49 +1279,84 @@ export default function Docs() {
   // links intentionally continue through the accordion below unchanged.
   if (lessonId || (!searchParams.has('s') && !searchParams.has('i') && !searchParams.has('view'))) {
     return (
-      <>
-        <PageHeader title="文档" description="从创建 Pod 到发布应用的学习路径">
-          <PageAiAssistant page="docs" context="13 节学习路径；参考文档与管理员导航保留" />
-        </PageHeader>
-        <div data-ux="ux-docs-find" className="mb-4">
-          <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="在全部文档里找一节" aria-label="查找文档" className="h-9 w-full max-w-md rounded-md border border-black/10 bg-transparent px-3 text-sm" />
-        </div>
-        {find.trim() ? (
-          <ul className="space-y-1">
-            {docHits.map((hit) => (
-              <li key={hit.key}>
-                <button type="button" className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-black/[0.04]" onClick={() => openItem(hit.key, hit.sectionId, hit.itemIdx)}>
-                  <span className="text-muted">{hit.section} / </span>{hit.title}
-                </button>
-              </li>
-            ))}
-            {docHits.length === 0 && <li className="text-sm text-muted">没有匹配的章节</li>}
-          </ul>
-        ) : (
-          <div data-onboarding-target="docs-learning">
-            <LearningPath lessonId={lessonId ?? 'concepts'} canViewStaffDocs={canViewStaffDocs} />
-          </div>
-        )}
-      </>
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="文档" description="从创建 Pod 到发布应用的学习路径">
+            <PageAiAssistant page="docs" context="13 节学习路径；参考文档与管理员导航保留" />
+          </PageHeader>
+        }
+        main={
+          <>
+            <div data-ux="ux-docs-find">
+              <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="在全部文档里找一节" aria-label="查找文档" className="h-9 w-full max-w-md rounded-xs border border-line bg-transparent px-3 text-sm" />
+            </div>
+            {find.trim() ? (
+              <ul className="space-y-1">
+                {docHits.map((hit) => (
+                  <li key={hit.key}>
+                    <button type="button" className="w-full rounded-xs px-3 py-2 text-left text-sm hover:bg-surface-2" onClick={() => openItem(hit.key, hit.sectionId, hit.itemIdx)}>
+                      <span className="text-muted">{hit.section} / </span>{hit.title}
+                    </button>
+                  </li>
+                ))}
+                {docHits.length === 0 && <li className="text-sm text-muted">没有匹配的章节</li>}
+              </ul>
+            ) : (
+              <div data-onboarding-target="docs-learning">
+                <LearningPath lessonId={lessonId ?? 'concepts'} canViewStaffDocs={canViewStaffDocs} />
+              </div>
+            )}
+          </>
+        }
+      />
     )
   }
 
-  return (
-    <>
-      <PageHeader title="文档" description="平台使用指南与 API 参考">
-        <PageAiAssistant page="docs" context={`文档目录: ${visibleSections.length} 个章节\n${visibleSections.map(s => `  ${s.title}: ${s.items.map(i => i.title).join(', ')}`).join('\n')}`} />
-      </PageHeader>
+  const railSections = visibleSections.filter(section => searchParams.get('view') !== 'admin' || section.staffOnly)
 
-      <nav data-onboarding-target="docs-nav" aria-label="文档导航" className="mb-4 flex gap-4 text-sm text-accent"><Link to="/docs?lesson=concepts">学习路径</Link><Link to="/docs?view=reference">功能参考</Link>{canViewStaffDocs && <Link to="/docs?view=admin">管理员参考</Link>}</nav>
-      {searchParams.get("view") === "admin" && !canViewStaffDocs && <p role="status" className="mb-4 text-sm text-muted">管理员参考需要 infra.* / ops.* 或超级权限；请使用功能参考或学习路径。</p>}
+  return (
+    <PageShell
+      archetype="report"
+      header={
+        <PageHeader title="文档" description="平台使用指南与 API 参考">
+          <PageAiAssistant page="docs" context={`文档目录: ${visibleSections.length} 个章节\n${visibleSections.map(s => `  ${s.title}: ${s.items.map(i => i.title).join(', ')}`).join('\n')}`} />
+        </PageHeader>
+      }
+      rail={
+        <div className="flex min-w-0 flex-col gap-4">
+          <nav data-onboarding-target="docs-nav" aria-label="文档导航" className="flex flex-wrap gap-4 text-sm text-accent-link"><Link to="/docs?lesson=concepts">学习路径</Link><Link to="/docs?view=reference">功能参考</Link>{canViewStaffDocs && <Link to="/docs?view=admin">管理员参考</Link>}</nav>
+          {searchParams.get("view") === "admin" && !canViewStaffDocs && <p role="status" className="text-sm text-muted">管理员参考需要 infra.* / ops.* 或超级权限；请使用功能参考或学习路径。</p>}
+          {/* 章节跳转 —— 与主列折叠章同一状态源,点开右栏同步展开 */}
+          <div className="flex flex-col gap-0.5">
+            {railSections.map((section) => (
+              <button
+                key={section.id}
+                type="button"
+                onClick={() => toggleSection(section.id)}
+                className={cn(
+                  'flex items-center gap-2 rounded-xs px-2.5 py-1.5 text-left text-sm transition-colors',
+                  activeSection === section.id ? 'bg-surface-2 text-ink font-medium' : 'text-ink-2 hover:bg-surface-2',
+                )}
+              >
+                <span className="text-muted flex-shrink-0">{section.icon}</span>
+                <span className="truncate">{section.title}</span>
+                <span className="ml-auto font-mono tnum text-meta text-muted">{section.items.length}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      }
+      main={
+        <>
       <div className="space-y-3">
-        {visibleSections.filter(section => searchParams.get('view') !== 'admin' || section.staffOnly).map((section) => (
+        {railSections.map((section) => (
           <Card key={section.id} padding="none">
             {/* Section header */}
             <button
               data-onboarding-target="docs-section"
               onClick={() => toggleSection(section.id)}
-              className="w-full flex items-center gap-2.5 px-5 py-3.5 text-sm font-semibold text-ink hover:bg-black/[0.02] transition-colors"
+              className="w-full flex items-center gap-2.5 px-5 py-3.5 text-sm font-semibold text-ink hover:bg-surface-2 transition-colors"
             >
               <span className="text-muted">{section.icon}</span>
               {section.title}
@@ -1333,7 +1372,7 @@ export default function Docs() {
 
             {/* Section body */}
             {activeSection === section.id && (
-              <div className="border-t border-black/[0.06]">
+              <div className="border-t border-line">
                 {section.items.map((item, itemIdx) => {
                   const key = `${section.id}-${itemIdx}`
                   const isOpen = activeItem === key
@@ -1341,12 +1380,12 @@ export default function Docs() {
                     <div
                       key={key}
                       ref={(el) => { itemRefs.current[key] = el }}
-                      className={cn(itemIdx > 0 && 'border-t border-black/[0.04]')}
+                      className={cn(itemIdx > 0 && 'border-t border-line')}
                     >
                       <button
                         data-onboarding-target="docs-item"
                         onClick={() => openItem(key, section.id, itemIdx)}
-                        className="w-full flex items-center gap-2 px-5 py-2.5 text-sm text-ink-2 hover:bg-black/[0.015] transition-colors"
+                        className="w-full flex items-center gap-2 px-5 py-2.5 text-sm text-ink-2 hover:bg-surface-2 transition-colors"
                       >
                         <ChevronRight
                           size={14}
@@ -1370,6 +1409,8 @@ export default function Docs() {
           </Card>
         ))}
       </div>
-    </>
+        </>
+      }
+    />
   )
 }

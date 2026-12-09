@@ -2,6 +2,7 @@ import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Bot, Workflow, Plug, ChevronRight } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { api } from '@/api/client'
@@ -48,42 +49,46 @@ export default function DevOverview() {
   ].filter((l) => hasPerm(l.perm))
 
   return (
-    <>
-      <PageHeader title="开发" description="Agent、编排与模型服务" doc={{ section: 'dev', item: 0, label: '助手文档' }}>
-        <PageAiAssistant page="dev" context={aiContext} />
-      </PageHeader>
-
-      {/* AI Insight */}
-      {!agentsLoading && (
-        <div data-onboarding-target="dev-insight" className="mb-5">
-        <AiInsightPanel
-          page="dev"
-          title="开发概览洞察"
-          context={aiContext}
-        />
+    <PageShell
+      archetype="hub-right"
+      header={
+        <PageHeader title="开发" description="Agent、编排与模型服务" doc={{ section: 'dev', item: 0, label: '助手文档' }}>
+          <PageAiAssistant page="dev" context={aiContext} />
+        </PageHeader>
+      }
+      rail={
+        !agentsLoading ? (
+          <div data-onboarding-target="dev-insight" className="min-w-0">
+            <AiInsightPanel
+              page="dev"
+              title="开发概览洞察"
+              context={aiContext}
+            />
+          </div>
+        ) : undefined
+      }
+      main={
+        /* Link hub — 原 dev-stats 统计 tile 区与各摘要卡已删, 属性挂到保留容器 */
+        <div data-onboarding-target="dev-stats" className="min-w-0">
+          <section data-onboarding-target="dev-quick" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {links.map((l) => (
+              <Link
+                key={l.to}
+                data-onboarding-target={`goto-${l.to}`}
+                data-ux="ux-dev-hub-link"
+                to={l.to}
+                className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
+              >
+                <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
+                  {l.icon}
+                </div>
+                <span className="text-sm font-semibold group-hover:text-ink transition-colors">{l.label}</span>
+                <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
+              </Link>
+            ))}
+          </section>
         </div>
-      )}
-
-      {/* Link hub — 原 dev-stats 统计 tile 区与各摘要卡已删, 属性挂到保留容器 */}
-      <div data-onboarding-target="dev-stats" className="mb-6">
-        <section data-onboarding-target="dev-quick" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {links.map((l) => (
-            <Link
-              key={l.to}
-              data-onboarding-target={`goto-${l.to}`}
-              data-ux="ux-dev-hub-link"
-              to={l.to}
-              className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
-            >
-              <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
-                {l.icon}
-              </div>
-              <span className="text-sm font-semibold group-hover:text-ink transition-colors">{l.label}</span>
-              <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
-            </Link>
-          ))}
-        </section>
-      </div>
-    </>
+      }
+    />
   )
 }
