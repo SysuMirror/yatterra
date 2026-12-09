@@ -2,13 +2,14 @@ import { useState } from 'react'
 import { StatusBanner } from '@/components/ui/Banner'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, Server, HardDrive, Database, Bot } from 'lucide-react'
+import { ShieldCheck, ShieldQuestion, FolderOpen, Swords, ChevronRight, Bot } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
-import { Card } from '@/components/ui/Card'
-import { Input } from '@/components/ui/Input'
 import { Badge } from '@/components/ui/Badge'
+import { Input } from '@/components/ui/Input'
 import { Progress } from '@/components/ui/Progress'
 import { Button } from '@/components/ui/Button'
 import { api } from '@/api/client'
@@ -30,13 +31,6 @@ export default function OpsOverview() {
     queryKey: ['shared-root'],
     queryFn: () => api.get('/shared?path=/').catch(() => null),
     staleTime: 30_000,
-  })
-
-  // System health
-  const { data: host } = useQuery<any>({
-    queryKey: ['infra-host'],
-    queryFn: () => api.get('/infra/host'),
-    staleTime: 10_000,
   })
 
   // Service status
@@ -70,181 +64,193 @@ export default function OpsOverview() {
   })
   const sharedFiles = shared?.entries ?? (Array.isArray(shared) ? shared : [])
 
+  // System health
+  const { data: host } = useQuery<any>({
+    queryKey: ['infra-host'],
+    queryFn: () => api.get('/infra/host'),
+    staleTime: 10_000,
+  })
+
   const k3sReady = host?.k3s?.nodes?.every((n: any) => n.ready) ?? false
   const disks: any[] = Array.isArray(host?.disk) ? host.disk : []
   const shownDisks = disks
   const diskSummary = disks.map((d) => d.error ? `${d.mount} 不可用` : `${d.mount} ${(d.used_pct ?? 0).toFixed(1)}%`).join('，')
 
   return (
-    <>
-      <PageHeader title="运维" description="审计、共享与安全概览" doc={{ section: 'ops', item: 0, label: '运维文档' }}>
-        <PageAiAssistant page="ops" context={`运维概览: 今日审计 ${audit?.total ?? 0} 条, 威胁攻击 ${threat?.stats?.total_attacks ?? 0} 次, 封禁 ${threat?.stats?.total_banned ?? 0} 个, K3s ${k3sReady ? '正常' : '异常'}, 磁盘 ${diskSummary || '无'}`} />
-      </PageHeader>
+    <PageShell
+      archetype="hub-right"
+      header={
+        <>
+          <PageHeader title="运维" description="审计、共享与安全概览" doc={{ section: 'ops', item: 0, label: '运维文档' }}>
+            <PageAiAssistant page="ops" context={`运维概览: 今日审计 ${audit?.total ?? 0} 条, 威胁攻击 ${threat?.stats?.total_attacks ?? 0} 次, 封禁 ${threat?.stats?.total_banned ?? 0} 个, K3s ${k3sReady ? '正常' : '异常'}, 磁盘 ${diskSummary || '无'}`} />
+          </PageHeader>
 
-      {/* AI Insight */}
-      {!auditLoading && (
-        <div data-onboarding-target="ops-insight" className="mb-5">
-        <AiInsightPanel
-          page="ops"
-          title="运维概览洞察"
-          defaultCollapsed
-          context={`运维概览: 今日审计 ${(audit?.total ?? 0)} 条, 威胁 ${threat?.attacks ?? 0} 次攻击/${threat?.banned ?? 0} 封禁, 主机负载 ${host?.load?.load1 ?? '?'}\n最近审计:\n${(audit?.entries ?? []).slice(0, 10).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor ?? '?'} ${r.action ?? ''}`).join('\n')}`}
-        />
-        </div>
-      )}
-
-      {/* Error state */}
-      {auditError && (
-        <StatusBanner className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchAudit()}>重试</Button>}>
-          运维数据加载失败：{(auditError as any)?.message || '网络异常'}
-        </StatusBanner>
-      )}
-
-      {/* System health + services */}
-      <Card data-onboarding-target="ops-health" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Server size={16} className="text-ok" />
-            <h2 className="text-title font-semibold">系统与服务</h2>
-          </div>
-          <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent-link hover:underline">
-            查看详情 <ChevronRight size={12} />
-          </Link>
-        </div>
-        {host && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm mb-4">
-            <div>
-              <p className="text-xs text-muted mb-1">K3s 集群</p>
-              <Badge variant={k3sReady ? 'ok' : 'bad'} dot>{k3sReady ? '正常' : '异常'}</Badge>
+          {/* Error state */}
+          {auditError && (
+            <StatusBanner className="mb-6" actions={<Button variant="secondary" size="sm" onClick={() => refetchAudit()}>重试</Button>}>
+              运维数据加载失败：{(auditError as any)?.message || '网络异常'}
+            </StatusBanner>
+          )}
+        </>
+      }
+      rail={
+        <>
+          {/* AI Insight */}
+          {!auditLoading && (
+            <div data-onboarding-target="ops-insight" className="glass-card p-3">
+              <AiInsightPanel
+                page="ops"
+                title="运维概览洞察"
+                defaultCollapsed
+                context={`运维概览: 今日审计 ${(audit?.total ?? 0)} 条, 威胁 ${threat?.attacks ?? 0} 次攻击/${threat?.banned ?? 0} 封禁, 主机负载 ${host?.load?.load1 ?? '?'}\n最近审计:\n${(audit?.entries ?? []).slice(0, 10).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor ?? '?'} ${r.action ?? ''}`).join('\n')}`}
+              />
             </div>
-            <div>
-              <p className="text-xs text-muted mb-1">内存</p>
-              <div className="flex items-center gap-1">
-                <Progress value={host.mem?.used_pct ?? 0} size="sm" color={host.mem?.used_pct > 90 ? 'bad' : host.mem?.used_pct > 70 ? 'warn' : 'ok'} />
-                <span className="tnum text-xs">{Math.round(host.mem?.used_pct ?? 0)}%</span>
+          )}
+
+          {/* LLM usage summary */}
+          {llmUsage && (
+            <div data-onboarding-target="ops-llm" className="glass-card p-3">
+              <div className="text-sm font-medium mb-2 flex items-center gap-2">
+                <Bot size={14} className="text-muted" />
+                LLM 用量
+                <Link to="/dev/llm" className="ml-auto text-xs text-accent-link hover:underline flex items-center gap-1">
+                  详情 <ChevronRight size={12} />
+                </Link>
+              </div>
+              <dl className="space-y-1.5">
+                <RailRow label="总 Token" value={(llmUsage.total_tokens ?? 0).toLocaleString()} />
+                <RailRow label="Prompt" value={(llmUsage.prompt_tokens ?? 0).toLocaleString()} />
+                <RailRow label="Completion" value={(llmUsage.completion_tokens ?? 0).toLocaleString()} />
+                <RailRow label="总费用" value={`¥${(llmUsage.total_cost ?? 0).toFixed(2)}`} />
+              </dl>
+            </div>
+          )}
+
+          {/* Quick actions (纯 perm 过滤链接 hub; data-ux 属性保留) */}
+          <section data-onboarding-target="ops-stats" className="glass-card p-3 flex flex-col gap-2">
+            <div className="text-sm font-medium mb-0.5">快捷操作</div>
+            {canApprove && (
+              <QuickAction icon={<ShieldQuestion size={16} />} label="审批队列" to="/ops/approvals" />
+            )}
+            <QuickAction icon={<ShieldCheck size={16} />} label="查看审计" to="/ops/audit" />
+            <QuickAction icon={<FolderOpen size={16} />} label="浏览共享" to="/ops/shared" />
+            <QuickAction icon={<Swords size={16} />} label="攻防地图" to="/threat-map" />
+          </section>
+        </>
+      }
+      main={
+        <>
+          {/* System health + services */}
+          <SectionHeader
+            title="系统与服务"
+            onboardingTarget="ops-health"
+            actions={
+              <Link data-ux="ux-ops-host-link" to="/infra/host" className="inline-flex items-center gap-1 text-xs text-accent-link hover:underline">
+                查看详情 <ChevronRight size={12} />
+              </Link>
+            }
+          >
+            {host && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm mb-4">
+                <div>
+                  <p className="text-xs text-muted mb-1">K3s 集群</p>
+                  <Badge variant={k3sReady ? 'ok' : 'bad'} dot>{k3sReady ? '正常' : '异常'}</Badge>
+                </div>
+                <div>
+                  <p className="text-xs text-muted mb-1">内存</p>
+                  <div className="flex items-center gap-1">
+                    <Progress value={host.mem?.used_pct ?? 0} size="sm" color={host.mem?.used_pct > 90 ? 'bad' : host.mem?.used_pct > 70 ? 'warn' : 'ok'} />
+                    <span className="tnum text-xs">{Math.round(host.mem?.used_pct ?? 0)}%</span>
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <p className="text-xs text-muted">磁盘</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    {shownDisks.map((d: any, i: number) => {
+                      const pct = d.used_pct ?? 0
+                      return (
+                        <div key={`${d.mount}-${i}`}>
+                          <div className="flex items-center justify-between text-[10px] text-muted mb-0.5">
+                            <span className="font-mono truncate">{d.mount}</span>
+                            <span className="tnum">{d.error ? d.error : `${Math.round(pct)}%`}</span>
+                          </div>
+                          {!d.error && (
+                            <Progress value={pct} size="sm" color={pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'} />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs text-muted mb-1">负载</p>
+                  <p className="font-medium tnum">{host.load?.load1?.toFixed(2) ?? '—'}</p>
+                </div>
+              </div>
+            )}
+            <div data-onboarding-target="ops-services" className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-line/60 pt-4">
+              <ServiceBadge name="MinIO" ready={storage?.status?.ready} deployed={storage?.status?.deployed} />
+              <ServiceBadge name="MySQL" ready={databases?.status?.mysql?.ready} deployed={databases?.status?.mysql?.deployed} />
+              <ServiceBadge name="Redis" ready={databases?.status?.redis?.ready} deployed={databases?.status?.redis?.deployed} />
+              <ServiceBadge name="Qdrant" ready={databases?.status?.qdrant?.ready} deployed={databases?.status?.qdrant?.deployed} />
+            </div>
+          </SectionHeader>
+
+          {/* Recent audit */}
+          <SectionHeader
+            title="最近审计"
+            onboardingTarget="ops-recent-audit"
+            meta={`今日 ${auditTotal} 条`}
+            actions={
+              <Link to="/ops/audit" className="text-xs text-accent-link hover:underline flex items-center gap-1">
+                查看全部 <ChevronRight size={12} />
+              </Link>
+            }
+          >
+            <div className="mb-3">
+              <div className="w-full max-w-xs">
+                <Input
+                  data-ux="ux-ops-audit-find"
+                  value={auditFind}
+                  onChange={(e) => setAuditFind(e.target.value)}
+                  placeholder="操作者、动作或详情"
+                  aria-label="筛选审计"
+                  className="h-9 py-1.5 text-xs"
+                />
               </div>
             </div>
-            <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <p className="text-xs text-muted">磁盘</p>
+            {shownAudit.length > 0 ? (
+              <div className="space-y-2">
+                {shownAudit.map((entry: any, i: number) => (
+                  <div key={i} className="flex items-center gap-3 p-2.5 rounded-md hover:bg-surface-2 transition-colors">
+                    <span className="text-xs text-muted tnum w-[140px] flex-shrink-0">
+                      {formatDatetime(entry.ts || entry.time)}
+                    </span>
+                    <span className="text-sm font-medium flex-1 min-w-0 truncate">{entry.actor_label || entry.actor || entry.user}</span>
+                    <Badge variant={actionVariant(entry.action || entry.type)} className="text-[10px]">
+                      {entry.action || entry.type}
+                    </Badge>
+                  </div>
+                ))}
               </div>
-              <div className="space-y-1.5">
-                {shownDisks.map((d: any, i: number) => {
-                  const pct = d.used_pct ?? 0
-                  return (
-                    <div key={`${d.mount}-${i}`}>
-                      <div className="flex items-center justify-between text-[10px] text-muted mb-0.5">
-                        <span className="font-mono truncate">{d.mount}</span>
-                        <span className="tnum">{d.error ? d.error : `${Math.round(pct)}%`}</span>
-                      </div>
-                      {!d.error && (
-                        <Progress value={pct} size="sm" color={pct > 90 ? 'bad' : pct > 70 ? 'warn' : 'ok'} />
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-            <div>
-              <p className="text-xs text-muted mb-1">负载</p>
-              <p className="font-medium tnum">{host.load?.load1?.toFixed(2) ?? '—'}</p>
-            </div>
-          </div>
-        )}
-        <div data-onboarding-target="ops-services" className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-line/60 pt-4">
-          <ServiceBadge name="MinIO" ready={storage?.status?.ready} deployed={storage?.status?.deployed} />
-          <ServiceBadge name="MySQL" ready={databases?.status?.mysql?.ready} deployed={databases?.status?.mysql?.deployed} />
-          <ServiceBadge name="Redis" ready={databases?.status?.redis?.ready} deployed={databases?.status?.redis?.deployed} />
-          <ServiceBadge name="Qdrant" ready={databases?.status?.qdrant?.ready} deployed={databases?.status?.qdrant?.deployed} />
-        </div>
-      </Card>
+            ) : (
+              <p className="text-sm text-muted py-4 text-center">{auditEntries.length ? '无匹配审计' : '今日暂无审计事件'}</p>
+            )}
+          </SectionHeader>
+        </>
+      }
+    />
+  )
+}
 
-      {/* LLM usage summary */}
-      {llmUsage && (
-        <Card data-onboarding-target="ops-llm" padding="lg" className="mb-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Bot size={16} className="text-muted" />
-              <h2 className="text-title font-semibold">LLM 用量</h2>
-            </div>
-            <Link to="/dev/llm" className="text-xs text-accent-link hover:underline flex items-center gap-1">
-              查看详情 <ChevronRight size={12} />
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-            <div>
-              <p className="text-xs text-muted mb-1">总 Token</p>
-              <p className="font-medium tnum">{(llmUsage.total_tokens ?? 0).toLocaleString()}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted mb-1">Prompt</p>
-              <p className="font-medium tnum">{(llmUsage.prompt_tokens ?? 0).toLocaleString()}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted mb-1">Completion</p>
-              <p className="font-medium tnum">{(llmUsage.completion_tokens ?? 0).toLocaleString()}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted mb-1">总费用</p>
-              <p className="font-medium tnum">¥{(llmUsage.total_cost ?? 0).toFixed(2)}</p>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* Recent audit */}
-      <Card data-onboarding-target="ops-recent-audit" padding="lg" className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <ShieldCheck size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">最近审计</h2>
-            <Badge variant="muted">今日 {auditTotal} 条</Badge>
-          </div>
-          <Link to="/ops/audit" className="text-xs text-accent-link hover:underline flex items-center gap-1">
-            查看全部 <ChevronRight size={12} />
-          </Link>
-        </div>
-        <div className="mb-3">
-          <div className="w-full max-w-xs">
-            <Input
-              data-ux="ux-ops-audit-find"
-              value={auditFind}
-              onChange={(e) => setAuditFind(e.target.value)}
-              placeholder="操作者、动作或详情"
-              aria-label="筛选审计"
-              className="h-9 py-1.5 text-xs"
-            />
-          </div>
-        </div>
-        {shownAudit.length > 0 ? (
-          <div className="space-y-2">
-            {shownAudit.map((entry: any, i: number) => (
-              <div key={i} className="flex items-center gap-3 p-2.5 rounded-md hover:bg-surface-2 transition-colors">
-                <span className="text-xs text-muted tnum w-[140px] flex-shrink-0">
-                  {formatDatetime(entry.ts || entry.time)}
-                </span>
-                <span className="text-sm font-medium flex-1 min-w-0 truncate">{entry.actor_label || entry.actor || entry.user}</span>
-                <Badge variant={actionVariant(entry.action || entry.type)} className="text-[10px]">
-                  {entry.action || entry.type}
-                </Badge>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-sm text-muted py-4 text-center">{auditEntries.length ? '无匹配审计' : '今日暂无审计事件'}</p>
-        )}
-      </Card>
-
-      {/* Quick actions (纯 perm 过滤链接 hub; data-ux 属性保留) */}
-      <section data-onboarding-target="ops-stats" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {canApprove && (
-          <QuickAction icon={<ShieldQuestion size={18} />} label="审批队列" to="/ops/approvals" />
-        )}
-        <QuickAction icon={<ShieldCheck size={18} />} label="查看审计" to="/ops/audit" />
-        <QuickAction icon={<FolderOpen size={18} />} label="浏览共享" to="/ops/shared" />
-        <QuickAction icon={<Swords size={18} />} label="攻防地图" to="/threat-map" />
-      </section>
-    </>
+function RailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2">
+      <dt className="text-meta text-muted">{label}</dt>
+      <dd className="text-num font-mono tnum">{value}</dd>
+    </div>
   )
 }
 
@@ -266,14 +272,10 @@ function QuickAction({ icon, label, to }: { icon: React.ReactNode; label: string
     <Link
       data-onboarding-target={`goto-${to}`}
       to={to}
-      className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-2 transition-colors group"
+      className="flex items-center gap-3 rounded-md px-2 py-2 text-sm font-medium text-ink hover:bg-surface-2 active:bg-surface-2 transition-colors group"
     >
-      <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <span className="text-sm font-semibold group-hover:text-ink transition-colors">{label}</span>
-      </div>
+      <span className="text-muted flex-shrink-0">{icon}</span>
+      <span className="min-w-0 truncate group-hover:text-ink">{label}</span>
       <ChevronRight size={14} className="ml-auto text-muted/40 group-hover:text-muted transition-colors flex-shrink-0" />
     </Link>
   )

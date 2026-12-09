@@ -1,13 +1,15 @@
 import { useState, useRef, useMemo } from 'react'
-import { ShieldCheck, AlertTriangle, LogIn, Users, Download, BarChart3 } from 'lucide-react'
+import { Download } from 'lucide-react'
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell, CartesianGrid,
 } from 'recharts'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
+import AnchorNav from '@/components/layout/AnchorNav'
 import { PageAiAssistant, type PageAiAssistantHandle } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
-import { MetricCard } from '@/components/domain/MetricCard'
-import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { DataTable, type Column } from '@/components/ui/DataTable'
@@ -21,7 +23,6 @@ type Col<T> = Column<T> & {
 }
 import { SearchBar } from '@/components/ui/SearchBar'
 import { Select } from '@/components/ui/Select'
-import { SkeletonCard } from '@/components/ui/Skeleton'
 import { actionVariant, useAuditQuery } from './lib'
 import { useThemeStore } from '@/stores/theme'
 import { formatDatetime } from '@/lib/format'
@@ -150,166 +151,187 @@ export default function OpsAudit() {
     URL.revokeObjectURL(url)
   }
 
+  const anchorSections = [
+    { id: 'audit-stats', label: '统计', count: total, tone: total > 0 ? ('ok' as const) : undefined },
+    { id: 'audit-dist', label: '操作分布', count: stats.actionDist.length },
+    { id: 'audit-heatmap', label: '活动热力图' },
+    { id: 'audit-table', label: '明细', count: total },
+  ]
+
   return (
     <>
-      <PageHeader title="审计日志" description="系统操作审计追踪" count={total > 0 ? `共 ${total} 条` : undefined} doc={{ section: 'ops', item: 0, label: '审计文档' }}>
-        <div className="flex items-center gap-2">
-          <Button data-ux="ux-audit-export-why" data-onboarding-target="audit-export" variant="secondary" size="sm" disabled={!items.length} title={items.length ? '下载当前筛选结果' : '当前没有可导出的记录'} onClick={handleExportCsv}><Download size={14} /> 导出</Button>
-          <Button data-onboarding-target="audit-summarize" variant="secondary" size="sm" disabled={!items.length} onClick={handleSummarize}>让运维助手总结</Button>
-          <PageAiAssistant page="audit" ref={aiRef} context={items.length > 0 ? `审计日志: 共 ${total} 条, 当前显示 ${items.length} 条\n最近事件:\n${items.slice(0, 15).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor_label ?? r.actor ?? '?'} ${r.action ?? ''} ${r.target ?? ''}`).join('\n')}` : ''} />
-        </div>
-      </PageHeader>
-
-      {/* AI Insight */}
-      {!isLoading && items.length > 0 && (
-        <div data-onboarding-target="audit-insight" className="mb-5">
-        <AiInsightPanel
-          page="audit"
-          title="审计日志洞察"
-          context={`审计日志: 共 ${total} 条, 当前显示 ${items.length} 条\n失败/删除: ${stats.failCount}, 登录: ${stats.loginCount}, 活跃用户: ${stats.uniqueUsers}\n操作分布: ${stats.actionDist.map(a => `${a.name}(${a.count})`).join(', ')}\n最近事件:\n${items.slice(0, 20).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor_label ?? r.actor ?? '?'} ${r.action ?? ''} ${r.target ?? r.detail ?? ''}`).join('\n')}`}
-        />
-        </div>
-      )}
-
-      {/* Stats summary cards */}
-      <div data-onboarding-target="audit-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
-        {isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
-        ) : (
+      <PageShell
+        archetype="report"
+        header={
+          <PageHeader title="审计日志" description="系统操作审计追踪" count={total > 0 ? `共 ${total} 条` : undefined} doc={{ section: 'ops', item: 0, label: '审计文档' }}>
+            <div className="flex items-center gap-2">
+              <Button data-ux="ux-audit-export-why" data-onboarding-target="audit-export" variant="secondary" size="sm" disabled={!items.length} title={items.length ? '下载当前筛选结果' : '当前没有可导出的记录'} onClick={handleExportCsv}><Download size={14} /> 导出</Button>
+              <Button data-onboarding-target="audit-summarize" variant="secondary" size="sm" disabled={!items.length} onClick={handleSummarize}>让运维助手总结</Button>
+              <PageAiAssistant page="audit" ref={aiRef} context={items.length > 0 ? `审计日志: 共 ${total} 条, 当前显示 ${items.length} 条\n最近事件:\n${items.slice(0, 15).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor_label ?? r.actor ?? '?'} ${r.action ?? ''} ${r.target ?? ''}`).join('\n')}` : ''} />
+            </div>
+          </PageHeader>
+        }
+        rail={
           <>
-            <MetricCard icon={<ShieldCheck size={15} className="text-muted" />} label="事件总数" value={total} />
-            <MetricCard icon={<AlertTriangle size={15} className="text-bad" />} label="失败/删除" value={stats.failCount} />
-            <MetricCard icon={<LogIn size={15} className="text-ok" />} label="登录事件" value={stats.loginCount} />
-            <MetricCard icon={<Users size={15} className="text-muted" />} label="活跃用户" value={stats.uniqueUsers} />
+            <div className="glass-card p-3">
+              <div className="text-sm font-medium mb-2">报告元信息</div>
+              <div className="space-y-1.5">
+                <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">事件总数</span><span className="text-num font-mono tnum">{total}</span></div>
+                <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">失败/删除</span><span className="text-num font-mono tnum">{stats.failCount}</span></div>
+                <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">登录事件</span><span className="text-num font-mono tnum">{stats.loginCount}</span></div>
+                <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">活跃用户</span><span className="text-num font-mono tnum">{stats.uniqueUsers}</span></div>
+              </div>
+            </div>
+            <AnchorNav sections={anchorSections} />
           </>
-        )}
-      </div>
+        }
+        main={
+          <>
+            {/* AI Insight */}
+            {!isLoading && items.length > 0 && (
+              <div data-onboarding-target="audit-insight" className="glass-card p-4 lg:p-5">
+                <AiInsightPanel
+                  page="audit"
+                  title="审计日志洞察"
+                  context={`审计日志: 共 ${total} 条, 当前显示 ${items.length} 条\n失败/删除: ${stats.failCount}, 登录: ${stats.loginCount}, 活跃用户: ${stats.uniqueUsers}\n操作分布: ${stats.actionDist.map(a => `${a.name}(${a.count})`).join(', ')}\n最近事件:\n${items.slice(0, 20).map((r: any) => `  ${r.time ?? r.ts ?? ''} ${r.actor_label ?? r.actor ?? '?'} ${r.action ?? ''} ${r.target ?? r.detail ?? ''}`).join('\n')}`}
+                />
+              </div>
+            )}
 
-      {/* Action type distribution */}
-      {stats.actionDist.length > 0 && (
-        <Card data-onboarding-target="audit-dist" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-4">
-            <BarChart3 size={16} className="text-muted" />
-            <h2 className="text-title font-semibold">操作类型分布</h2>
-          </div>
-          <div className="h-40">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats.actionDist} layout="vertical" margin={{ top: 4, right: 16, bottom: 0, left: 80 }}>
-                <CartesianGrid stroke={gridStroke(dark)} horizontal={false} />
-                <XAxis type="number" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} />
-                <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={76} />
-                <Tooltip {...chartTooltip(dark)} />
-                <Bar dataKey="count" radius={[0, 4, 4, 0]} isAnimationActive={false}>
-                  {stats.actionDist.map((_: any, i: number) => (
-                    <Cell key={i} fill={actionColor(dark, i)} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
-      )}
+            {/* Stats summary —— 吸收进 FilterBar 工具行(audit-stats target 保留) */}
+            <div id="audit-stats" className="scroll-mt-20">
+            <FilterBar
+              onboardingTarget="audit-stats"
+              stats={[
+                { label: '事件总数', value: total },
+                { label: '失败/删除', value: stats.failCount },
+                { label: '登录事件', value: stats.loginCount },
+                { label: '活跃用户', value: stats.uniqueUsers },
+              ]}
+            />
+            </div>
 
-      {/* Hourly heatmap */}
-      {stats.maxHour > 0 && (
-        <Card data-onboarding-target="audit-heatmap" padding="lg" className="mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <h2 className="text-title font-semibold">24 小时活动热力图</h2>
-          </div>
-          <div className="flex gap-0.5">
-            {stats.hourBuckets.map((count, h) => {
-              const intensity = count / stats.maxHour
-              const bg = intensity === 0
-                ? 'bg-surface-2'
-                : intensity > 0.75
-                  ? 'bg-ink'
-                  : intensity > 0.5
-                    ? 'bg-ink-2'
-                    : intensity > 0.25
-                      ? 'bg-line-strong'
-                      : 'bg-surface-3'
-              return (
-                <div
-                  key={h}
-                  className={`flex-1 ${bg} rounded-xs h-8 flex items-end justify-center`}
-                  title={`${h}:00 — ${count} 事件`}
-                >
-                  <span className="text-[8px] text-muted mb-0.5">{h}</span>
+            {/* Action type distribution */}
+            {stats.actionDist.length > 0 && (
+              <SectionHeader id="audit-dist" title="操作类型分布" onboardingTarget="audit-dist" meta={`${stats.actionDist.length} 类`}>
+                <div className="h-40">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={stats.actionDist} layout="vertical" margin={{ top: 4, right: 16, bottom: 0, left: 80 }}>
+                      <CartesianGrid stroke={gridStroke(dark)} horizontal={false} />
+                      <XAxis type="number" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} />
+                      <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={76} />
+                      <Tooltip {...chartTooltip(dark)} />
+                      <Bar dataKey="count" radius={[0, 4, 4, 0]} isAnimationActive={false}>
+                        {stats.actionDist.map((_: any, i: number) => (
+                          <Cell key={i} fill={actionColor(dark, i)} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
-              )
-            })}
-          </div>
-        </Card>
-      )}
+              </SectionHeader>
+            )}
 
-      {/* Filters */}
-      <div className="flex items-center gap-3 mb-5 flex-wrap">
-        <SearchBar onboardingTarget="audit-search" value={actor} onChange={(v) => { setActor(v) }} placeholder="搜索操作者..." className="max-w-xs" />
-        <Select
-          onboardingTarget="audit-action"
-          value={action}
-          onChange={(v) => { setAction(v) }}
-          options={[
-            { value: '', label: '全部操作' },
-            { value: 'pod.create', label: '创建 Pod' },
-            { value: 'pod.delete', label: '删除 Pod' },
-            { value: 'pod.start', label: '启动 Pod' },
-            { value: 'pod.stop', label: '停止 Pod' },
-            { value: 'user.login', label: '登录' },
-            { value: 'user.create', label: '创建用户' },
-          ]}
-          className="w-[140px]"
-        />
-        <Select
-          onboardingTarget="audit-range"
-          value={dateRange}
-          onChange={(v) => { setDateRange(v) }}
-          options={[
-            { value: '', label: '全部时间' },
-            { value: 'today', label: '今天' },
-            { value: '7d', label: '最近 7 天' },
-          ]}
-          className="w-[130px]"
-        />
-        <Select
-          onboardingTarget="audit-limit"
-          value={limit}
-          onChange={(v) => { setLimit(v) }}
-          options={LIMIT_OPTIONS}
-          className="w-[120px]"
-        />
-      </div>
+            {/* Hourly heatmap */}
+            {stats.maxHour > 0 && (
+              <SectionHeader id="audit-heatmap" title="24 小时活动热力图" onboardingTarget="audit-heatmap">
+                <div className="flex gap-0.5">
+                  {stats.hourBuckets.map((count, h) => {
+                    const intensity = count / stats.maxHour
+                    const bg = intensity === 0
+                      ? 'bg-surface-2'
+                      : intensity > 0.75
+                        ? 'bg-ink'
+                        : intensity > 0.5
+                          ? 'bg-ink-2'
+                          : intensity > 0.25
+                            ? 'bg-line-strong'
+                            : 'bg-surface-3'
+                    return (
+                      <div
+                        key={h}
+                        className={`flex-1 ${bg} rounded-xs h-8 flex items-end justify-center`}
+                        title={`${h}:00 — ${count} 事件`}
+                      >
+                        <span className="text-[8px] text-muted mb-0.5">{h}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </SectionHeader>
+            )}
 
-      {/* Audit table */}
-      <Card data-onboarding-target="audit-table" padding="none">
-        <DataTable
-          columns={auditColumns}
-          {...({
-            // 手机卡片头: 操作者 + 操作徽标 拼接(列预算 E); 旧 DataTable 忽略此 prop
-            cardTitle: (r: any) => {
-              const a = r.actor || r.user || '—'
-              const shown = MODULE_ACTORS.has(a) ? a : (r.actor_label || a)
-              return (
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <span className="truncate">{shown}</span>
-                  <Badge variant={actionVariant(r.action || r.type)}>{r.action || r.type}</Badge>
+            {/* Filters */}
+            <div className="flex min-h-[44px] min-w-0 flex-wrap items-center gap-2">
+              <SearchBar onboardingTarget="audit-search" value={actor} onChange={(v) => { setActor(v) }} placeholder="搜索操作者..." className="max-w-xs" />
+              <Select
+                onboardingTarget="audit-action"
+                value={action}
+                onChange={(v) => { setAction(v) }}
+                options={[
+                  { value: '', label: '全部操作' },
+                  { value: 'pod.create', label: '创建 Pod' },
+                  { value: 'pod.delete', label: '删除 Pod' },
+                  { value: 'pod.start', label: '启动 Pod' },
+                  { value: 'pod.stop', label: '停止 Pod' },
+                  { value: 'user.login', label: '登录' },
+                  { value: 'user.create', label: '创建用户' },
+                ]}
+                className="w-[140px]"
+              />
+              <Select
+                onboardingTarget="audit-range"
+                value={dateRange}
+                onChange={(v) => { setDateRange(v) }}
+                options={[
+                  { value: '', label: '全部时间' },
+                  { value: 'today', label: '今天' },
+                  { value: '7d', label: '最近 7 天' },
+                ]}
+                className="w-[130px]"
+              />
+              <Select
+                onboardingTarget="audit-limit"
+                value={limit}
+                onChange={(v) => { setLimit(v) }}
+                options={LIMIT_OPTIONS}
+                className="w-[120px]"
+              />
+            </div>
+
+            {/* Audit table */}
+            <section id="audit-table" data-onboarding-target="audit-table" className="glass-card p-4 scroll-mt-20">
+              <DataTable
+                columns={auditColumns}
+                {...({
+                  // 手机卡片头: 操作者 + 操作徽标 拼接(列预算 E); 旧 DataTable 忽略此 prop
+                  cardTitle: (r: any) => {
+                    const a = r.actor || r.user || '—'
+                    const shown = MODULE_ACTORS.has(a) ? a : (r.actor_label || a)
+                    return (
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{shown}</span>
+                        <Badge variant={actionVariant(r.action || r.type)}>{r.action || r.type}</Badge>
+                      </span>
+                    )
+                  },
+                } as any)}
+                data={visibleItems}
+                keyFn={(r: any) => r.id || r.time || Math.random().toString()}
+                empty={<p className="text-sm text-muted text-center py-8">暂无审计记录</p>}
+              />
+            </section>
+
+            {total > 0 && (
+              <div data-onboarding-target="audit-count" className="flex items-center px-1">
+                <span className="text-sm text-muted">
+                  共 {total} 条
                 </span>
-              )
-            },
-          } as any)}
-          data={visibleItems}
-          keyFn={(r: any) => r.id || r.time || Math.random().toString()}
-          empty={<p className="text-sm text-muted text-center py-8">暂无审计记录</p>}
-        />
-      </Card>
-
-      {total > 0 && (
-        <div data-onboarding-target="audit-count" className="flex items-center mt-4 px-1">
-          <span className="text-sm text-muted">
-            共 {total} 条
-          </span>
-        </div>
-      )}
+              </div>
+            )}
+          </>
+        }
+      />
     </>
   )
 }

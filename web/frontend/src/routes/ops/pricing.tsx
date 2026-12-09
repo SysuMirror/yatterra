@@ -6,6 +6,8 @@ import {
   PackagePlus, Play, Receipt, RefreshCw, Save, TrendingUp, Wand2,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { MetricCard } from '@/components/domain/MetricCard'
 import { Badge } from '@/components/ui/Badge'
@@ -80,6 +82,8 @@ export default function OpsPricing() {
   const [orderFind, setOrderFind] = useState('')
   const [edit, setEdit] = useState<Partial<PayItem> | null>(null)
   const [reconciling, setReconciling] = useState(false)
+  const [acctRowsExpanded, setAcctRowsExpanded] = useState(false)
+  const ACCT_ROWS_LIMIT = 30
 
   // ── 数据：单价 / 账户 / 收支 / 钱包 / 商品 / 订单 / 统计 / 体检 / 标签 ──
   const { data: priceData, isLoading: priceLoading, refetch: refetchPrices } = useQuery({
@@ -509,19 +513,24 @@ export default function OpsPricing() {
 
   return (
     <>
-      <PageHeader title="计费运营" description="管理组账户、钱包与充值商品"
-                  doc={{ section: 'ops', item: 3, label: '计费说明' }}>
-        <Button variant="secondary" size="sm" onClick={refresh}>
-          <RefreshCw size={14} /> 刷新
-        </Button>
-        <PageAiAssistant page="pricing" context={aiContext} />
-      </PageHeader>
-
-      <Tabs tabs={tabs} active={activeTab} onChange={chooseTab} className="mb-4" />
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="计费运营" description="管理组账户、钱包与充值商品"
+                      doc={{ section: 'ops', item: 3, label: '计费说明' }}>
+            <Button variant="secondary" size="sm" onClick={refresh}>
+              <RefreshCw size={14} /> 刷新
+            </Button>
+            <PageAiAssistant page="pricing" context={aiContext} />
+          </PageHeader>
+        }
+        main={
+          <>
+      <Tabs tabs={tabs} active={activeTab} onChange={chooseTab} />
 
       {/* 平台充值汇总（原计费总览页头数字）—— 仅台账管理员 */}
       {canAccount && stats && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <MetricCard icon={<TrendingUp size={15} className="text-muted" />} label="平台累计充值" value={yuan(stats.total.amount_cents)} />
           <MetricCard icon={<TrendingUp size={15} className="text-ok" />} label="今日充值" value={yuan(stats.today.amount_cents)} />
           <MetricCard icon={<Receipt size={15} className="text-muted" />} label="已支付订单" value={stats.total.paid} suffix="笔" />
@@ -532,12 +541,11 @@ export default function OpsPricing() {
       {/* ── tab: 单价 ───────────────────────────────────────────── */}
       {activeTab === 'price' && (canPrice ? (priceLoading ? <SkeletonCard /> : (
         <>
-          <Card padding="md" className="mb-5">
-            <div className="flex items-center gap-2 mb-4">
-              <Coins size={16} className="text-muted" />
-              <span className="text-title font-semibold text-ink" title="单位：分 / 计量单位；0 = 不计费，保存后对下一次结算生效">资源单价</span>
-              <Button size="sm" className="ml-auto" loading={saving} onClick={savePrices}><Save size={14} /> 保存</Button>
-            </div>
+          <SectionHeader
+            title="资源单价"
+            meta={`${shownPriceKeys.length}/${keys.length} 项`}
+            actions={<Button size="sm" loading={saving} onClick={savePrices}><Save size={14} /> 保存</Button>}
+          >
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <div className="w-full max-w-xs">
                 <Input
@@ -566,29 +574,30 @@ export default function OpsPricing() {
               ))}
             </div>
             )}
-          </Card>
+          </SectionHeader>
 
-          <Card padding="md" className="mb-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button size="sm" loading={settling} onClick={() => runSettle(false)} title="欠费限制打开后每小时结算一次（幂等）。欠费限制关闭时不会扣费"><Play size={14} /> 立即结算</Button>
-              <Button size="sm" variant="outline" loading={settling} onClick={() => runSettle(true)} title="预览本次结算结果，不落账">试算</Button>
-            </div>
-          </Card>
-
-          {Object.keys(byKind).length > 0 && (
-            <Card padding="md">
-              <div className="text-title font-semibold text-ink mb-3">台账收支（按类型）</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {Object.entries(byKind).map(([kind, v]) => (
-                  <div key={kind} className="rounded-md bg-surface-2 px-3 py-2">
-                    <div className="text-xs text-muted">{kind}</div>
-                    <div className="text-title font-semibold tnum">{yuan(v.total_cents)}</div>
-                    <div className="text-[10px] text-muted tnum">{v.count} 笔</div>
-                  </div>
-                ))}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[repeat(auto-fit,minmax(420px,1fr))] lg:items-start [&>*]:min-w-0">
+            <div className="glass-card p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button size="sm" loading={settling} onClick={() => runSettle(false)} title="欠费限制打开后每小时结算一次（幂等）。欠费限制关闭时不会扣费"><Play size={14} /> 立即结算</Button>
+                <Button size="sm" variant="outline" loading={settling} onClick={() => runSettle(true)} title="预览本次结算结果，不落账">试算</Button>
               </div>
-            </Card>
-          )}
+            </div>
+
+            {Object.keys(byKind).length > 0 && (
+              <SectionHeader title="台账收支（按类型）">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {Object.entries(byKind).map(([kind, v]) => (
+                    <div key={kind} className="rounded-md bg-surface-2 px-3 py-2">
+                      <div className="text-xs text-muted">{kind}</div>
+                      <div className="text-title font-semibold tnum">{yuan(v.total_cents)}</div>
+                      <div className="text-[10px] text-muted tnum">{v.count} 笔</div>
+                    </div>
+                  ))}
+                </div>
+              </SectionHeader>
+            )}
+          </div>
         </>
       )) : (
         <Card padding="md"><p className="text-sm text-muted">改单价需要「设置单价」权限。</p></Card>
@@ -597,10 +606,12 @@ export default function OpsPricing() {
       {/* ── tab: 组账户 ─────────────────────────────────────────── */}
       {activeTab === 'accounts' && canAccount && (
         <>
-          <div className="mb-5"><ArrearsPolicyCard /></div>
+          {/* 配置卡区: 欠费策略 + 计费体检 + 按标签发额度 双列 auto-fit(billing-health / billing-grant-tag target 保留, 不可折叠) */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[repeat(auto-fit,minmax(420px,1fr))] lg:items-start [&>*]:min-w-0">
+            <ArrearsPolicyCard />
 
-          {health && (
-            <Card data-onboarding-target="billing-health" padding="lg" className="mb-5">
+            {health && (
+              <Card data-onboarding-target="billing-health" padding="lg">
               <div className="flex items-center gap-2 mb-3">
                 <Activity size={16} className={health.ok ? 'text-ok' : 'text-warn'} />
                 <h2 className="text-title font-semibold">计费体检</h2>
@@ -634,7 +645,8 @@ export default function OpsPricing() {
             </Card>
           )}
 
-          <GrantByTagCard className="mb-5" />
+          <GrantByTagCard />
+          </div>
 
           <Card padding="none">
             <div className="px-4 py-3 border-b border-line space-y-2">
@@ -679,10 +691,17 @@ export default function OpsPricing() {
                   {internalCount > 0 ? ` · 平台内部 ${internalCount}` : ''}
                 </span>
               </div>
-              <DataTable columns={acctCols} data={filteredAccts} keyFn={(a) => a.group_name}
+              <DataTable columns={acctCols} data={acctRowsExpanded ? filteredAccts : filteredAccts.slice(0, ACCT_ROWS_LIMIT)} keyFn={(a) => a.group_name}
                          empty={<EmptyState icon={<Coins size={20} />}
                                             title={acctQuery ? '无匹配组' : '暂无账户'}
                                             description={acctQuery ? '换个关键字试试。' : '结算或首次充值后自动建账。'} />} />
+              {!acctRowsExpanded && filteredAccts.length > ACCT_ROWS_LIMIT && (
+                <div className="flex items-center justify-center gap-3 pt-2 pb-2 border-t border-line/60">
+                  <Button variant="ghost" size="sm" onClick={() => setAcctRowsExpanded(true)}>
+                    展开全部（{filteredAccts.length} 组）
+                  </Button>
+                </div>
+              )}
             </div>
           </Card>
         </>
@@ -690,32 +709,29 @@ export default function OpsPricing() {
 
       {/* ── tab: 钱包 ───────────────────────────────────────────── */}
       {activeTab === 'wallets' && canAccount && (
-        <Card padding="none">
-          <div className="px-4 py-3 border-b border-line">
-            <div className="text-title font-semibold text-ink">用户钱包</div>
-          </div>
-          <div className="p-2">
-            <DataTable columns={walletCols} data={wallets} keyFn={(w) => w.username}
-                       empty={<EmptyState icon={<Coins size={20} />} title="暂无钱包" description="用户首次充值或首次分配后自动建钱包。" />} />
-          </div>
-        </Card>
+        <SectionHeader title="用户钱包" meta={`${wallets.length} 个`} collapsible defaultOpen={false}>
+          <DataTable columns={walletCols} data={wallets} keyFn={(w) => w.username}
+                     empty={<EmptyState icon={<Coins size={20} />} title="暂无钱包" description="用户首次充值或首次分配后自动建钱包。" />} />
+        </SectionHeader>
       )}
 
       {/* ── tab: 商品 ───────────────────────────────────────────── */}
       {activeTab === 'items' && (canPrice ? (
-        <Card padding="none">
-          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-2">
-            <div className="text-title font-semibold text-ink">充值商品</div>
-            <div className="ml-auto flex items-center gap-2">
+        <SectionHeader
+          title="充值商品"
+          meta={`${items.length} 个`}
+          collapsible
+          defaultOpen={false}
+          actions={
+            <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" loading={reconciling} onClick={reconcile} title="回调丢失时，去支付网关回源查单并补结算"><Wand2 size={14} /> 对账</Button>
               <Button size="sm" onClick={() => setEdit({ is_active: 1, credit_cents: 0 })}><PackagePlus size={14} /> 新增商品</Button>
             </div>
-          </div>
-          <div className="p-2">
-            <DataTable columns={itemCols} data={items} keyFn={(i) => i.item_key}
-                       empty={<EmptyState icon={<PackagePlus size={20} />} title="暂无商品" description="新增充值金额档位。" />} />
-          </div>
-        </Card>
+          }
+        >
+          <DataTable columns={itemCols} data={items} keyFn={(i) => i.item_key}
+                     empty={<EmptyState icon={<PackagePlus size={20} />} title="暂无商品" description="新增充值金额档位。" />} />
+        </SectionHeader>
       ) : (
         <Card padding="md">
           <EmptyState icon={<PackagePlus size={20} />} title="需要「设置单价」权限" description="获得权限后可在这里上下架充值商品。" />
@@ -724,9 +740,10 @@ export default function OpsPricing() {
 
       {/* ── tab: 订单 ───────────────────────────────────────────── */}
       {activeTab === 'orders' && (canAccount ? (
-        <Card padding="none">
-          <div className="px-4 py-3 border-b border-line space-y-2">
-            <div className="text-title font-semibold text-ink">最近订单</div>
+        <SectionHeader
+          title="最近订单"
+          meta={`${shownOrders.length} 单`}
+          actions={
             <div className="w-full max-w-xs">
               <Input
                 data-ux="ux-orders-find"
@@ -737,17 +754,19 @@ export default function OpsPricing() {
                 className="h-9 py-1.5 text-xs"
               />
             </div>
-          </div>
-          <div className="p-2">
-            <DataTable columns={orderCols} data={shownOrders} keyFn={(o) => o.out_trade_no}
-                       empty={<EmptyState icon={<CreditCard size={20} />} title={orderQuery ? '无匹配订单' : '暂无订单'} />} />
-          </div>
-        </Card>
+          }
+        >
+          <DataTable columns={orderCols} data={shownOrders} keyFn={(o) => o.out_trade_no}
+                     empty={<EmptyState icon={<CreditCard size={20} />} title={orderQuery ? '无匹配订单' : '暂无订单'} />} />
+        </SectionHeader>
       ) : (
         <Card padding="md">
           <EmptyState icon={<CreditCard size={20} />} title="需要「账户与台账管理」权限" description="获得权限后可在这里查看订单与对账统计。" />
         </Card>
       ))}
+          </>
+        }
+      />
 
       <Dialog
         open={!!adjustFor}

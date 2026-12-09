@@ -7,6 +7,9 @@ import {
   Activity, HardDrive, KeyRound,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import AnchorNav from '@/components/layout/AnchorNav'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { MetricCard } from '@/components/domain/MetricCard'
@@ -159,12 +162,22 @@ function StaticPanel() {
     { value: 'llm', label: 'LLM 审查' },
   ]
 
+  // 类目折叠: 严重/高危所在的类目默认展开,其余默认收起(只改初始展开态,不删数据)
+  const findingItems: any[] = (findings?.items || []) as any[]
+  const catGroups = new Map<string, any[]>()
+  for (const f of findingItems) {
+    const k = f.category || '未分类'
+    if (!catGroups.has(k)) catGroups.set(k, [])
+    catGroups.get(k)!.push(f)
+  }
+  const catHasBad = (rows: any[]) => rows.some((f) => f.severity === 'critical' || f.severity === 'high')
+
   return (
     <div className="space-y-5">
       <SeverityCards bySev={bySev} />
 
-      <Card padding="none">
-        <div className="p-4 border-b border-line">
+      <Card padding="none" className="scroll-mt-20" >
+        <div id="static-filter" className="p-4 border-b border-line scroll-mt-20">
           <div className="flex items-center gap-2 flex-wrap">
             <div className="relative">
               <Search size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
@@ -283,7 +296,10 @@ function StaticPanel() {
             </div>
           )}
         </div>
+      </Card>
 
+      {/* ── 明细: 按类目折叠(仅 严重/高危 所在类目默认展开,其余收起;纯折叠不删数据) ── */}
+      <div id="static-findings" className="scroll-mt-20 space-y-6">
         {(findings?.items || []).length === 0 ? (
           <div className="p-6">
             <EmptyState
@@ -293,8 +309,17 @@ function StaticPanel() {
             />
           </div>
         ) : (
-          <div className="divide-y divide-line">
-            {(findings.items as any[]).map((f) => (
+          <div className="flex flex-col gap-6">
+            {[...catGroups.entries()].map(([cat, rows]) => (
+              <SectionHeader
+                key={cat}
+                title={cat}
+                meta={`${rows.length} 条`}
+                collapsible
+                defaultOpen={catHasBad(rows)}
+              >
+                <div className="divide-y divide-line">
+                  {rows.map((f) => (
               <div key={f.fingerprint} className="p-3 flex flex-col gap-1">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
                   <Badge variant={sevVariant(f.severity)}>{sevHint(f.severity)}</Badge>
@@ -358,14 +383,17 @@ function StaticPanel() {
                   </details>
                 )}
               </div>
+                  ))}
+                </div>
+              </SectionHeader>
             ))}
           </div>
         )}
-      </Card>
+      </div>
 
       {/* 备忘区：密钥在合规位置(.env/.conf/*.key) + 语境复核降级(校验和用途的 md5 等)，均不算真告警 */}
       {(scan.secret_file_n ?? 0) > 0 && (
-        <details className="group" onToggle={(e) => setShowSecretFiles((e.target as HTMLDetailsElement).open)}>
+        <details id="static-memo" className="group scroll-mt-20" onToggle={(e) => setShowSecretFiles((e.target as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer select-none text-sm text-muted flex items-center gap-2 w-fit">
             <KeyRound size={15} />备忘 · 合规位置与降级复核（{scan.secret_file_n}）
             <span className="text-xs text-muted/70 group-open:hidden">展开</span>
@@ -407,7 +435,7 @@ function StaticPanel() {
       )}
 
       {(overview?.history || []).length > 0 && (
-        <details className="group">
+        <details id="static-history" className="group scroll-mt-20">
           <summary className="cursor-pointer select-none text-sm text-muted flex items-center gap-2 w-fit">
             <GitBranch size={15} />运行历史（{(overview.history as any[]).length}）
             <span className="text-xs text-muted/70 group-open:hidden">展开</span>
@@ -458,12 +486,17 @@ function PatrolPanel() {
   const flagged = data?.flagged ?? 0
   const totalHomeGb = Math.round(pods.reduce((a: number, p: any) => a + (p.home_mb || 0), 0) / 1024)
 
+  // 折叠默认态下的可见 Pod 数(纯前端 slice,不删数据,点「展开全部」恢复)
+  const [podsExpanded, setPodsExpanded] = useState(false)
+  const PODS_LIMIT = 18
+  const visiblePods = podsExpanded ? pods : pods.slice(0, PODS_LIMIT)
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <MetricCard icon={<Activity size={18} />} label="巡检 Pod" value={pods.length} color="accent" />
-        <MetricCard icon={<HardDrive size={18} />} label="home 总量" value={`${totalHomeGb}G`} color={totalHomeGb > 500 ? 'bad' : 'ok'} />
-        <MetricCard icon={<AlertTriangle size={18} />} label="资源卫生告警" value={flagged} color={flagged ? 'warn' : 'ok'} />
+      <div id="patrol-overview" className="grid grid-cols-3 gap-3 scroll-mt-20">
+        <MetricCard size="sm" icon={<Activity size={18} />} label="巡检 Pod" value={pods.length} color="accent" />
+        <MetricCard size="sm" icon={<HardDrive size={18} />} label="home 总量" value={`${totalHomeGb}G`} color={totalHomeGb > 500 ? 'bad' : 'ok'} />
+        <MetricCard size="sm" icon={<AlertTriangle size={18} />} label="资源卫生告警" value={flagged} color={flagged ? 'warn' : 'ok'} />
       </div>
 
       <div className="flex items-center gap-2">
@@ -479,8 +512,8 @@ function PatrolPanel() {
       ) : pods.length === 0 ? (
         <EmptyState icon={<ScanSearch size={32} />} title="暂无巡检数据" description="后台巡检线程尚未建立画像,稍后自动刷新。" />
       ) : (
-        <div className="space-y-3">
-          {pods.map((p: any) => (
+        <div id="patrol-pods" className="space-y-2 scroll-mt-20">
+          {visiblePods.map((p: any) => (
             <Card key={p.pod} padding="none">
               <Link to={`/pods/${encodeURIComponent(p.pod)}`} className="block hover:bg-surface-2 transition-colors">
               <div className="p-4">
@@ -535,6 +568,13 @@ function PatrolPanel() {
               </Link>
             </Card>
           ))}
+          {!podsExpanded && pods.length > PODS_LIMIT && (
+            <div className="flex items-center justify-center pt-1">
+              <Button variant="ghost" size="sm" onClick={() => setPodsExpanded(true)}>
+                展开全部（{pods.length} 个 Pod）
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -629,8 +669,8 @@ function ArtexPanel() {
 
   return (
     <div className="space-y-5">
-      <Card padding="md">
-        <div className="flex items-center gap-3 flex-wrap">
+      <Card padding="md" className="scroll-mt-20" >
+        <div id="artex-status" className="flex items-center gap-3 flex-wrap scroll-mt-20">
           <span className="flex items-center gap-2 font-medium text-ink">
             <Swords size={18} />ARTEX 自主渗透平台
           </span>
@@ -654,8 +694,8 @@ function ArtexPanel() {
 
       <SeverityCards bySev={bySev} />
 
-      <Card padding="md">
-        <div className="text-sm font-medium text-ink mb-3 flex items-center gap-2">
+      <Card padding="md" className="scroll-mt-20" >
+        <div id="artex-launch" className="text-sm font-medium text-ink mb-3 flex items-center gap-2 scroll-mt-20">
           <Radar size={15} />发起渗透
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -737,10 +777,15 @@ function ArtexPanel() {
         </div>
       </Card>
 
-      <Card padding="none">
-        <div className="p-4 border-b border-line text-sm font-medium text-ink">渗透任务</div>
+      <SectionHeader
+        id="artex-tasks"
+        title="渗透任务"
+        meta={`${taskList.length} 个`}
+        collapsible
+        defaultOpen={taskList.length <= 8}
+      >
         {taskList.length === 0 ? (
-          <div className="p-6">
+          <div className="py-2">
             <EmptyState icon={<Swords size={32} />} title="暂无任务" description="创建一个任务开始端到端渗透。" />
           </div>
         ) : (
@@ -789,10 +834,10 @@ function ArtexPanel() {
             })}
           </div>
         )}
-      </Card>
+      </SectionHeader>
 
-      <Card padding="none">
-        <div className="p-4 flex items-center gap-2 flex-wrap border-b border-line">
+      <Card padding="none" className="scroll-mt-20" >
+        <div id="artex-findings" className="p-4 flex items-center gap-2 flex-wrap border-b border-line scroll-mt-20">
           <span className="text-sm font-medium text-ink">漏洞结果</span>
           <Select
             value={sev}
@@ -881,17 +926,60 @@ export default function ScanPage() {
     { key: 'static', label: '静态巡检', icon: <ScanSearch size={16} /> },
     { key: 'artex', label: 'ARTEX 渗透', icon: <Swords size={16} /> },
   ]
+  const lastRun = scan.last_run
+  const anchorByTab: Record<string, { id: string; label: string; count?: number; tone?: 'ok' | 'bad' | 'warn' }[]> = {
+    patrol: [
+      { id: 'patrol-overview', label: '总览' },
+      { id: 'patrol-pods', label: 'Pod 画像', count: countOf(scan.total) ?? undefined },
+    ],
+    static: [
+      { id: 'static-filter', label: '筛选' },
+      { id: 'static-findings', label: '明细', count: countOf(scan.total) ?? undefined, tone: (s.critical ?? 0) > 0 || (s.high ?? 0) > 0 ? 'bad' : 'ok' },
+      { id: 'static-memo', label: '备忘' },
+      { id: 'static-history', label: '运行历史' },
+    ],
+    artex: [
+      { id: 'artex-status', label: '状态' },
+      { id: 'artex-launch', label: '发起' },
+      { id: 'artex-tasks', label: '任务' },
+      { id: 'artex-findings', label: '结果' },
+    ],
+  }
   return (
-    <div>
-      <PageHeader
-        title="安全巡检"
-        description="Pod 巡检画像 / 明文密钥 / 危险代码 / ARTEX 端到端渗透"
-        doc={{ section: 'ops' }}
-      />
-      <AiInsightPanel page="scan" title="安全巡检洞察" context={ctx} defaultCollapsed />
-      <Tabs tabs={tabs} active={tab} onChange={setTab} swipeable className="mb-5" />
-      {tab === 'patrol' ? <PatrolPanel /> : tab === 'static' ? <StaticPanel /> : <ArtexPanel />}
-      <PageAiAssistant page="scan" context={ctx} />
-    </div>
+    <PageShell
+      archetype="report"
+      header={
+        <PageHeader
+          title="安全巡检"
+          description="Pod 巡检画像 / 明文密钥 / 危险代码 / ARTEX 端到端渗透"
+          doc={{ section: 'ops' }}
+        />
+      }
+      rail={
+        <>
+          <div className="glass-card p-3">
+            <div className="text-sm font-medium mb-2">报告元信息</div>
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">巡检总数</span><span className="text-num font-mono tnum">{scan.total ?? '—'}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">严重 / 高危</span><span className="text-num font-mono tnum text-bad">{s.critical ?? 0} / {s.high ?? 0}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">中危 / 低危</span><span className="text-num font-mono tnum">{s.medium ?? 0} / {s.low ?? 0}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">覆盖文件</span><span className="text-num font-mono tnum">{scan.files ?? '—'}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">备忘条目</span><span className="text-num font-mono tnum">{scan.secret_file_n ?? 0}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">最近巡检</span><span className="text-num font-mono tnum">{lastRun ? formatDatetime(lastRun.ts) : '—'}</span></div>
+              <div className="flex items-baseline justify-between gap-2"><span className="text-meta text-muted">ARTEX</span><span className={overview?.artex?.ok ? 'text-ok text-xs' : 'text-muted text-xs'}>{overview?.artex?.ok ? '在线' : '不可达'}</span></div>
+            </div>
+          </div>
+          <AnchorNav sections={anchorByTab[tab] ?? []} />
+        </>
+      }
+      main={
+        <>
+          <AiInsightPanel page="scan" title="安全巡检洞察" context={ctx} defaultCollapsed />
+          <Tabs tabs={tabs} active={tab} onChange={setTab} swipeable />
+          {tab === 'patrol' ? <PatrolPanel /> : tab === 'static' ? <StaticPanel /> : <ArtexPanel />}
+          <PageAiAssistant page="scan" context={ctx} />
+        </>
+      }
+    />
   )
 }

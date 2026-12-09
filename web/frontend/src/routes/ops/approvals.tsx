@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ShieldQuestion, Check, X, RefreshCw, Terminal, FileEdit, Globe, Bot, AlertTriangle } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
-import { Card } from '@/components/ui/Card'
+import PageShell from '@/components/layout/PageShell'
+import FilterBar from '@/components/layout/FilterBar'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -193,174 +194,186 @@ export default function ApprovalsPage() {
   }, [records, intent, approvalQuery])
   const picked = records.find((r) => r.id === pickedId) ?? null
 
+  // 折叠默认态下的可见条数(纯前端 slice,不删数据,点「展开全部」恢复)
+  const [expanded, setExpanded] = useState(false)
+  const COLLAPSED_LIMIT = 15
+  const visibleRecords = expanded ? shown : shown.slice(0, COLLAPSED_LIMIT)
+
   return (
     <>
-      <PageHeader title="审批队列" description="AI agent 高危写动作的人工审批与事后核验" doc={{ section: 'ops', item: 0, label: '运维文档' }}>
-        <Button
-          data-onboarding-target="approvals-verify"
-          size="sm"
-          variant="outline"
-          loading={verify.isPending}
-          onClick={() => verify.mutate()}
-        >
-          <RefreshCw size={14} />
-          重新核验
-        </Button>
-      </PageHeader>
-
-      <Card data-onboarding-target="approvals-list" padding="none">
-        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-2">
-          {(['pending', 'all', 'done'] as StatusFilter[]).map((f, fi) => (
-            <button
-              key={f}
-              data-onboarding-target={fi === 0 ? 'approvals-filter' : undefined}
-              onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                filter === f ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
-              }`}
+      <PageShell
+        archetype="list"
+        header={
+          <PageHeader title="审批队列" description="AI agent 高危写动作的人工审批与事后核验" doc={{ section: 'ops', item: 0, label: '运维文档' }}>
+            <Button
+              data-onboarding-target="approvals-verify"
+              size="sm"
+              variant="outline"
+              loading={verify.isPending}
+              onClick={() => verify.mutate()}
             >
-              {f === 'pending' ? '待审批' : f === 'all' ? '全部' : '已处理'}
-            </button>
-          ))}
-          {data?.mode && <Badge data-onboarding-target="approvals-mode" variant="muted" className="ml-auto">模式 {data.mode}</Badge>}
-        </div>
-
-        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted mr-1">意图</span>
-          <button
-            onClick={() => setIntent('all')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              intent === 'all' ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
-            }`}
-          >
-            全部 <span className="tnum opacity-60">{records.length}</span>
-          </button>
-          {INTENTS.filter((i) => (intentCounts[i.key] || 0) > 0).map((i) => (
-            <button
-              key={i.key}
-              onClick={() => setIntent(intent === i.key ? 'all' : i.key)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
-                intent === i.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
-              }`}
+              <RefreshCw size={14} />
+              重新核验
+            </Button>
+          </PageHeader>
+        }
+        main={
+          <>
+            {/* 工具行: 状态/意图/搜索/模式 原样吸收(FilterBar) */}
+            <FilterBar
+              stats={[{ label: '待审批', value: pendingCount }, { label: '记录', value: records.length }]}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${INTENT_DOT[i.variant]}`} />
-              {i.label} <span className="tnum opacity-60">{intentCounts[i.key]}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="px-4 py-3 border-b border-line">
-          <div className="w-full max-w-sm">
-            <Input
-              data-ux="ux-approvals-query"
-              value={approvalQuery}
-              onChange={(e) => setApprovalQuery(e.target.value)}
-              placeholder="搜索发起人、Pod 或摘要"
-              aria-label="搜索发起人、Pod 或摘要"
-              className="h-9 py-1.5 text-xs"
-            />
-          </div>
-        </div>
-
-        <div data-ux="ux-approvals-desk" className="p-4 flex flex-col gap-4 lg:flex-row lg:items-start">
-        <div className="min-w-0 flex-1">
-        {isLoading ? (
-          <div className="space-y-3">{Array.from({ length: 3 }).map((_, i) => <SkeletonCard key={i} />)}</div>
-        ) : shown.length === 0 ? (
-          <EmptyState
-            icon={<ShieldQuestion size={22} />}
-            title={records.length === 0 ? (filter === 'pending' ? '暂无待审批' : '暂无审批记录') : approvalQuery.trim() ? '没有匹配的审批' : '该意图下暂无记录'}
-            description={records.length === 0
-              ? (filter === 'pending' ? undefined : '调整筛选条件查看其它状态记录')
-              : approvalQuery.trim() ? '换个关键词，或清空搜索' : '换个意图或状态筛选看看'}
-          />
-        ) : (
-          <div className="space-y-3">
-            {shown.map((rec) => {
-              const sb = STATUS_BADGE[rec.status] ?? { variant: 'muted' as const, label: rec.status }
-              return (
-                <div
-                  key={rec.id}
-                  data-onboarding-target="approvals-record"
-                  onClick={() => setPickedId(rec.id)}
-                  className={`rounded-md border p-3 hover:bg-surface-2 transition-colors cursor-pointer ${pickedId === rec.id ? 'border-line-strong bg-accent-light' : 'border-line'}`}
+              {(['pending', 'all', 'done'] as StatusFilter[]).map((f, fi) => (
+                <button
+                  key={f}
+                  data-onboarding-target={fi === 0 ? 'approvals-filter' : undefined}
+                  onClick={() => setFilter(f)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    filter === f ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
+                  }`}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={sb.variant} dot>{sb.label}</Badge>
-                    {rec.origin === 'podwatch' && (
-                      <Badge variant="accent"><Bot size={11} className="mr-0.5" /> AI 建议</Badge>
-                    )}
-                    <Badge variant={INTENT_BY_KEY[intentOf(rec)].variant} dot>
-                      {INTENT_BY_KEY[intentOf(rec)].label}
-                    </Badge>
-                    <span className="text-xs text-muted">发起：<span className="text-ink-2 font-medium">{rec.agent_id || rec.actor || 'agent'}</span></span>
-                    <span className="text-xs text-muted tnum" title={formatDatetime(rec.ts)}>
-                      {formatRelativeTime(rec.ts)}
-                    </span>
-                    <span className="text-xs text-muted">#{rec.id}</span>
-                    {rec.status === 'pending' && (
-                      <div data-ux="ux-approvals-tap" className="ml-auto flex gap-2" onClick={(e) => e.stopPropagation()}>
-                        <Button data-onboarding-target="approvals-reject" size="sm" variant="danger" onClick={() => setConfirm({ action: 'reject', rec })}>
-                          <X size={14} /> 拒绝
-                        </Button>
-                        <Button data-onboarding-target="approvals-approve" size="sm" onClick={() => setConfirm({ action: 'approve', rec })}>
-                          <Check size={14} /> 批准
-                        </Button>
+                  {f === 'pending' ? '待审批' : f === 'all' ? '全部' : '已处理'}
+                </button>
+              ))}
+              {data?.mode && <Badge data-onboarding-target="approvals-mode" variant="muted">模式 {data.mode}</Badge>}
+              <span className="text-xs text-muted mr-1">意图</span>
+              <button
+                onClick={() => setIntent('all')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  intent === 'all' ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
+                }`}
+              >
+                全部 <span className="tnum opacity-60">{records.length}</span>
+              </button>
+              {INTENTS.filter((i) => (intentCounts[i.key] || 0) > 0).map((i) => (
+                <button
+                  key={i.key}
+                  onClick={() => setIntent(intent === i.key ? 'all' : i.key)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                    intent === i.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:bg-surface-2 hover:text-ink-2'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${INTENT_DOT[i.variant]}`} />
+                  {i.label} <span className="tnum opacity-60">{intentCounts[i.key]}</span>
+                </button>
+              ))}
+              <div className="w-full max-w-sm">
+                <Input
+                  data-ux="ux-approvals-query"
+                  value={approvalQuery}
+                  onChange={(e) => setApprovalQuery(e.target.value)}
+                  placeholder="搜索发起人、Pod 或摘要"
+                  aria-label="搜索发起人、Pod 或摘要"
+                  className="h-9 py-1.5 text-xs"
+                />
+              </div>
+            </FilterBar>
+
+            <div data-onboarding-target="approvals-list" data-ux="ux-approvals-desk" className="glass-card p-4 flex flex-col gap-4 lg:flex-row lg:items-start">
+            <div className="min-w-0 flex-1">
+            {isLoading ? (
+              <div className="space-y-3">{Array.from({ length: 3 }).map((_, i) => <SkeletonCard key={i} />)}</div>
+            ) : shown.length === 0 ? (
+              <EmptyState
+                icon={<ShieldQuestion size={22} />}
+                title={records.length === 0 ? (filter === 'pending' ? '暂无待审批' : '暂无审批记录') : approvalQuery.trim() ? '没有匹配的审批' : '该意图下暂无记录'}
+                description={records.length === 0
+                  ? (filter === 'pending' ? undefined : '调整筛选条件查看其它状态记录')
+                  : approvalQuery.trim() ? '换个关键词，或清空搜索' : '换个意图或状态筛选看看'}
+              />
+            ) : (
+              <div className="space-y-2">
+                {visibleRecords.map((rec) => {
+                  const sb = STATUS_BADGE[rec.status] ?? { variant: 'muted' as const, label: rec.status }
+                  return (
+                    <div
+                      key={rec.id}
+                      data-onboarding-target="approvals-record"
+                      onClick={() => setPickedId(rec.id)}
+                      className={`rounded-md border p-2 hover:bg-surface-2 transition-colors cursor-pointer ${pickedId === rec.id ? 'border-line-strong bg-accent-light' : 'border-line'}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-h-[32px]">
+                        <Badge variant={sb.variant} dot>{sb.label}</Badge>
+                        {rec.origin === 'podwatch' && (
+                          <Badge variant="accent"><Bot size={11} className="mr-0.5" /> AI 建议</Badge>
+                        )}
+                        <Badge variant={INTENT_BY_KEY[intentOf(rec)].variant} dot>
+                          {INTENT_BY_KEY[intentOf(rec)].label}
+                        </Badge>
+                        <span className="text-xs text-muted">发起：<span className="text-ink-2 font-medium">{rec.agent_id || rec.actor || 'agent'}</span></span>
+                        <span className="text-xs text-muted tnum" title={formatDatetime(rec.ts)}>
+                          {formatRelativeTime(rec.ts)}
+                        </span>
+                        <span className="text-xs text-muted">#{rec.id}</span>
+                        {rec.status === 'pending' && (
+                          <div data-ux="ux-approvals-tap" className="ml-auto flex gap-2" onClick={(e) => e.stopPropagation()}>
+                            <Button data-onboarding-target="approvals-reject" size="sm" variant="danger" onClick={() => setConfirm({ action: 'reject', rec })}>
+                              <X size={14} /> 拒绝
+                            </Button>
+                            <Button data-onboarding-target="approvals-approve" size="sm" onClick={() => setConfirm({ action: 'approve', rec })}>
+                              <Check size={14} /> 批准
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <div className="mt-1.5 text-sm font-mono text-ink truncate" title={actionOf(rec)}>
-                    {actionOf(rec)}
-                  </div>
-                  <details className="group mt-1" onClick={(e) => e.stopPropagation()}>
-                    <summary className="text-xs text-muted cursor-pointer list-none inline-flex items-center gap-1 min-h-[44px]">
-                      上下文
-                    </summary>
-                    <div className="text-xs space-y-2 pb-1">
-                      <pre data-onboarding-target="approvals-action" className="text-sm font-mono text-ink bg-surface-2 rounded-md px-3 py-2 whitespace-pre-wrap break-all">
+                      <div className="mt-1 text-sm font-mono text-ink truncate" title={actionOf(rec)}>
                         {actionOf(rec)}
-                      </pre>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
-                        <span>目标：<span className="text-ink-2 font-medium">{targetOf(rec)}</span></span>
-                        <span>工具：<span className="text-ink-2 font-medium">{rec.tool}</span></span>
-                        {rec.decided_by && <span>处理人：<span className="text-ink-2 font-medium">{rec.decided_by}</span></span>}
                       </div>
-                      <p className="text-warn flex items-start gap-1"><AlertTriangle size={12} className="mt-0.5 flex-shrink-0" /> {rec.reason}</p>
-                      {rec.status !== 'pending' && rec.exec_out && (
-                        <p className="text-muted break-all">
-                          结果：{String(rec.exec_out).slice(0, 300)}
-                        </p>
-                      )}
-                      {rec.verify && (
-                        <p className="text-muted">
-                          核验（{rec.verify.status === 'ok' ? '通过' : rec.verify.status === 'fail' ? '失败' : '待执行'}）：{rec.verify.cmd}
-                        </p>
-                      )}
+                      <details className="group mt-1" onClick={(e) => e.stopPropagation()}>
+                        <summary className="text-xs text-muted cursor-pointer list-none inline-flex items-center gap-1">
+                          上下文
+                        </summary>
+                        <div className="text-xs space-y-2 pb-1">
+                          <pre data-onboarding-target="approvals-action" className="text-sm font-mono text-ink bg-surface-2 rounded-md px-3 py-2 whitespace-pre-wrap break-all">
+                            {actionOf(rec)}
+                          </pre>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
+                            <span>目标：<span className="text-ink-2 font-medium">{targetOf(rec)}</span></span>
+                            <span>工具：<span className="text-ink-2 font-medium">{rec.tool}</span></span>
+                            {rec.decided_by && <span>处理人：<span className="text-ink-2 font-medium">{rec.decided_by}</span></span>}
+                          </div>
+                          <p className="text-warn flex items-start gap-1"><AlertTriangle size={12} className="mt-0.5 flex-shrink-0" /> {rec.reason}</p>
+                          {rec.status !== 'pending' && rec.exec_out && (
+                            <p className="text-muted break-all">
+                              结果：{String(rec.exec_out).slice(0, 300)}
+                            </p>
+                          )}
+                          {rec.verify && (
+                            <p className="text-muted">
+                              核验（{rec.verify.status === 'ok' ? '通过' : rec.verify.status === 'fail' ? '失败' : '待执行'}）：{rec.verify.cmd}
+                            </p>
+                          )}
+                        </div>
+                      </details>
                     </div>
-                  </details>
-                </div>
-              )
-            })}
-          </div>
-        )}
-        </div>
-        <div className="w-full lg:w-80 shrink-0 rounded-md border border-line p-4">
-          {picked ? (
-            <ApprovalDesk rec={picked} onDecide={(action, rec) => setConfirm({ action, rec })} />
-          ) : (
-            <EmptyState
-              icon={<ShieldQuestion size={20} />}
-              title="未选择审批"
-              description="在列表中选择一条，即可在这里核对详情并处理。"
-              className="py-10"
-            />
-          )}
-        </div>
-        </div>
-        {filter === 'pending' && pendingCount > 0 && (
-          <p className="text-xs text-muted px-4 py-3 border-t border-line">共 {pendingCount} 条待审批</p>
-        )}
-      </Card>
+                  )
+                })}
+                {!expanded && shown.length > COLLAPSED_LIMIT && (
+                  <div className="flex items-center justify-center gap-3 pt-1">
+                    <Button variant="ghost" size="sm" onClick={() => setExpanded(true)}>
+                      展开全部（{shown.length} 条）
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            </div>
+            <div className="w-full lg:w-80 shrink-0 rounded-md border border-line p-4">
+              {picked ? (
+                <ApprovalDesk rec={picked} onDecide={(action, rec) => setConfirm({ action, rec })} />
+              ) : (
+                <EmptyState
+                  icon={<ShieldQuestion size={20} />}
+                  title="未选择审批"
+                  description="在列表中选择一条，即可在这里核对详情并处理。"
+                  className="py-10"
+                />
+              )}
+            </div>
+            </div>
+          </>
+        }
+      />
 
       <Dialog
         open={!!confirm}

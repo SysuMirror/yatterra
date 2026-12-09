@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
-import { Cpu, Download, Gauge, HardDrive, MemoryStick, Receipt, Zap } from 'lucide-react'
+import { Download } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
-import { MetricCard } from '@/components/domain/MetricCard'
-import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { DataTable } from '@/components/ui/DataTable'
 import { SkeletonCard } from '@/components/ui/Skeleton'
@@ -45,6 +46,8 @@ export default function OpsBilling() {
   const dark = useThemeStore((s) => s.resolved) === 'dark'
   const [range, setRange] = useState<BillingRange>(storedBillingRange)
   const [bucket, setBucket] = useState<BillingBucket>('day')
+  const [rowsExpanded, setRowsExpanded] = useState(false)
+  const ROWS_LIMIT = 20
   const chooseRange = (key: BillingRange) => {
     setRange(key)
     try { sessionStorage.setItem(BILLING_RANGE_KEY, key) } catch { /* ignore */ }
@@ -87,119 +90,127 @@ export default function OpsBilling() {
   }
 
   return (
-    <>
-      <PageHeader
-        title="用量"
-        description="按核时 / 卡时统计各组资源用量，仅统计不扣费。"
-        count={perGroup.length > 0 ? `${perGroup.length} 个组` : undefined}
-        doc={{ section: 'ops', item: 3, label: '计费说明' }}
-      >
-        <PageAiAssistant page="billing" context={aiContext} />
-        <Button variant="secondary" size="sm" disabled={!perGroup.length} onClick={exportCsv}><Download size={14} /> 导出</Button>
-      </PageHeader>
-
-      <div data-ux="ux-billing-range-memory" className="flex items-center gap-1.5 mb-4 flex-wrap">
-        {RANGES.map((r) => (
-          <button key={r.key} type="button" onClick={() => chooseRange(r.key)}
-            data-assistant-control={`billing-range-${r.key}`}
-            data-assistant-label={`计费区间 ${r.label}`}
-            data-assistant-actions="inspect click"
-            aria-pressed={range === r.key}
-            className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
-              (range === r.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
-            {r.label}
-          </button>
-        ))}
-        <span className="mx-1 text-muted/40">|</span>
-        {BUCKETS.map((b) => (
-          <button key={b.key} type="button" onClick={() => setBucket(b.key)}
-            data-assistant-control={`billing-bucket-${b.key}`}
-            data-assistant-label={`汇总粒度 ${b.label}`}
-            data-assistant-actions="inspect click"
-            aria-pressed={bucket === b.key}
-            className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
-              (bucket === b.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
-            {b.label}
-          </button>
-        ))}
-      </div>
-
-      {isLoading ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3"><SkeletonCard /><SkeletonCard /><SkeletonCard /><SkeletonCard /></div>
-      ) : (
+    <PageShell
+      archetype="list"
+      header={
+        <PageHeader
+          title="用量"
+          description="按核时 / 卡时统计各组资源用量，仅统计不扣费。"
+          count={perGroup.length > 0 ? `${perGroup.length} 个组` : undefined}
+          doc={{ section: 'ops', item: 3, label: '计费说明' }}
+        >
+          <PageAiAssistant page="billing" context={aiContext} />
+          <Button variant="secondary" size="sm" disabled={!perGroup.length} onClick={exportCsv}><Download size={14} /> 导出</Button>
+        </PageHeader>
+      }
+      main={
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
-            <MetricCard icon={<Cpu size={15} className="text-muted" />} label="实测核时" value={(t?.core_hours ?? 0).toFixed(2)} suffix="核时" />
-            <MetricCard icon={<Cpu size={15} className="text-muted" />} label="申请核时" value={(t?.request_core_hours ?? 0).toFixed(2)} suffix="核时" />
-            <MetricCard icon={<Gauge size={15} className="text-ok" />} label="整体利用率"
-              value={t?.cpu_utilization == null ? '—' : (t.cpu_utilization * 100).toFixed(1)} suffix="%"
-              percent={t?.cpu_utilization == null ? undefined : t.cpu_utilization * 100} />
-            <MetricCard icon={<Zap size={15} className="text-muted" />} label="算力卡时" value={(t?.compute_card_hours ?? 0).toFixed(2)} suffix="卡时" />
-          </div>
-
-          <div className="flex items-center gap-3 mb-6 text-xs text-muted flex-wrap">
-            <span className="inline-flex items-center gap-1"><MemoryStick size={12} />内存 {(t?.mem_gib_hours ?? 0).toFixed(2)} GiB·h</span>
-            <span className="inline-flex items-center gap-1"><HardDrive size={12} />目录 {(t?.storage_home_gib_hours ?? 0).toFixed(2)} GiB·h</span>
-            <span>桶 {(t?.storage_minio_gib_hours ?? 0).toFixed(2)} GiB·h</span>
-            <span>配额 {(t?.storage_quota_gib_hours ?? 0).toFixed(2)} GiB·h</span>
-          </div>
-
-          <Card padding="lg" className="mb-6">
-            <div className="flex items-center gap-2 mb-3">
-              <Receipt size={15} className="text-muted" />
-              <h2 className="text-title font-semibold">平台核时走势：实测 vs 申请</h2>
+          {/* 区间/粒度选择 + 统计吸收进工具行(原 4 张 MetricCard + 内存/存储副注) */}
+          <FilterBar>
+            <div data-ux="ux-billing-range-memory" className="flex items-center gap-1.5 flex-wrap">
+              {RANGES.map((r) => (
+                <button key={r.key} type="button" onClick={() => chooseRange(r.key)}
+                  data-assistant-control={`billing-range-${r.key}`}
+                  data-assistant-label={`计费区间 ${r.label}`}
+                  data-assistant-actions="inspect click"
+                  aria-pressed={range === r.key}
+                  className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
+                    (range === r.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
+                  {r.label}
+                </button>
+              ))}
+              <span className="mx-1 text-muted/40">|</span>
+              {BUCKETS.map((b) => (
+                <button key={b.key} type="button" onClick={() => setBucket(b.key)}
+                  data-assistant-control={`billing-bucket-${b.key}`}
+                  data-assistant-label={`汇总粒度 ${b.label}`}
+                  data-assistant-actions="inspect click"
+                  aria-pressed={bucket === b.key}
+                  className={'px-3 py-1.5 rounded-md text-xs font-medium transition-colors ' +
+                    (bucket === b.key ? 'bg-accent-light text-accent-link' : 'text-muted hover:text-ink hover:bg-surface-2')}>
+                  {b.label}
+                </button>
+              ))}
             </div>
-            {chartSeries.length === 0 ? (
-              <p className="text-sm text-muted py-10 text-center">该区间暂无用量记录</p>
-            ) : (
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartSeries} margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
-                    <CartesianGrid stroke={gridStroke(dark)} vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} minTickGap={20} />
-                    <YAxis tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={48} />
-                    <Tooltip {...chartTooltip(dark)} formatter={(v: any) => `${Number(v).toFixed(2)} 核时`} />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="core_hours" name="实测核时" fill={seriesColor(dark, 0)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                    <Bar dataKey="request_core_hours" name="申请核时" fill={seriesColor(dark, 1)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+            {!isLoading && t && (
+              <>
+                <span className="text-meta text-muted whitespace-nowrap">实测核时 <span className="text-num font-mono tnum text-ink">{(t.core_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">申请核时 <span className="text-num font-mono tnum text-ink">{(t.request_core_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">整体利用率 <span className="text-num font-mono tnum text-ink">{t.cpu_utilization == null ? '—' : `${(t.cpu_utilization * 100).toFixed(1)}%`}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">算力卡时 <span className="text-num font-mono tnum text-ink">{(t.compute_card_hours ?? 0).toFixed(2)}</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">内存 <span className="text-num font-mono tnum text-ink">{(t.mem_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">目录 <span className="text-num font-mono tnum text-ink">{(t.storage_home_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">桶 <span className="text-num font-mono tnum text-ink">{(t.storage_minio_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+                <span className="text-meta text-muted whitespace-nowrap">配额 <span className="text-num font-mono tnum text-ink">{(t.storage_quota_gib_hours ?? 0).toFixed(2)} GiB·h</span></span>
+              </>
             )}
-          </Card>
+          </FilterBar>
 
-          <Card padding="none">
-            <DataTable
-              columns={[
-                { key: 'group_name', title: '组', sortable: true, width: 'minmax(140px, 2fr)', priority: 'primary', render: (r: any) => <span className="font-medium text-sm">{r.group_name}</span> },
-                { key: 'core_hours', title: '核时', sortable: true, width: '150px', minWidth: 150, priority: 'primary', mobileLabel: '核时', render: (r: any) => (
-                  <span className="flex flex-col leading-tight">
-                    <span className="font-mono text-xs tnum">{r.core_hours.toFixed(3)}</span>
-                    <span className="font-mono text-[10px] tnum text-muted">申 {r.request_core_hours.toFixed(2)} · 浪 <span className={r.gap_core_hours > 0 ? 'text-warn' : ''}>{r.gap_core_hours.toFixed(2)}</span></span>
-                  </span>
-                ) },
-                { key: 'cpu_utilization', title: '利用率', sortable: true, width: '80px', minWidth: 80, priority: 'primary', render: (r: any) => <span className="font-mono text-xs">{r.cpu_utilization == null ? '—' : `${(r.cpu_utilization * 100).toFixed(0)}%`}</span> },
-                { key: 'gpu_mem_gib_hours', title: 'GPU', sortable: true, width: '130px', minWidth: 130, priority: 'secondary', render: (r: any) => (
-                  <span className="flex flex-col leading-tight">
-                    <span className="font-mono text-xs tnum">{r.gpu_mem_gib_hours.toFixed(3)} GiB·h</span>
-                    <span className="font-mono text-[10px] tnum text-muted">{r.compute_card_hours.toFixed(3)} 卡时</span>
-                  </span>
-                ) },
-                { key: 'mem_gib_hours', title: '内存', sortable: true, width: '90px', minWidth: 90, hideBelow: 'lg', priority: 'secondary', render: (r: any) => <span className="font-mono text-xs tnum">{r.mem_gib_hours.toFixed(3)}</span> },
-                { key: 'storage', title: '存储', width: '120px', minWidth: 120, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
-                  <span className="flex flex-col leading-tight">
-                    <span className="font-mono text-xs tnum">{r.storage_home_gib_hours.toFixed(3)}</span>
-                    <span className="font-mono text-[10px] tnum text-muted">{r.storage_minio_gib_hours.toFixed(3)}</span>
-                  </span>
-                ) },
-              ]}
-              data={perGroup}
-              keyFn={(r: any) => r.group_name}
-              empty={<p className="text-sm text-muted py-12 text-center">该区间暂无用量记录</p>}
-            />
-          </Card>
+          {isLoading ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3"><SkeletonCard /><SkeletonCard /><SkeletonCard /><SkeletonCard /></div>
+          ) : (
+            <>
+              <SectionHeader title="平台核时走势：实测 vs 申请" meta={`${perGroup.length} 个组`}>
+                {chartSeries.length === 0 ? (
+                  <p className="text-sm text-muted py-10 text-center">该区间暂无用量记录</p>
+                ) : (
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={chartSeries} margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+                        <CartesianGrid stroke={gridStroke(dark)} vertical={false} />
+                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} minTickGap={20} />
+                        <YAxis tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={48} />
+                        <Tooltip {...chartTooltip(dark)} formatter={(v: any) => `${Number(v).toFixed(2)} 核时`} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="core_hours" name="实测核时" fill={seriesColor(dark, 0)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                        <Bar dataKey="request_core_hours" name="申请核时" fill={seriesColor(dark, 1)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </SectionHeader>
+
+              <section className="glass-card p-4">
+                <DataTable
+                  columns={[
+                    { key: 'group_name', title: '组', sortable: true, width: 'minmax(140px, 2fr)', priority: 'primary', render: (r: any) => <span className="font-medium text-sm">{r.group_name}</span> },
+                    { key: 'core_hours', title: '核时', sortable: true, width: '150px', minWidth: 150, priority: 'primary', mobileLabel: '核时', render: (r: any) => (
+                      <span className="flex flex-col leading-tight">
+                        <span className="font-mono text-xs tnum">{r.core_hours.toFixed(3)}</span>
+                        <span className="font-mono text-[10px] tnum text-muted">申 {r.request_core_hours.toFixed(2)} · 浪 <span className={r.gap_core_hours > 0 ? 'text-warn' : ''}>{r.gap_core_hours.toFixed(2)}</span></span>
+                      </span>
+                    ) },
+                    { key: 'cpu_utilization', title: '利用率', sortable: true, width: '80px', minWidth: 80, priority: 'primary', render: (r: any) => <span className="font-mono text-xs">{r.cpu_utilization == null ? '—' : `${(r.cpu_utilization * 100).toFixed(0)}%`}</span> },
+                    { key: 'gpu_mem_gib_hours', title: 'GPU', sortable: true, width: '130px', minWidth: 130, priority: 'secondary', render: (r: any) => (
+                      <span className="flex flex-col leading-tight">
+                        <span className="font-mono text-xs tnum">{r.gpu_mem_gib_hours.toFixed(3)} GiB·h</span>
+                        <span className="font-mono text-[10px] tnum text-muted">{r.compute_card_hours.toFixed(3)} 卡时</span>
+                      </span>
+                    ) },
+                    { key: 'mem_gib_hours', title: '内存', sortable: true, width: '90px', minWidth: 90, hideBelow: 'lg', priority: 'secondary', render: (r: any) => <span className="font-mono text-xs tnum">{r.mem_gib_hours.toFixed(3)}</span> },
+                    { key: 'storage', title: '存储', width: '120px', minWidth: 120, hideBelow: 'xl', priority: 'secondary', render: (r: any) => (
+                      <span className="flex flex-col leading-tight">
+                        <span className="font-mono text-xs tnum">{r.storage_home_gib_hours.toFixed(3)}</span>
+                        <span className="font-mono text-[10px] tnum text-muted">{r.storage_minio_gib_hours.toFixed(3)}</span>
+                      </span>
+                    ) },
+                  ]}
+                  data={rowsExpanded ? perGroup : perGroup.slice(0, ROWS_LIMIT)}
+                  keyFn={(r: any) => r.group_name}
+                  empty={<p className="text-sm text-muted py-12 text-center">该区间暂无用量记录</p>}
+                />
+                {!rowsExpanded && perGroup.length > ROWS_LIMIT && (
+                  <div className="flex items-center justify-center gap-3 pt-3 border-t border-line/60">
+                    <Button variant="ghost" size="sm" onClick={() => setRowsExpanded(true)}>
+                      展开全部（{perGroup.length} 组）
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </>
-      )}
-    </>
+      }
+    />
   )
 }
