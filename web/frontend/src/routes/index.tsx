@@ -4,6 +4,8 @@ import { Link, useNavigate } from 'react-router'
 import { Cpu, HardDrive, MemoryStick, Server, Box, Users, Plus, Bot, Swords, Shield, Settings, Plug, Workflow, FolderOpen, ChevronRight } from 'lucide-react'
 import { StatusBanner } from '@/components/ui/StatusBanner'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
 import { MetricCard } from '@/components/domain/MetricCard'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -66,6 +68,9 @@ interface DashboardData {
   podList: PodRow[]
 }
 
+/** 概览 Pod 表初始展示条数(纯前端 slice,展开全部后才看全量) */
+const POD_PREVIEW = 30
+
 function statIcon(name: MarkIcon) {
   if (name === 'cpu') return <Cpu size={15} />
   if (name === 'memory') return <MemoryStick size={15} />
@@ -80,6 +85,7 @@ export default function Dashboard() {
   const navigate = useNavigate()
   const [joinTarget, setJoinTarget] = useState<string | null>(null)
   const [joinReason, setJoinReason] = useState('')
+  const [podsExpanded, setPodsExpanded] = useState(false)
 
   const { data, isLoading, error, refetch } = useQuery<DashboardData>({
     queryKey: ['dashboard'],
@@ -200,192 +206,200 @@ export default function Dashboard() {
 
   return (
     <>
-      <PageHeader title="概览" description="集群运行状态" doc={{ section: 'quickstart', item: 0, label: '总览文档' }}>
-        <PageAiAssistant page="dashboard" context={aiContext} />
-      </PageHeader>
-
-      {/* Error banner */}
-      {error && (
-        <StatusBanner
-          onboardingTarget="dashboard-error"
-          actions={<Button variant="secondary" size="sm" onClick={() => refetch()}>重试</Button>}
-        >
-          概览数据加载失败：{(error as any)?.message || '网络异常'}
-        </StatusBanner>
-      )}
-
-      {/* AI Insight Panel */}
-      {!isLoading && d && (
-        <div data-onboarding-target="dashboard-insight" className="mb-5">
-          <AiInsightPanel
-            page="dashboard"
-            context={aiContext}
-            title="集群概览洞察"
-          />
-        </div>
-      )}
-
-      {/* Alert bar */}
-      {hasAlert && !isLoading && (
-        <StatusBanner
-          onboardingTarget="dashboard-alert"
-          actions={(
-            <Link to="/pods?status=Failed" className="text-xs hover:underline inline-flex items-center gap-1">
-              查看详情 <ChevronRight size={12} />
-            </Link>
-          )}
-        >
-          {(d?.pods.failed ?? 0) > 0 && <span>{d!.pods.failed} 个 Pod 失败</span>}
-          {(d?.metrics.disk ?? 0) > 90 && <span>磁盘使用 {Math.round(d!.metrics.disk)}%</span>}
-        </StatusBanner>
-      )}
-
-      {/* Stat strip */}
-      <div data-onboarding-target="dashboard-stats" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 mb-6">
-        {isLoading ? (
-          Array.from({ length: 5 }).map((_, i) => <SkeletonCard key={i} />)
-        ) : (
+      <PageShell
+        archetype="hub-left"
+        header={(
           <>
-            <MetricCard icon={<Box size={15} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} />
-            <MetricCard icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} />
-            <MetricCard icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix="%" percent={d?.metrics.mem} />
-            <MetricCard icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix="%" percent={d?.metrics.disk} />
-            <MetricCard icon={<Server size={15} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" />
+            <PageHeader title="概览" description="集群运行状态" doc={{ section: 'quickstart', item: 0, label: '总览文档' }}>
+              <PageAiAssistant page="dashboard" context={aiContext} />
+            </PageHeader>
+            {(error || (hasAlert && !isLoading)) && (
+              <div className="mb-6 flex flex-col gap-4">
+                {/* Error banner */}
+                {error && (
+                  <StatusBanner
+                    onboardingTarget="dashboard-error"
+                    actions={<Button variant="secondary" size="sm" onClick={() => refetch()}>重试</Button>}
+                  >
+                    概览数据加载失败：{(error as any)?.message || '网络异常'}
+                  </StatusBanner>
+                )}
+                {/* Alert bar */}
+                {hasAlert && !isLoading && (
+                  <StatusBanner
+                    onboardingTarget="dashboard-alert"
+                    actions={(
+                      <Link to="/pods?status=Failed" className="text-xs hover:underline inline-flex items-center gap-1">
+                        查看详情 <ChevronRight size={12} />
+                      </Link>
+                    )}
+                  >
+                    {(d?.pods.failed ?? 0) > 0 && <span>{d!.pods.failed} 个 Pod 失败</span>}
+                    {(d?.metrics.disk ?? 0) > 90 && <span>磁盘使用 {Math.round(d!.metrics.disk)}%</span>}
+                  </StatusBanner>
+                )}
+              </div>
+            )}
           </>
         )}
-      </div>
+        rail={(
+          <>
+            {/* 概览数字 —— rail 2 列小格 */}
+            <div data-onboarding-target="dashboard-stats" className="glass-card p-3">
+              {isLoading ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {Array.from({ length: 5 }).map((_, i) => <SkeletonCard key={i} />)}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <MetricCard size="sm" icon={<Box size={13} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} />
+                  <MetricCard size="sm" icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} />
+                  <MetricCard size="sm" icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix="%" percent={d?.metrics.mem} />
+                  <MetricCard size="sm" icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix="%" percent={d?.metrics.disk} />
+                  <MetricCard size="sm" icon={<Server size={13} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" />
+                </div>
+              )}
+            </div>
+            {/* 模块健康 —— 竖排 */}
+            <div data-onboarding-target="dashboard-modules" className="glass-card p-3">
+              <p className="text-sm font-medium mb-2">模块</p>
+              <div className="flex flex-col">
+                <ModuleChip
+                  icon={<Server size={16} className="text-muted" />}
+                  label="基础设施"
+                  detail={d?.k3s?.nodeCount ? `${d.k3s.nodeCount} 节点` : '—'}
+                  ok
+                  to="/infra"
+                />
+                <ModuleChip
+                  icon={<Workflow size={16} className="text-muted" />}
+                  label="开发"
+                  detail={hasPerm('dev.mcp')
+                    ? `${d?.agents.total ?? 0} Agent · ${d?.mcp.enabled ?? 0} MCP`
+                    : `${d?.agents.total ?? 0} Agent`}
+                  ok={(d?.agents.total ?? 0) > 0}
+                  to="/dev"
+                />
+                {hasPerm('ops.audit') && (
+                  <ModuleChip
+                    icon={<Shield size={16} className="text-muted" />}
+                    label="运维"
+                    detail={`今日 ${d?.auditToday ?? 0} 事件`}
+                    ok
+                    to="/ops"
+                  />
+                )}
+                <ModuleChip
+                  icon={<Swords size={16} className="text-muted" />}
+                  label="攻防"
+                  detail={`${d?.threat.attacks ?? 0} 攻击 · ${d?.threat.banned ?? 0} 封禁`}
+                  ok={(d?.threat.attacks ?? 0) === 0}
+                  to="/threat-map"
+                />
+              </div>
+            </div>
+            {/* 集群键值 —— font-mono 紧凑对 */}
+            <div data-onboarding-target="dashboard-cluster" className="glass-card p-3">
+              <p className="text-sm font-medium mb-2">集群</p>
+              <dl className="flex flex-col gap-1.5">
+                <RailRow label="运行 / 总计" value={
+                  <span className="tnum">
+                    <span className="font-semibold text-ink">{d?.pods.running ?? 0}</span>
+                    <span className="text-muted"> / {d?.pods.total ?? 0}</span>
+                  </span>
+                } />
+                <RailRow label="已停止" value={<span className="tnum text-muted">{d?.pods.stopped ?? 0}</span>} />
+                {(d?.pods.failed ?? 0) > 0 && (
+                  <RailRow label="失败" value={<Badge variant="bad" dot>{d?.pods.failed}</Badge>} />
+                )}
+                <RailRow label="分组" value={
+                  <span className="tnum text-ink-2 flex items-center gap-1.5">
+                    <Users size={13} className="text-muted" />{d?.groupsCount ?? 0}
+                  </span>
+                } />
+                <RailRow label="K3s 节点" value={<span className="tnum text-ink-2">{d?.k3s?.nodeCount ?? '—'}</span>} />
+                <RailRow label="K3s 版本" value={
+                  d?.k3s?.version
+                    ? <span className="font-mono text-xs text-ink-2">{d.k3s.version}</span>
+                    : <span className="text-muted text-xs">不可用</span>
+                } />
+              </dl>
+            </div>
+            {/* 快捷操作 —— 单行竖排 */}
+            <div data-onboarding-target="dashboard-quick" className="grid grid-cols-1 gap-2">
+              <QuickAction icon={<Plus size={16} />} label="创建 Pod" desc="新建容器开发环境" to="/pods" />
+              <QuickAction icon={<Bot size={16} />} label="AI 对话" desc="与助手交互" to="/dev/harness" />
+              <QuickAction icon={<Swords size={16} />} label="查看攻防" desc="实时威胁态势" to="/threat-map" />
+            </div>
+          </>
+        )}
+        main={(
+          <>
+            {/* AI Insight Panel */}
+            {!isLoading && d && (
+              <div data-onboarding-target="dashboard-insight">
+                <AiInsightPanel
+                  page="dashboard"
+                  context={aiContext}
+                  title="集群概览洞察"
+                />
+              </div>
+            )}
 
-      {/* Cluster card */}
-      <section data-onboarding-target="dashboard-cluster" className="glass-card p-5 mb-6">
-        <h2 className="text-title font-semibold mb-4">集群</h2>
-        <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm">
-          <Row label="运行 / 总计">
-            <span className="tnum">
-              <span className="font-semibold text-ink">{d?.pods.running ?? 0}</span>
-              <span className="text-muted"> / {d?.pods.total ?? 0}</span>
-            </span>
-          </Row>
-          <Row label="已停止">
-            <span className="tnum text-muted">{d?.pods.stopped ?? 0}</span>
-          </Row>
-          {(d?.pods.failed ?? 0) > 0 && (
-            <Row label="失败">
-              <Badge variant="bad" dot>{d?.pods.failed}</Badge>
-            </Row>
-          )}
-          <Row label="分组">
-            <span className="tnum text-ink-2 flex items-center gap-1.5">
-              <Users size={13} className="text-muted" />{d?.groupsCount ?? 0}
-            </span>
-          </Row>
-          <Row label="K3s 节点">
-            <span className="tnum text-ink-2">{d?.k3s?.nodeCount ?? '—'}</span>
-          </Row>
-          <Row label="K3s 版本">
-            {d?.k3s?.version
-              ? <span className="font-mono text-xs text-ink-2">{d.k3s.version}</span>
-              : <span className="text-muted text-xs">不可用</span>}
-          </Row>
-        </dl>
-      </section>
-
-      {/* Module health strip */}
-      <section data-onboarding-target="dashboard-modules" className="glass-card p-5 mb-6">
-        <h2 className="text-title font-semibold mb-4">模块</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <ModuleChip
-            icon={<Server size={16} className="text-muted" />}
-            label="基础设施"
-            detail={d?.k3s?.nodeCount ? `${d.k3s.nodeCount} 节点` : '—'}
-            ok
-            to="/infra"
-          />
-          <ModuleChip
-            icon={<Workflow size={16} className="text-muted" />}
-            label="开发"
-            detail={hasPerm('dev.mcp')
-              ? `${d?.agents.total ?? 0} Agent · ${d?.mcp.enabled ?? 0} MCP`
-              : `${d?.agents.total ?? 0} Agent`}
-            ok={(d?.agents.total ?? 0) > 0}
-            to="/dev"
-          />
-          {hasPerm('ops.audit') && (
-            <ModuleChip
-              icon={<Shield size={16} className="text-muted" />}
-              label="运维"
-              detail={`今日 ${d?.auditToday ?? 0} 事件`}
-              ok
-              to="/ops"
-            />
-          )}
-          <ModuleChip
-            icon={<Swords size={16} className="text-muted" />}
-            label="攻防"
-            detail={`${d?.threat.attacks ?? 0} 攻击 · ${d?.threat.banned ?? 0} 封禁`}
-            ok={(d?.threat.attacks ?? 0) === 0}
-            to="/threat-map"
-          />
-        </div>
-      </section>
-
-      {/* GPU overview — one compact row per card; detail lives on /infra/gpu */}
-      {(d?.gpuList?.length ?? 0) > 0 && (
-        <section data-onboarding-target="dashboard-gpu" className="glass-card p-5 mb-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-title font-semibold">加速器</h2>
-            <span className="text-xs text-muted">{d!.gpuList.length} 块 · 全部机器</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {d!.gpuList.map(g => {
-              const memPct = g.mem_total != null && g.mem_total > 0 && g.mem_used != null ? (g.mem_used / g.mem_total) * 100 : 0
-              const utilColor = g.util > 85 ? 'bad' : g.util >= 50 ? 'warn' : 'default'
-              const memColor = memPct > 90 ? 'bad' : memPct > 70 ? 'warn' : 'accent'
-              return (
-                <Link data-ux="ux-dash-gpu-open" key={`${g.hostName}-${g.index}`} to={g.hostId ? `/infra/gpu?host=${encodeURIComponent(g.hostId)}` : '/infra/gpu'} className="block p-3 rounded-md border border-line bg-surface-2 hover:bg-surface-3 transition-colors space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-title font-semibold">{g.hostName || '本机'} #{g.index} {g.name}</span>
-                    <Badge variant={utilColor} dot>{g.util}%</Badge>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted">显存</span>
-                      <span className="font-medium tnum">{g.mem_total == null ? (g.unified ? '统一内存' : '未上报') : `${formatBytes((g.mem_used ?? 0) * 1024 * 1024)} / ${formatBytes(g.mem_total * 1024 * 1024)}`}</span>
-                    </div>
-                    <Progress value={memPct} size="sm" color={memColor} />
-                  </div>
+            {/* GPU overview — one compact row per card; detail lives on /infra/gpu */}
+            {(d?.gpuList?.length ?? 0) > 0 && (
+              <SectionHeader title="加速器" meta={`${d!.gpuList.length} 块 · 全部机器`} onboardingTarget="dashboard-gpu">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {d!.gpuList.map(g => {
+                    const memPct = g.mem_total != null && g.mem_total > 0 && g.mem_used != null ? (g.mem_used / g.mem_total) * 100 : 0
+                    const utilColor = g.util > 85 ? 'bad' : g.util >= 50 ? 'warn' : 'default'
+                    const memColor = memPct > 90 ? 'bad' : memPct > 70 ? 'warn' : 'accent'
+                    return (
+                      <Link data-ux="ux-dash-gpu-open" key={`${g.hostName}-${g.index}`} to={g.hostId ? `/infra/gpu?host=${encodeURIComponent(g.hostId)}` : '/infra/gpu'} className="block p-3 rounded-md border border-line bg-surface-2 hover:bg-surface-3 transition-colors space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-title font-semibold">{g.hostName || '本机'} #{g.index} {g.name}</span>
+                          <Badge variant={utilColor} dot>{g.util}%</Badge>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted">显存</span>
+                            <span className="font-medium tnum">{g.mem_total == null ? (g.unified ? '统一内存' : '未上报') : `${formatBytes((g.mem_used ?? 0) * 1024 * 1024)} / ${formatBytes(g.mem_total * 1024 * 1024)}`}</span>
+                          </div>
+                          <Progress value={memPct} size="sm" color={memColor} />
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+                <Link to="/infra/gpu" className="mt-4 flex items-center justify-center gap-1 text-xs font-medium text-accent-link hover:underline">
+                  查看每卡利用率、显存、温度与按 Pod 归属 <ChevronRight size={13} />
                 </Link>
-              )
-            })}
-          </div>
-          <Link to="/infra/gpu" className="mt-4 flex items-center justify-center gap-1 text-xs font-medium text-accent-link hover:underline">
-            查看每卡利用率、显存、温度与按 Pod 归属 <ChevronRight size={13} />
-          </Link>
-        </section>
-      )}
+              </SectionHeader>
+            )}
 
-      {/* Pod list */}
-      {(d?.podList?.length ?? 0) > 0 && (
-        <section data-onboarding-target="dashboard-pods" className="glass-card p-5 mb-6">
-          <div className="flex items-center justify-between mb-4 gap-2">
-            <h2 className="text-title font-semibold">Pod 列表</h2>
-            <span className="text-xs text-muted">{listedPods.length} 个</span>
-          </div>
-          <DataTable
-            columns={podCols}
-            data={listedPods}
-            keyFn={(r) => r.name}
-            onRowClick={(r) => navigate(`/pods/${r.name}`)}
-            empty={<span className="text-sm text-muted">暂无 Pod</span>}
-          />
-        </section>
-      )}
-
-      {/* Quick actions */}
-      <section data-onboarding-target="dashboard-quick" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <QuickAction icon={<Plus size={18} />} label="创建 Pod" desc="新建容器开发环境" to="/pods" />
-        <QuickAction icon={<Bot size={18} />} label="AI 对话" desc="与助手交互" to="/dev/harness" />
-        <QuickAction icon={<Swords size={18} />} label="查看攻防" desc="实时威胁态势" to="/threat-map" />
-      </section>
+            {/* Pod list */}
+            {(d?.podList?.length ?? 0) > 0 && (
+              <SectionHeader
+                title="Pod 列表"
+                meta={`${podsExpanded ? listedPods.length : Math.min(POD_PREVIEW, listedPods.length)} / ${listedPods.length} 个`}
+                onboardingTarget="dashboard-pods"
+                actions={listedPods.length > POD_PREVIEW && !podsExpanded && (
+                  <Button variant="secondary" size="sm" onClick={() => setPodsExpanded(true)}>展开全部 {listedPods.length} 个</Button>
+                )}
+              >
+                <DataTable
+                  columns={podCols}
+                  data={podsExpanded ? listedPods : listedPods.slice(0, POD_PREVIEW)}
+                  keyFn={(r) => r.name}
+                  onRowClick={(r) => navigate(`/pods/${r.name}`)}
+                  empty={<span className="text-sm text-muted">暂无 Pod</span>}
+                  mobileBreakpoint={560}
+                />
+              </SectionHeader>
+            )}
+          </>
+        )}
+      />
 
       {/* Join pod dialog */}
       <Dialog
@@ -438,9 +452,9 @@ function QuickAction({ icon, label, desc, to }: { icon: React.ReactNode; label: 
     <Link
       data-onboarding-target={`goto-${to}`}
       to={to}
-      className="glass-card p-4 flex items-center gap-4 hover:bg-surface-2 active:bg-surface-3 transition-colors group"
+      className="glass-card p-3 flex items-center gap-3 hover:bg-surface-2 active:bg-surface-3 transition-colors group"
     >
-      <div className="w-10 h-10 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
+      <div className="w-8 h-8 rounded-md bg-surface-2 flex items-center justify-center text-muted flex-shrink-0">
         {icon}
       </div>
       <div className="min-w-0">
@@ -452,11 +466,11 @@ function QuickAction({ icon, label, desc, to }: { icon: React.ReactNode; label: 
   )
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+function RailRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-muted text-sm">{label}</dt>
-      <dd className="text-sm">{children}</dd>
+    <div className="flex items-baseline justify-between gap-3 min-w-0">
+      <dt className="text-meta text-muted shrink-0">{label}</dt>
+      <dd className="text-sm font-mono tnum min-w-0 truncate">{value}</dd>
     </div>
   )
 }

@@ -6,6 +6,9 @@ import { Terminal as TermIcon, Activity, Key, KeyRound, BookOpen, ChevronDown, C
 import { Tabs } from '@/components/ui/Tabs'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
+import PageShell from '@/components/layout/PageShell'
+import { MetricCard } from '@/components/domain/MetricCard'
+import { NodeTag } from '@/components/domain/NodeTag'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Dialog } from '@/components/ui/Dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -114,13 +117,13 @@ export default function PodDetail() {
   if (noAccess) {
     return (
       <div data-onboarding-unavailable className="flex flex-col items-center justify-center min-h-[60vh] gap-4 relative">
-        <button onClick={() => navigate('/pods')} aria-label="返回" className="absolute top-0 left-0 w-10 h-10 rounded-lg flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors">
+        <button onClick={() => navigate('/pods')} aria-label="返回" className="absolute top-0 left-0 w-10 h-10 rounded-xs flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors">
           <ArrowLeft size={18} />
         </button>
-        <div className="w-16 h-16 rounded-full bg-black/[0.04] flex items-center justify-center">
+        <div className="w-16 h-16 rounded-full bg-surface-2 flex items-center justify-center">
           <Lock size={28} className="text-muted" />
         </div>
-        <h2 className="text-lg font-semibold">{name}</h2>
+        <h2 className="text-title font-semibold font-mono">{name}</h2>
         <p className="text-sm text-muted text-center max-w-md">无权限</p>
         <p className="text-sm text-muted text-center max-w-md">你没有访问该 Pod 的权限。申请加入后,待 owner 审批。</p>
         <div className="w-full max-w-md space-y-3">
@@ -128,7 +131,7 @@ export default function PodDetail() {
             value={joinReason}
             onChange={(e) => setJoinReason(e.target.value)}
             placeholder="说明申请理由…"
-            className="w-full min-h-[80px] px-3 py-2.5 rounded-xl text-sm border border-black/[0.06] bg-black/[0.02] resize-vertical focus:outline-none focus:ring-2 focus:ring-accent/20"
+            className="w-full min-h-[80px] px-3 py-2.5 rounded-xs text-sm border border-line bg-surface-2 resize-vertical focus:outline-none focus:ring-2 focus:ring-accent/25"
           />
           <div className="-mt-1"><AiFormHelper type="general" partial={joinReason} context="申请加入 Pod 的理由说明" onApply={setJoinReason} /></div>
           <Button
@@ -154,14 +157,18 @@ export default function PodDetail() {
 
   return (
     <>
-      <div className="flex items-center gap-3 mb-4 flex-wrap">
-        <button onClick={() => navigate('/pods')} aria-label="返回" className="w-10 h-10 rounded-lg flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors">
+      <PageShell
+        archetype="detail"
+        header={(
+          <div className="flex items-center gap-3 mb-6 flex-wrap">
+        <button onClick={() => navigate('/pods')} aria-label="返回" className="w-10 h-10 rounded-xs flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors">
           <ArrowLeft size={18} />
         </button>
         <div className="flex-1 min-w-0" data-onboarding-target="pod-header">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-xl font-bold tracking-tight font-mono break-all">{name}</h1>
+            <h1 className="text-title font-semibold font-mono tnum break-all">{name}</h1>
             <Badge variant={statusVariant as any} dot>{podStatusLabel(status)}</Badge>
+            <NodeTag node={pod?.node_effective ?? pod?.node} actual={pod?.node_actual} pinned={pod?.pinned} />
             <DocHint section="pods" item={4} label="新手部署文档" onboardingTarget="page-docs" />
           </div>
           <p className="text-sm text-muted mt-0.5 truncate">
@@ -192,8 +199,10 @@ export default function PodDetail() {
           <PageAiAssistant page={`pod:${name}`} context={pod ? `Pod: ${pod.name}, 状态: ${pod.status}, CPU: ${pod.cpu}核, 内存: ${pod.mem}GB, 存储: ${pod.storage}GB, GPU: ${(pod.gpus ?? []).join(',')}, 类型: ${pod.type ?? ''}, 创建者: ${pod.creator_label ?? pod.creator ?? ''}` : ''} />
         </div>
       </div>
-
-      <div data-onboarding-target="pod-insight" className="mb-5">
+        )}
+        main={(
+          <>
+      <div data-onboarding-target="pod-insight">
       <AiInsightPanel
         page={`pod:${name}`}
         title={`Pod ${name} 洞察`}
@@ -202,7 +211,7 @@ export default function PodDetail() {
       </div>
 
       <div data-ux="ux-pod-tab-memory">
-        <Tabs onboardingPrefix="pod-tab" tabs={tabDefs} active={activeTab} onChange={chooseTab} className="mb-6" swipeable />
+        <Tabs onboardingPrefix="pod-tab" tabs={tabDefs} active={activeTab} onChange={chooseTab} swipeable />
       </div>
 
       <AnimatePresence mode="wait">
@@ -230,6 +239,46 @@ export default function PodDetail() {
           </Suspense>
         </motion.div>
       </AnimatePresence>
+          </>
+        )}
+        rail={(
+          <>
+          {/* 身份卡 */}
+          <div className="glass-card p-3">
+            <p className="text-sm font-medium mb-2">Pod</p>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-mono text-sm font-semibold text-ink break-all">{name}</span>
+                <Badge variant={statusVariant as any} dot>{podStatusLabel(status)}</Badge>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <NodeTag node={pod?.node_effective ?? pod?.node} actual={pod?.node_actual} pinned={pod?.pinned} />
+                {pod?.my_role_for_display && (
+                  <Badge variant="default">
+                    {pod.my_role_for_display === 'owner' ? '负责人'
+                      : pod.my_role_for_display === 'super' || pod.my_role_for_display === 'admin' ? '管理员'
+                      : pod.my_role_for_display}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted truncate">
+                {pod?.owners?.[0] ? `所有者: ${pod?.labels?.[pod.owners[0]] || pod.owners[0]}` : '—'}
+              </p>
+            </div>
+          </div>
+          {/* 关键资源数字 */}
+          <div className="glass-card p-3">
+            <p className="text-sm font-medium mb-2">资源</p>
+            <div className="grid grid-cols-2 gap-2">
+              <MetricCard size="sm" label="CPU" value={pod?.cpu ?? '—'} suffix="核" />
+              <MetricCard size="sm" label="内存" value={pod?.mem ?? '—'} suffix="GB" />
+              <MetricCard size="sm" label="GPU" value={(pod?.gpus ?? []).length} suffix="卡" />
+              <MetricCard size="sm" label="存储" value={pod?.storage ?? '—'} suffix="GB" />
+            </div>
+          </div>
+          </>
+        )}
+      />
     </>
   )
 }
@@ -249,7 +298,7 @@ function ConnectTab({ pod }: { pod?: any }) {
 
   return (
     <div className="space-y-4">
-      <h2 className="text-sm font-semibold">连接信息</h2>
+      <h2 className="text-title font-semibold">连接信息</h2>
 
       <div className="space-y-3">
         {/* SSH 命令 */}
@@ -286,18 +335,18 @@ function ConnectTab({ pod }: { pod?: any }) {
 
       {/* SSH Config 片段 */}
       {sshConfigSnippet && (
-        <div className="border-[0.5px] border-black/[0.06] rounded-xl overflow-hidden">
+        <div className="border border-line rounded-md overflow-hidden">
           <button
             onClick={() => setSshCfgOpen(v => !v)}
-            className="w-full flex items-center gap-2 px-4 py-2.5 text-sm font-semibold hover:bg-black/[0.02] transition-colors"
+            className="w-full flex items-center gap-2 px-4 py-2.5 text-title font-semibold hover:bg-surface-2 transition-colors"
           >
             <span className="flex items-center gap-2"><KeyRound size={14} className="text-muted" /> SSH Config 片段</span>
             <span className="ml-auto text-muted">{sshCfgOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
           </button>
           {sshCfgOpen && (
             <div className="px-4 pb-3 space-y-2">
-              <p className="text-xs text-muted">添加到本地 <code className="font-mono bg-black/[0.04] px-1 rounded">~/.ssh/config</code> 即可 <code className="font-mono bg-black/[0.04] px-1 rounded">ssh {podName}</code> 直连。</p>
-              <pre className="bg-[var(--surface-4)] text-[var(--ink)] text-xs leading-6 p-3 rounded-lg overflow-x-auto">{sshConfigSnippet}</pre>
+              <p className="text-xs text-muted">添加到本地 <code className="font-mono bg-surface-2 px-1 rounded-xs">~/.ssh/config</code> 即可 <code className="font-mono bg-surface-2 px-1 rounded-xs">ssh {podName}</code> 直连。</p>
+              <pre className="bg-[var(--surface-4)] text-[var(--ink)] text-xs leading-6 p-3 rounded-xs overflow-x-auto">{sshConfigSnippet}</pre>
               <Button data-ux="ux-ssh-copied" variant="secondary" size="sm" onClick={() => { navigator.clipboard.writeText(sshConfigSnippet).then(() => toast({ type: 'success', message: 'SSH 配置已复制' })).catch(() => toast({ type: 'error', message: '复制失败，请手动选择上面的配置' })) }}>复制</Button>
             </div>
           )}
@@ -305,10 +354,10 @@ function ConnectTab({ pod }: { pod?: any }) {
       )}
 
       {/* 使用说明 */}
-      <div className="border-[0.5px] border-black/[0.06] rounded-xl overflow-hidden">
+      <div className="border border-line rounded-md overflow-hidden">
         <button
           onClick={() => setGuideOpen(v => !v)}
-          className="w-full flex items-center gap-2 px-4 py-2.5 text-sm font-semibold hover:bg-black/[0.02] transition-colors"
+          className="w-full flex items-center gap-2 px-4 py-2.5 text-title font-semibold hover:bg-surface-2 transition-colors"
         >
           <span className="flex items-center gap-2"><BookOpen size={14} className="text-muted" /> 使用说明</span>
           <span className="ml-auto text-muted">{guideOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
@@ -319,17 +368,17 @@ function ConnectTab({ pod }: { pod?: any }) {
 
             {/* ① 共享权重 */}
             <div>
-              <h4 className="text-sm font-semibold mb-1">① 共享权重 / 数据集(只读)</h4>
+              <h4 className="text-title font-semibold mb-1">① 共享权重 / 数据集(只读)</h4>
               <div className="flex flex-col gap-1">
                 <span className="text-muted">挂载点</span>
                 <CodeChip code="/shared" />
               </div>
-              <p className="text-muted mt-1">模型权重/数据集在此,只读。例:<code className="font-mono bg-black/[0.04] px-1 rounded">ls /shared</code>、在代码里直接读 <code className="font-mono bg-black/[0.04] px-1 rounded">/shared/weights/模型名/</code>。</p>
+              <p className="text-muted mt-1">模型权重/数据集在此,只读。例:<code className="font-mono bg-surface-2 px-1 rounded-xs">ls /shared</code>、在代码里直接读 <code className="font-mono bg-surface-2 px-1 rounded-xs">/shared/weights/模型名/</code>。</p>
             </div>
 
             {/* ② MinIO */}
             <div>
-              <h4 className="text-sm font-semibold mb-1">② MinIO 对象存储(S3 兼容)</h4>
+              <h4 className="text-title font-semibold mb-1">② MinIO 对象存储(S3 兼容)</h4>
               <div className="flex flex-col gap-1">
                 <span className="text-muted">端点</span>
                 <CodeChip code="http://minio.platform-infra.svc.cluster.local:9000" />
@@ -339,13 +388,13 @@ function ConnectTab({ pod }: { pod?: any }) {
 
             {/* ③ 自己起服务 */}
             <div>
-              <h4 className="text-sm font-semibold mb-1">③ 自己起服务(绑 8080 即公网可达)</h4>
-              <p className="text-muted break-words">应用绑定 <code className="font-mono bg-black/[0.04] px-1 rounded">0.0.0.0:8080</code>,通过 <code className="font-mono bg-black/[0.04] px-1 rounded break-all">{webUrl || `${PUBLIC_SCHEME}://${PUBLIC_HOST}:端口`}</code> 访问。</p>
+              <h4 className="text-title font-semibold mb-1">③ 自己起服务(绑 8080 即公网可达)</h4>
+              <p className="text-muted break-words">应用绑定 <code className="font-mono bg-surface-2 px-1 rounded-xs">0.0.0.0:8080</code>,通过 <code className="font-mono bg-surface-2 px-1 rounded-xs break-all">{webUrl || `${PUBLIC_SCHEME}://${PUBLIC_HOST}:端口`}</code> 访问。</p>
             </div>
 
             {/* ④ 公共数据库 */}
             <div>
-              <h4 className="text-sm font-semibold mb-1">④ 公共数据库(MySQL / Redis / Qdrant)</h4>
+              <h4 className="text-title font-semibold mb-1">④ 公共数据库(MySQL / Redis / Qdrant)</h4>
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">MySQL</span><CodeChip code="mysql.platform-infra.svc.cluster.local:3306" /></div>
                 <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Redis</span><CodeChip code="redis.platform-infra.svc.cluster.local:6379" /></div>
@@ -407,7 +456,7 @@ function CredsTab({ podName, pod }: { podName: string; pod?: any }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold">凭证管理</h2>
+        <h2 className="text-title font-semibold">凭证管理</h2>
         <Button size="sm" onClick={() => setApplyOpen(true)}><Plus size={14} /> 应用凭证</Button>
       </div>
 
@@ -440,7 +489,7 @@ function CredsTab({ podName, pod }: { podName: string; pod?: any }) {
       </Dialog>
       {dbCreds.length > 0 && (
         <div>
-          <h2 className="text-sm font-semibold mb-3">数据库凭证</h2>
+          <h2 className="text-title font-semibold mb-3">数据库凭证</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {dbCreds.map((c: any, i: number) => (
               <div key={i} className="relative">
@@ -455,7 +504,7 @@ function CredsTab({ podName, pod }: { podName: string; pod?: any }) {
       )}
       {minioCreds.length > 0 && (
         <div>
-          <h2 className="text-sm font-semibold mb-3">存储凭证</h2>
+          <h2 className="text-title font-semibold mb-3">存储凭证</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {minioCreds.map((c: any, i: number) => (
               <div key={i} className="relative">
@@ -532,13 +581,13 @@ function SubdomainsTab({ podName }: { podName: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold">子域名映射</h2>
+        <h2 className="text-title font-semibold">子域名映射</h2>
         <DocHint section="infra" item={3} label="子域名文档" />
         <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}><Plus size={14} /> 添加子域名</Button>
       </div>
       <p className="text-xs text-muted">
-        填一个前缀,自动指向本 Pod 的公网端口 <code className="font-mono bg-black/[0.04] px-1 rounded">{webPort ?? '—'}</code>,
-        访问 <code className="font-mono bg-black/[0.04] px-1 rounded">&lt;前缀&gt;.{DOMAIN}</code> 即可。只能管理本 Pod 的前缀。
+        填一个前缀,自动指向本 Pod 的公网端口 <code className="font-mono bg-surface-2 px-1 rounded-xs">{webPort ?? '—'}</code>,
+        访问 <code className="font-mono bg-surface-2 px-1 rounded-xs">&lt;前缀&gt;.{DOMAIN}</code> 即可。只能管理本 Pod 的前缀。
       </p>
 
       {mappings.length === 0 ? (
@@ -546,7 +595,7 @@ function SubdomainsTab({ podName }: { podName: string }) {
       ) : (
         <div className="space-y-2">
           {mappings.map((m: any) => (
-            <div key={m.id} className="flex items-center gap-3 p-3 rounded-xl border-[0.5px] border-black/[0.06] bg-[var(--surface-1)]">
+            <div key={m.id} className="flex items-center gap-3 p-3 rounded-md border border-line bg-surface-2">
               <Globe size={15} className="text-muted shrink-0" />
               <div className="min-w-0 flex-1">
                 {editId === m.id ? (

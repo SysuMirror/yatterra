@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, LayoutGrid, Rows3, Box, AlertTriangle, Bot, Power, RotateCw, Trash2, Check } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
+import PageShell from '@/components/layout/PageShell'
+import SectionHeader from '@/components/layout/SectionHeader'
+import FilterBar from '@/components/layout/FilterBar'
 import { PodCard } from '@/components/domain/PodCard'
 import { NodeTag } from '@/components/domain/NodeTag'
-import { MetricCard } from '@/components/domain/MetricCard'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { AiFormHelper } from '@/components/domain/AiFormHelper'
@@ -62,10 +64,14 @@ const ROLE_LABELS: Record<string, string> = {
 
 const statusOrder: Record<string, number> = { Failed: 0, Pending: 1, Running: 2, Stopped: 3, Succeeded: 4 }
 
+/** 列表初始展示条数(纯前端 slice,展开全部后才看全量) */
+const POD_PREVIEW = 30
+
 export default function PodList() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  const [podsExpanded, setPodsExpanded] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Pod | null>(null)
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.add)
@@ -231,145 +237,170 @@ export default function PodList() {
 
   return (
     <>
-      <PageHeader title="Pod" count={data?.total} description="容器开发环境" doc={{ section: 'pods', item: 0, label: 'Pod 文档' }}>
-        <div className="flex items-center gap-2">
-          {isDesktop && (
-            <div data-onboarding-target="pods-view-toggle" className="flex items-center rounded-xs border border-line overflow-hidden">
-              <ViewBtn active={view === 'table'} onClick={() => setView('table')} label="列表" icon={<Rows3 size={14} />} />
-              <ViewBtn active={view === 'cards'} onClick={() => setView('cards')} label="卡片" icon={<LayoutGrid size={14} />} />
-              <ViewBtn active={view === 'piles'} onClick={() => setView('piles')} label="按状态" icon={<Box size={14} />} />
-            </div>
-          )}
-          <PageAiAssistant page="pod" context={pods.length > 0 ? `Pod 总数: ${pods.length}\n${pods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
-          <Button data-onboarding-target="pods-create" onClick={() => setCreateOpen(true)}>
-            <Plus size={16} /> 创建 Pod
-          </Button>
-        </div>
-      </PageHeader>
-
-      {/* AI Insight */}
-      {!isLoading && pods.length > 0 && (
-        <div data-onboarding-target="pods-insight" className="mb-5">
-        <AiInsightPanel
-          page="pod"
-          title="Pod 集群洞察"
-          context={`Pod 总数: ${pods.length}, 运行 ${pods.filter(p => p.status === 'Running').length}, 停止 ${pods.filter(p => p.status === 'Stopped').length}, 失败 ${pods.filter(p => p.status === 'Failed').length}\n${pods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
-        />
-        </div>
-      )}
-
-      {/* Summary strip */}
-      {!isLoading && data && (
-        <div data-onboarding-target="pods-stats" className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3 mb-5">
-          <MetricCard icon={<Box size={15} />} label="运行" value={pods.filter(p => p.status === 'Running').length} />
-          <MetricCard icon={<Box size={15} />} label="已停止" value={pods.filter(p => p.status === 'Stopped').length} />
-          <MetricCard icon={<AlertTriangle size={15} />} label="失败" value={pods.filter(p => p.status === 'Failed').length} />
-          <MetricCard icon={<Box size={15} />} label="我的" value={pods.filter(isMine).length} />
-        </div>
-      )}
-
-      {/* AI diagnostic hint for failed pods — 只在未筛出失败列表时提示，避免与筛选结果重复 */}
-      {!isLoading && statusFilter !== 'Failed' && pods.some(p => p.status === 'Failed') && (
-        <div data-onboarding-target="pods-failed-hint" className="flex items-center gap-2 px-4 py-2.5 rounded-md border border-line bg-surface-2 mb-5 text-sm">
-          <Bot size={15} className="text-muted" />
-          <span className="text-ink-2">有 Pod 失败，</span>
-          <button
-            className="text-accent-link font-medium hover:underline"
-            onClick={() => setStatusFilter('Failed')}
-          >
-            查看失败 Pod → AI 诊断
-          </button>
-        </div>
-      )}
-
-      {/* Filters — wrap on narrow screens instead of squeezing */}
-      <div data-onboarding-target="pods-filters" className="flex items-center gap-3 mb-5 flex-wrap">
-        <SearchBar onboardingTarget="pods-search" value={search} onChange={setSearch} placeholder="搜索 Pod 名称..." className="flex-1 min-w-[180px] max-w-xs" />
-        <Select
-          onboardingTarget="pods-status"
-          value={statusFilter}
-          onChange={setStatusFilter}
-          options={[
-            { value: '', label: '全部状态' },
-            { value: 'Running', label: '运行中' },
-            { value: 'Stopped', label: '已停止' },
-            { value: 'Pending', label: '等待中' },
-            { value: 'Failed', label: '失败' },
-          ]}
-          className="w-[140px]"
-        />
-      </div>
-
-      {/* Content */}
-      {isLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
-          {Array.from({ length: 6 }).map((_, i) => <SkeletonCard key={i} />)}
-        </div>
-      ) : visiblePods.length === 0 ? (
-        <EmptyState
-          icon={<Plus size={24} />}
-          title="暂无 Pod"
-          description={search || statusFilter ? '没有匹配的环境，试试调整筛选条件' : '创建一个 Pod 开始开发'}
-          action={<Button onClick={() => setCreateOpen(true)}><Plus size={16} /> 创建 Pod</Button>}
-        />
-      ) : view === 'piles' ? (
-        <div data-ux="ux-pods-piles" className="space-y-6">
-          {podPiles(visiblePods).map(({ status, pods: group }) => {
-            return (
-              <section key={status}>
-                <h2 className="mb-2 text-title font-semibold">{podStatusLabel(status)} · {group.length}</h2>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
-                  {group.map((pod) => (
-                    <button key={pod.name} type="button" className="rounded-md border border-line px-3 py-2 text-left text-sm hover:bg-surface-2 transition-colors" onClick={() => navigate(`/pods/${pod.name}`)}>
-                      <span className="font-mono">{pod.name}</span>
-                      <span className="mt-1 block text-xs text-muted">
-                        {pod.pinned ? '📍' : '💨'} {pod.node_actual ?? pod.node_effective ?? pod.node ?? ''}
-                      </span>
-                    </button>
-                  ))}
+      <PageShell
+        archetype="list"
+        header={(
+          <PageHeader title="Pod" count={data?.total} description="容器开发环境" doc={{ section: 'pods', item: 0, label: 'Pod 文档' }}>
+            <div className="flex items-center gap-2">
+              {isDesktop && (
+                <div data-onboarding-target="pods-view-toggle" className="flex items-center rounded-xs border border-line overflow-hidden">
+                  <ViewBtn active={view === 'table'} onClick={() => setView('table')} label="列表" icon={<Rows3 size={14} />} />
+                  <ViewBtn active={view === 'cards'} onClick={() => setView('cards')} label="卡片" icon={<LayoutGrid size={14} />} />
+                  <ViewBtn active={view === 'piles'} onClick={() => setView('piles')} label="按状态" icon={<Box size={14} />} />
                 </div>
-              </section>
-            )
-          })}
-        </div>
-      ) : view === 'table' ? (
-        <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="glass-card">
-          <DataTable
-            columns={columns}
-            data={visiblePods}
-            keyFn={(p) => p.name}
-            onRowClick={(p) => navigate(`/pods/${p.name}`)}
-          />
-        </div>
-      ) : (
-        /* auto-fill + minmax: cards wrap to a new column instead of being
-           crushed — never narrower than 260px, never stretched past 1fr */
-        <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
-          {visiblePods.map((pod) => (
-            <PodCard
-              key={pod.name}
-              name={pod.name}
-              status={pod.status}
-              cpu={typeof pod.cpu === 'string' ? parseInt(pod.cpu) || 0 : pod.cpu}
-              mem={typeof pod.mem === 'string' ? parseInt(pod.mem) || 0 : pod.mem}
-              gpus={pod.gpus?.length ?? 0}
-              storage={typeof pod.storage === 'string' ? parseInt(pod.storage) || 0 : pod.storage}
-              owner={(pod.owner_labels ?? pod.owners)?.join('、') || ''}
-              members={pod.members?.length}
-              role={pod.my_role_for_display ?? pod.my_role ?? undefined}
-              node={pod.node_effective ?? pod.node}
-              actualNode={pod.node_actual}
-              pinned={pod.pinned}
-              reason={pod.reason}
-              onClick={() => navigate(`/pods/${pod.name}`)}
-              onStart={() => act(pod, 'start', '启动中')}
-              onStop={() => act(pod, 'stop', '停止中')}
-              onRestart={() => act(pod, 'restart', '重启中')}
-              onDelete={() => setDeleteTarget(pod)}
-            />
-          ))}
-        </div>
-      )}
+              )}
+              <PageAiAssistant page="pod" context={pods.length > 0 ? `Pod 总数: ${pods.length}\n${pods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
+              <Button data-onboarding-target="pods-create" onClick={() => setCreateOpen(true)}>
+                <Plus size={16} /> 创建 Pod
+              </Button>
+            </div>
+          </PageHeader>
+        )}
+        main={(
+          <>
+            {/* 工具行:统计 chips + 搜索/筛选 */}
+            {!isLoading && data && (
+              <FilterBar
+                onboardingTarget="pods-stats"
+                stats={[
+                  { label: '运行', value: pods.filter(p => p.status === 'Running').length },
+                  { label: '已停止', value: pods.filter(p => p.status === 'Stopped').length },
+                  { label: '失败', value: pods.filter(p => p.status === 'Failed').length },
+                  { label: '我的', value: pods.filter(isMine).length },
+                ]}
+              >
+                <div data-onboarding-target="pods-filters" className="flex min-w-0 flex-wrap items-center gap-3">
+                  <SearchBar onboardingTarget="pods-search" value={search} onChange={setSearch} placeholder="搜索 Pod 名称..." className="flex-1 min-w-[180px] max-w-xs" />
+                  <Select
+                    onboardingTarget="pods-status"
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                    options={[
+                      { value: '', label: '全部状态' },
+                      { value: 'Running', label: '运行中' },
+                      { value: 'Stopped', label: '已停止' },
+                      { value: 'Pending', label: '等待中' },
+                      { value: 'Failed', label: '失败' },
+                    ]}
+                    className="w-[140px]"
+                  />
+                </div>
+              </FilterBar>
+            )}
+
+            {/* AI diagnostic hint for failed pods — 只在未筛出失败列表时提示，避免与筛选结果重复 */}
+            {!isLoading && statusFilter !== 'Failed' && pods.some(p => p.status === 'Failed') && (
+              <div data-onboarding-target="pods-failed-hint" className="flex items-center gap-2 px-4 py-2.5 rounded-md border border-line bg-surface-2 text-sm">
+                <Bot size={15} className="text-muted" />
+                <span className="text-ink-2">有 Pod 失败，</span>
+                <button
+                  className="text-accent-link font-medium hover:underline"
+                  onClick={() => setStatusFilter('Failed')}
+                >
+                  查看失败 Pod → AI 诊断
+                </button>
+              </div>
+            )}
+
+            {/* AI Insight */}
+            {!isLoading && pods.length > 0 && (
+              <div data-onboarding-target="pods-insight">
+              <AiInsightPanel
+                page="pod"
+                title="Pod 集群洞察"
+                context={`Pod 总数: ${pods.length}, 运行 ${pods.filter(p => p.status === 'Running').length}, 停止 ${pods.filter(p => p.status === 'Stopped').length}, 失败 ${pods.filter(p => p.status === 'Failed').length}\n${pods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
+              />
+              </div>
+            )}
+
+            {/* Content */}
+            {isLoading ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+                {Array.from({ length: 6 }).map((_, i) => <SkeletonCard key={i} />)}
+              </div>
+            ) : visiblePods.length === 0 ? (
+              <EmptyState
+                icon={<Plus size={24} />}
+                title="暂无 Pod"
+                description={search || statusFilter ? '没有匹配的环境，试试调整筛选条件' : '创建一个 Pod 开始开发'}
+                action={<Button onClick={() => setCreateOpen(true)}><Plus size={16} /> 创建 Pod</Button>}
+              />
+            ) : view === 'piles' ? (
+              <div data-ux="ux-pods-piles" className="flex flex-col gap-6">
+                {podPiles(visiblePods).map(({ status, pods: group }) => {
+                  // 异常态(失败/等待)默认展开,常态收起
+                  const abnormal = status === 'Failed' || status === 'Pending'
+                  return (
+                    <SectionHeader
+                      key={status}
+                      title={podStatusLabel(status)}
+                      meta={`${group.length} 个`}
+                      collapsible
+                      defaultOpen={abnormal}
+                      className="p-4"
+                    >
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
+                        {group.map((pod) => (
+                          <button key={pod.name} type="button" className="rounded-md border border-line px-3 py-2 text-left text-sm hover:bg-surface-2 transition-colors" onClick={() => navigate(`/pods/${pod.name}`)}>
+                            <span className="font-mono">{pod.name}</span>
+                            <span className="mt-1 block text-xs text-muted">
+                              {pod.pinned ? '📍' : '💨'} {pod.node_actual ?? pod.node_effective ?? pod.node ?? ''}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </SectionHeader>
+                  )
+                })}
+              </div>
+            ) : view === 'table' ? (
+              <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="glass-card p-4">
+                <DataTable
+                  columns={columns}
+                  data={podsExpanded ? visiblePods : visiblePods.slice(0, POD_PREVIEW)}
+                  keyFn={(p) => p.name}
+                  onRowClick={(p) => navigate(`/pods/${p.name}`)}
+                />
+                {visiblePods.length > POD_PREVIEW && !podsExpanded && (
+                  <div className="mt-3 flex justify-center">
+                    <Button variant="secondary" size="sm" onClick={() => setPodsExpanded(true)}>
+                      展开全部 {visiblePods.length} 个
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* auto-fill + minmax: cards wrap to a new column instead of being
+                 crushed — never narrower than 260px, never stretched past 1fr */
+              <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+                {visiblePods.map((pod) => (
+                  <PodCard
+                    key={pod.name}
+                    name={pod.name}
+                    status={pod.status}
+                    cpu={typeof pod.cpu === 'string' ? parseInt(pod.cpu) || 0 : pod.cpu}
+                    mem={typeof pod.mem === 'string' ? parseInt(pod.mem) || 0 : pod.mem}
+                    gpus={pod.gpus?.length ?? 0}
+                    storage={typeof pod.storage === 'string' ? parseInt(pod.storage) || 0 : pod.storage}
+                    owner={(pod.owner_labels ?? pod.owners)?.join('、') || ''}
+                    members={pod.members?.length}
+                    role={pod.my_role_for_display ?? pod.my_role ?? undefined}
+                    node={pod.node_effective ?? pod.node}
+                    actualNode={pod.node_actual}
+                    pinned={pod.pinned}
+                    reason={pod.reason}
+                    onClick={() => navigate(`/pods/${pod.name}`)}
+                    onStart={() => act(pod, 'start', '启动中')}
+                    onStop={() => act(pod, 'stop', '停止中')}
+                    onRestart={() => act(pod, 'restart', '重启中')}
+                    onDelete={() => setDeleteTarget(pod)}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      />
 
       <CreatePodDialog open={createOpen} onClose={() => setCreateOpen(false)} />
       <Dialog
