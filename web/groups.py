@@ -1254,7 +1254,7 @@ def reload_frpc():
         raise RuntimeError(f"frpc reload failed: {e}")
 
 
-# --- cloud nginx web-ssl sync ---
+# --- cloud nginx web-ssl sync (通用实现在 relay_nginx.py,这里只做 组→entry 映射) ---
 _APR1_ALPHABET = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
@@ -1274,7 +1274,7 @@ def _apr1_salt(name, password):
 def _apr1(password, salt=None):
     """Apache-style apr1 hash (openssl) for nginx auth_basic. None on failure.
 
-    Pass ``salt`` for a reproducible hash (see ``_apr1_salt``)."""
+    Pass ``salt`` for a reproducible hash (see :func:`_apr1_salt`)."""
     try:
         cmd = ["openssl", "passwd", "-apr1"]
         if salt:
@@ -1303,248 +1303,65 @@ def _htpasswd_content(state):
     return ("\n".join(lines) + "\n") if lines else ""
 
 
+def _nginx_cfg():
+    """组域常量 → relay_nginx 的通用 cfg。"""
+    return {
+        "host": NGINX_REMOTE_HOST,
+        "conf_path": NGINX_WEB_CONF,
+        "htpasswd_path": NGINX_HTPASSWD,
+        "domain": siteconf.DOMAIN,
+        "cert": NGINX_SSL_CERT,
+        "key": NGINX_SSL_KEY,
+        "listen_re": r"23\d{3}|24000",
+        "inner_off": NGINX_OFFLINE_INNER,
+        "begin": NGINX_MARK_BEGIN,
+        "end": NGINX_MARK_END,
+    }
+
+
+def _nginx_entries(state):
+    """平台 GUI 块 + 每组一块。inner = port - 10000(frp 隧道约定)。"""
+    entries = [{"port": PLATFORM_GUI_PORT, "inner": PLATFORM_GUI_PORT - 10000,
+                "auth_user": None, "group": None}]
+    for g in state["groups"].values():
+        entries.append({
+            "port": g["web_public"], "inner": g["web_public"] - 10000,
+            "auth_user": g["name"] if g.get("type") in AUTH_WEB_TYPES else None,
+            "group": g["name"],
+        })
+    return entries
+
+
 def _web_ssl_block(public_port, auth_user=None, group=None):
-    """Generate one nginx server block: listen <port> ssl → proxy_pass 127.0.0.1:<port-10000>.
-    auth_user (group name) → protect the block with HTTP basic auth.
-
-    group (pod name) → when the pod's web entry is down (frp tunnel gone, pod
-    scaled to 0, app not listening), serve YatTerra's fallback page instead of a
-    bare 502.  The page is served by the platform GUI over the same relay
-    (127.0.0.1:<NGINX_OFFLINE_INNER> → frp → 8090) and picks its wording from the
-    pod's billing status — 资源已冻结 when it was stopped for non-payment."""
-    inner = public_port - 10000
-    auth = ""
-    if auth_user:
-        auth = (f'        auth_basic "yatterra ({auth_user})";\n'
-                f'        auth_basic_user_file {NGINX_HTPASSWD};\n')
-    off_err = ""
-    off_loc = ""
-    if group:
-        import urllib.parse
-        off_err = ("        proxy_intercept_errors on;\n"
-                   "        error_page 502 503 504 = /__yatterra_off;\n")
-        gq = urllib.parse.quote(str(group), safe="")
-        # NB: a *prefix* location (= /…) may carry a URI+query in proxy_pass; a
-        # named location may not. proxy_method GET keeps POSTs on the page too.
-        off_loc = f"""
-    location = /__yatterra_off {{
-        proxy_method GET;
-        proxy_pass http://127.0.0.1:{NGINX_OFFLINE_INNER}/pod-offline?g={gq};
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    }}"""
-    return f"""server {{
-    listen {public_port} ssl;
-    listen [::]:{public_port} ssl;
-    server_name {siteconf.DOMAIN};
-    ssl_certificate     {NGINX_SSL_CERT};
-    ssl_certificate_key {NGINX_SSL_KEY};
-    ssl_protocols TLSv1.3;
-    ssl_ecdh_curve X25519MLKEM768:X25519:secp256r1:secp384r1;
-    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    ssl_session_cache shared:SSL:10m;
-    location / {{
-{auth}{off_err}        proxy_pass http://127.0.0.1:{inner};
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }}{off_loc}
-}}"""
-
-
-# 23xxx 端口被手工 conf.d 块占用(纯 HTTP,无 ssl)时,托管段再生成 ssl 块会
-# 端口冲突 → nginx -t 失败 → 整个 sync 回滚(所有组的新端口都上不去)。
-# 这些端口显式跳过;手工块继续负责该端口。
-_NGINX_SKIP_WEB_PORTS = frozenset(
-    int(x) for x in os.environ.get("YATTERRA_NGINX_SKIP_WEB_PORTS", "").split(",")
-    if x.strip().isdigit())
+    """兼容壳 — 详见 relay_nginx.render_server_block。"""
+    import relay_nginx
+    return relay_nginx.render_server_block(
+        {"port": public_port, "inner": public_port - 10000,
+         "auth_user": auth_user, "group": group}, _nginx_cfg())
 
 
 def build_nginx_web_block(state):
-    """Build the managed marker section with all web-ssl server blocks."""
-    lines = [NGINX_MARK_BEGIN]
-    lines.append(_web_ssl_block(PLATFORM_GUI_PORT))
-    for g in state["groups"].values():
-        if g["web_public"] in _NGINX_SKIP_WEB_PORTS:
-            continue
-        auth_user = g["name"] if g.get("type") in AUTH_WEB_TYPES else None
-        lines.append(_web_ssl_block(g["web_public"], auth_user=auth_user,
-                                    group=g["name"]))
-    lines.append(NGINX_MARK_END)
-    return "\n\n".join(lines)
+    """兼容壳 — 生成托管段;端口冲突的跳过发生在 relay_nginx.sync。"""
+    import relay_nginx
+    return relay_nginx.managed_section(_nginx_entries(state), _nginx_cfg())
 
 
 def _strip_web_ssl_blocks(conf):
-    """Remove ALL server blocks with `listen 23xxx ssl` or `listen 24000 ssl`,
-    plus any existing managed marker section. Idempotent — clears everything
-    so the fresh managed section can be inserted without duplicates."""
-    import re as _re
-    # remove old managed marker section first (if present)
-    if NGINX_MARK_BEGIN in conf and NGINX_MARK_END in conf:
-        conf = _re.sub(
-            _re.escape(NGINX_MARK_BEGIN) + r".*?" + _re.escape(NGINX_MARK_END) + r"\n*",
-            "", conf, flags=_re.DOTALL)
-    # remove every server {} block that contains `listen (23\d{3}|24000) ssl`
-    # match balanced server { ... } (non-greedy, no nested server blocks in these)
-    conf = _re.sub(
-        r"server\s*\{[^}]*?listen\s+(?:23\d{3}|24000)\s+ssl;.*?\n\}\n*",
-        "", conf, flags=_re.DOTALL)
-    return conf
-
-
-_NGINX_SPLIT_MARK = "#__yatterra_conf_split__#"
-
-
-def _nginx_apply_script(base, conf_path, hp_path):
-    """One root shell that installs conf+htpasswd, tests and reloads nginx.
-
-    Everything happens in a single SSH round trip: the per-call latency to the
-    relay is ~0.9s and the old flow needed 4-5 of them. Two details matter:
-
-    * the config is written with ``cat tmp > path`` so the file keeps its inode
-      — it is bind-mounted into the nginx container and a replaced inode would
-      not take effect until a restart;
-    * on a failing ``nginx -t`` the previous config is restored *and the full
-      nginx output is echoed back* — the caller used to keep only the last line,
-      which made every failure a useless "[exit=1]".
-    """
-    import shlex
-    script = r"""set -u
-TB=__BASE__
-D=__BASE__.d
-rm -rf "$D"; mkdir -p "$D" || { echo MKDIRFAIL; exit 2; }
-tar xzf "$TB.tgz" -C "$D" || { echo TARFAIL; rm -rf "$D" "$TB.tgz"; exit 2; }
-CONF=__CONF__
-HP=__HP__
-cp -a "$CONF" "$D/old.conf" || { echo BACKUPFAIL; rm -rf "$D" "$TB.tgz"; exit 2; }
-pre_ok=0
-nginx -t > "$D/pre.log" 2>&1 || pre_ok=1
-if [ -f "$D/htpasswd" ]; then
-  if [ -f "$HP" ]; then cp -a "$HP" "$D/old.htpasswd"; fi
-  cat "$D/htpasswd" > "$HP"
-fi
-cat "$D/https-web.conf" > "$CONF"
-restore() {
-  cat "$D/old.conf" > "$CONF"
-  if [ -f "$D/old.htpasswd" ]; then cat "$D/old.htpasswd" > "$HP"; fi
-}
-if nginx -t > "$D/t.log" 2>&1; then
-  if nginx -s reload > "$D/r.log" 2>&1; then
-    rm -rf "$D" "$TB.tgz"
-    echo "APPLIED conf=$(wc -c < "$CONF") hp=$(wc -c < "$HP" 2>/dev/null || echo 0)"
-    exit 0
-  fi
-  restore
-  nginx -t >/dev/null 2>&1
-  echo RELOADFAIL
-  tail -n 8 "$D/r.log"
-  rm -rf "$D" "$TB.tgz"
-  exit 3
-fi
-restore
-nginx -t >/dev/null 2>&1
-echo "TESTFAIL pre_test_failed=$pre_ok"
-tail -n 20 "$D/t.log"
-rm -rf "$D" "$TB.tgz"
-exit 1
-"""
-    return (script.replace("__BASE__", shlex.quote(base))
-                  .replace("__CONF__", shlex.quote(conf_path))
-                  .replace("__HP__", shlex.quote(hp_path)))
+    """兼容壳 — 幂等清场(旧签名只返回 conf)。"""
+    import relay_nginx
+    new, _removed = relay_nginx.strip_managed(conf, _nginx_cfg())
+    return new
 
 
 def rewrite_nginx_web(state):
-    """Sync cloud nginx https-web.conf: rewrite all 23xxx/24000 SSL server blocks
-    from state, plus the htpasswd that protects the auth_basic ones.
+    """Sync cloud nginx https-web.conf — 委托 relay_nginx.sync。
 
-    Two sudo SSH round trips: read conf+htpasswd, then one remote script that
-    installs, ``nginx -t``, reloads and rolls back on failure. Returns
-    ``(ok, msg)``; never raises. The message always keeps a meaningful tail of
-    the remote output, so a failure can be reported instead of swallowed."""
-    import base64
-    import io
-    import secrets
-    import tarfile
-    import remote_hosts
-
-    section = build_nginx_web_block(state)
-    mark = _NGINX_SPLIT_MARK
-    try:
-        ok, out = remote_hosts.run_remote(
-            NGINX_REMOTE_HOST,
-            # NB: quote the marker — it starts with '#', so an unquoted `echo`
-            # is a shell comment and the split never happens (that silently made
-            # the htpasswd read-back empty and every sync re-apply).
-            f"cat {NGINX_WEB_CONF}; echo '{mark}'; cat {NGINX_HTPASSWD} 2>/dev/null; :",
-            sudo=True, timeout=20)
-        if not ok:
-            return False, f"读远程 nginx 配置失败: {out.strip()[-400:]}"
-    except Exception as e:
-        return False, f"读远程 nginx 配置异常: {e}"
-
-    pre, _sep, post = out.partition(mark)
-    old = pre
-    old_hp = post[1:] if post.startswith("\n") else post
-    new = _strip_web_ssl_blocks(old)
-    # insert managed section before the first remaining server { block, else append
-    import re as _re
-    m = _re.search(r"^\s*server\s*\{", new, _re.MULTILINE)
-    if m:
-        new = new[:m.start()] + section + "\n\n" + new[m.start():]
-    else:
-        new = new.rstrip() + "\n\n" + section + "\n"
-    hp = _htpasswd_content(state)
-    if new == old and hp == old_hp:
-        return True, "无变化"
-
-    # One tar.gz payload, base64 over stdin: putting it on the command line would
-    # die on MAX_ARG_STRLEN once the site has a few hundred groups, and sudo owns
-    # stdin (the password), so the payload can't be the command's stdin either.
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for fname, text in (("https-web.conf", new), ("htpasswd", hp)):
-            if not text:
-                continue
-            data = text.encode()
-            ti = tarfile.TarInfo(fname)
-            ti.size = len(data)
-            ti.mode = 0o644
-            ti.mtime = int(time.time())
-            tf.addfile(ti, io.BytesIO(data))
-    payload = base64.b64encode(buf.getvalue()).decode()
-    base = "/tmp/.yt-ngx-" + secrets.token_hex(8)
-
-    try:
-        ok, out = remote_hosts.run_remote(
-            NGINX_REMOTE_HOST, f"umask 077; base64 -d > {base}.tgz",
-            sudo=False, timeout=30, stdin_data=payload)
-        if not ok:
-            return False, f"推送 nginx 配置失败: {out.strip()[-400:]}"
-        ok, out = remote_hosts.run_remote(
-            NGINX_REMOTE_HOST,
-            _nginx_apply_script(base, NGINX_WEB_CONF, NGINX_HTPASSWD),
-            sudo=True, timeout=60)
-    except Exception as e:
-        return False, f"同步远程 nginx 配置异常: {e}"
-
-    body = (out or "").strip()
-    if ok and "APPLIED" in body:
-        detail = next((l for l in body.splitlines() if l.startswith("APPLIED")), "APPLIED")
-        return True, f"已应用并 reload（{detail}）"
-    remote_hosts.run_remote(NGINX_REMOTE_HOST, f"rm -f {base}.tgz",
-                            sudo=False, timeout=10)
-    if "TESTFAIL" in body:
-        return False, f"nginx -t 失败，已回滚: {body[-500:]}"
-    if "RELOADFAIL" in body:
-        return False, f"nginx reload 失败，已回滚: {body[-500:]}"
-    return False, f"nginx 同步失败: {body[-500:] or '无输出'}"
+    相比旧实现:冲突端口(手写 conf.d 块占用)自动探测并**跳过**而非整场
+    回滚;SSH 瞬断重试;花括号平衡剥离;nginx -T 不可用时探测降级但同步
+    照常。返回 (ok, msg),从不 raise。"""
+    import relay_nginx
+    return relay_nginx.sync(_nginx_entries(state), _nginx_cfg(),
+                            _htpasswd_content(state))
 
 
 def nginx_sync(state):
