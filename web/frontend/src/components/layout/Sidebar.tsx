@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { useSidebarStore } from '@/stores/sidebar'
 import { openPodPicker } from '@/ide/PodPicker'
-import { useIsDesktop } from '@/hooks/useMediaQuery'
+import { useIsDesktop, useIsNarrowDesktop } from '@/hooks/useMediaQuery'
 import { cn } from '@/lib/cn'
 import { haptic } from '@/lib/haptic'
 import { motionBind } from '@/lib/gesture'
@@ -192,11 +192,14 @@ const DRAWER_W = 260
  */
 export default function Sidebar({ forceMobile = false }: { forceMobile?: boolean } = {}) {
   const { collapsed, toggle, mobileOpen, setMobileOpen } = useSidebarStore()
+  const narrow = useIsNarrowDesktop()
   const isDesktop = useIsDesktop() && !forceMobile
+  // 窄桌面 768~1023: 常驻侧栏收 56 图标轨(计算式, 不写 persist——离开窄桌面恢复用户偏好)
+  const isNarrowDesktop = isDesktop && narrow
 
   // Mobile drawer: Esc closes; page scroll locks while open
   useEffect(() => {
-    if (isDesktop || !mobileOpen) return
+    if ((isDesktop && !isNarrowDesktop) || !mobileOpen) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMobileOpen(false)
     }
@@ -207,31 +210,38 @@ export default function Sidebar({ forceMobile = false }: { forceMobile?: boolean
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = prev
     }
-  }, [isDesktop, mobileOpen, setMobileOpen])
+  }, [isDesktop, isNarrowDesktop, mobileOpen, setMobileOpen])
 
   if (isDesktop) {
     return (
-      <motion.aside
-        className="hidden md:flex h-full z-[var(--z-chrome)] flex-col flex-shrink-0 overflow-y-auto overflow-x-hidden"
-        style={{
-          background: 'var(--surface-1)',
-          borderRight: '1px solid var(--line)',
-          boxShadow: 'var(--shadow-1)',
-        }}
-        animate={{ width: collapsed ? 56 : 220 }}
-        transition={{ type: 'spring', stiffness: 400, damping: 35 }}
-      >
-        <NavList collapsed={collapsed} />
-        <button
-          onClick={() => { haptic('light'); toggle() }}
-          aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-          aria-expanded={!collapsed}
-          title={collapsed ? '展开侧栏' : '收起侧栏'}
-          className="flex items-center justify-center h-10 mx-2 mb-2 rounded-xs text-muted hover:bg-surface-2 hover:text-ink active:bg-surface-3 active:scale-95 transition-all duration-100"
+      <>
+        <motion.aside
+          className="hidden md:flex h-full z-[var(--z-chrome)] flex-col flex-shrink-0 overflow-y-auto overflow-x-hidden"
+          style={{
+            background: 'var(--surface-1)',
+            borderRight: '1px solid var(--line)',
+            boxShadow: 'var(--shadow-1)',
+          }}
+          // 无 initial prop: framer 以 animate 值起步, 跨 1024 档切窄桌面无 220→56 折返闪烁
+          animate={{ width: isNarrowDesktop ? 56 : collapsed ? 56 : 220 }}
+          transition={{ type: 'spring', stiffness: 400, damping: 35 }}
         >
-          {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-        </button>
-      </motion.aside>
+          <NavList collapsed={collapsed || isNarrowDesktop} />
+          {!isNarrowDesktop && (
+            <button
+              onClick={() => { haptic('light'); toggle() }}
+              aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+              aria-expanded={!collapsed}
+              title={collapsed ? '展开侧栏' : '收起侧栏'}
+              className="flex items-center justify-center h-10 mx-2 mb-2 rounded-xs text-muted hover:bg-surface-2 hover:text-ink active:bg-surface-3 active:scale-95 transition-all duration-100"
+            >
+              {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+            </button>
+          )}
+        </motion.aside>
+        {/* 窄桌面: 56 图标轨给高频导航, 全量入口走汉堡(TopBar setMobileOpen)调 260 抽屉 */}
+        {isNarrowDesktop && <MobileDrawer open={mobileOpen} onClose={() => setMobileOpen(false)} forceMobile />}
+      </>
     )
   }
 

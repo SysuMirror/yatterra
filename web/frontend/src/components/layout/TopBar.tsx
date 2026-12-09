@@ -4,7 +4,7 @@ import { Bell, Menu, LogOut, User, ChevronRight, HelpCircle, CheckCheck, Orbit }
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useAuthStore } from '@/stores/auth'
-import { useIsDesktop } from '@/hooks/useMediaQuery'
+import { useIsDesktop, useIsNarrowDesktop } from '@/hooks/useMediaQuery'
 import { Dialog } from '@/components/ui/Dialog'
 import { authApi } from '@/api/auth'
 import { pushApi, type PushEvent } from '@/api/notifications'
@@ -22,6 +22,9 @@ export default function TopBar() {
   const { toggle, setMobileOpen } = useSidebarStore()
   const { user, username, displayName, avatarUrl, role, logout } = useAuthStore()
   const isDesktop = useIsDesktop()
+  // 窄桌面 768~1023: 汉堡调 260 抽屉而非折叠常驻栏(侧栏已是 56 图标轨)
+  const isNarrowDesktop = useIsNarrowDesktop()
+  const isFullDesktop = isDesktop && !isNarrowDesktop
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const hasGuide = true
@@ -229,8 +232,8 @@ export default function TopBar() {
       >
         {/* Hamburger */}
         <button
-          onClick={() => { haptic('light'); isDesktop ? toggle() : setMobileOpen(true) }}
-          aria-label={isDesktop ? '收起侧栏' : '打开菜单'}
+          onClick={() => { haptic('light'); isFullDesktop ? toggle() : setMobileOpen(true) }}
+          aria-label={isFullDesktop ? '收起侧栏' : '打开菜单'}
           className="tb-icon flex items-center justify-center w-10 h-10 rounded-xs active:scale-95 transition-all duration-100"
         >
           <Menu size={20} />

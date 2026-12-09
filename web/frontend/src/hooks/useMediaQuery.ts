@@ -57,3 +57,9 @@ export function useIsDesktop(): boolean {
 export function useIsIdeDesktop(): boolean {
   return useMediaQuery('(min-width: 768px) and (min-height: 480px)')
 }
+
+/** 窄桌面 768~1023: 壳层断言(转场/PullToRefresh/IDE 内核)仍走 useIsDesktop(≥768)不变;
+ *  仅 Sidebar 在此区间强制 56px 图标轨。勿改 useIsDesktop 语义——844×390 横屏 IDE 依赖它。 */
+export function useIsNarrowDesktop(): boolean {
+  return useMediaQuery('(min-width: 768px) and (max-width: 1023.98px)')
+}

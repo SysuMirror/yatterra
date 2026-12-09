@@ -3,30 +3,53 @@
    every theme utility (bg-ok, text-accent, text-ink, …) silently fails to
    generate and color classes render as no-ops. */
 @config "../../tailwind.config.ts";
+/* 让 dark: variant 跟随 data-theme 而非 prefers-color-scheme（v4.3+）。
+   从此组件可显式写 dark:，新代码禁止再依赖下方两条暗色劫持选择器。 */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* ── Console design tokens ── */
+/* ── Console design tokens（terra-console · 亮=打印的运维报告/暖纸）── */
 :root {
   /* 报告大屏（reports.tsx）专用：无论明暗主题都保持深色观感 */
   --report-bg: #070B18;
   --report-ink: #F5F7FF;
   --surface-0: #ffffff;
-  --surface-1: #ffffff;
-  --surface-2: #f8fafc;
-  --surface-3: #f1f5f9;
-  --surface-4: #17212b;
-  --canvas: #f4f6f8;
-  --line: #e2e8f0;
-  --line-strong: #cbd5e1;
-  --ink: #17212b;
-  --ink-soft: #475569;
-  --muted-foreground: #64748b;
+  --surface-1: #ffffff;      /* 兼容旧名, 恒等于 surface-0 */
+  --surface-2: #f5f5f4;
+  --surface-3: #edeceb;
+  --surface-4: #1c1917;      /* 内嵌深色区(终端/代码), 语义不变 */
+  --canvas: #fafaf9;
+  --line: #e7e5e4;
+  --line-strong: #d6d3d1;
+  --ink: #1c1917;
+  --ink-soft: #57534e;
+  --muted-foreground: #79716b;
 
-  /* Backdrop blur levels */
+  /* 状态色：颜色是被状态挣来的（--*-fg 明暗自动切换） */
+  --ok-fg: #1a7f37;    --ok-bg: rgba(26,127,55,.10);
+  --warn-fg: #9a6700;  --warn-bg: rgba(154,103,0,.12);
+  --bad-fg: #cf222e;   --bad-bg: rgba(209,34,46,.10);
+
+  /* accent 收权：只属于主按钮实底 / 链接；focus ring 与 ::selection 维持 #0a84ff */
+  --accent-solid: #0071e3;   /* 主按钮实底, 白字 4.6:1 */
+  --accent-link: #0071e3;    /* 链接, 4.5:1 */
+
+  /* 品牌暗号：eyebrow 圆点（亮=墨, 暗=landing mint） */
+  --terra-mark: #1c1917;
+
+  /* PageHeader 衬线栈（与 landing.css 同源, 零新依赖） */
+  --console-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Songti SC", "Songti TC", "Noto Serif SC", "Source Han Serif SC", "STSong", serif;
+
+  /* 3 档圆角 + 3 档阴影（唯一合法档位） */
+  --radius-xs: 6px;
+  --radius-md: 10px;
+  --shadow-1: 0 1px 2px rgba(28,25,23,.06);
+  --shadow-2: 0 4px 16px rgba(28,25,23,.10);
+  --shadow-3: 0 12px 32px rgba(28,25,23,.16);
+
+  /* 【迁移期待删】codemod grep 归零后与两条暗色劫持选择器同批删除 */
   --blur-sm: blur(8px);
   --blur-md: blur(12px);
   --blur-lg: blur(16px);
-
-  /* Frosted-glass button surfaces (semi-transparent, sit on the blur above) */
   --glass-bg: rgba(255, 255, 255, 0.62);
   --glass-bg-strong: rgba(255, 255, 255, 0.8);
   --glass-bg-weak: rgba(255, 255, 255, 0.42);
@@ -41,7 +64,7 @@
   --topbar-h: calc(48px + env(safe-area-inset-top, 0px));
   --sidebar-w: 220px;
   --sidebar-collapsed-w: 56px;
-  --content-max: 1200px;
+  --content-max: 1200px; /* 宽屏密度阶梯三档 1200/1440/1600; 与 tailwind.config.ts screens 3xl/4xl(1920/2560)同步, 改一处须同步另一处 */
   --mobile-tabbar-h: calc(56px + env(safe-area-inset-bottom, 0px));
 
   /* ── Stacking scale ──────────────────────────────────────────────
@@ -71,30 +94,47 @@
 }
 
 :root[data-theme='dark'] {
-  --surface-0: #18222f;
-  --surface-1: #18222f;
-  --surface-2: #202c3b;
-  --surface-3: #2b394a;
-  --surface-4: #101821;
-  --canvas: #101821;
-  --line: #334155;
-  --line-strong: #475569;
-  --ink: #e8eef5;
-  --ink-soft: #c0cddd;
-  --muted-foreground: #99aabd;
+  /* 暖石：与 landing #0c0c0e 同源, console 暗色与 landing 同框 */
+  --surface-0: #101012;
+  --surface-1: #101012;
+  --surface-2: #1a1a1c;
+  --surface-3: #222224;
+  --surface-4: #060607;
+  --canvas: #0c0c0e;
+  --line: rgba(255,255,255,.08);
+  --line-strong: rgba(255,255,255,.16);
+  --ink: #f5f5f4;
+  --ink-soft: #a8a29e;
+  --muted-foreground: #8f8b85;
 
-  --glass-bg: rgba(32, 44, 59, 0.55);
-  --glass-bg-strong: rgba(32, 44, 59, 0.72);
-  --glass-bg-weak: rgba(32, 44, 59, 0.38);
+  --ok-fg: #3fb950;    --ok-bg: rgba(63,185,80,.14);
+  --warn-fg: #e3b341;  --warn-bg: rgba(227,179,65,.14);
+  --bad-fg: #f8625e;   --bad-bg: rgba(248,98,94,.14);
+
+  --accent-solid: #3b9dff;   /* 暗底白字仍达 4.5:1 */
+  --accent-link: #4493f8;
+  --terra-mark: #e7e5e4;     /* landing mint, 暗=亮 */
+
+  --shadow-1: 0 1px 2px rgba(0,0,0,.45);
+  --shadow-2: 0 4px 16px rgba(0,0,0,.5);
+  --shadow-3: 0 12px 32px rgba(0,0,0,.6);
+
+  /* 【迁移期待删】同亮色侧说明 */
+  --glass-bg: rgba(26, 26, 28, 0.55);
+  --glass-bg-strong: rgba(26, 26, 28, 0.72);
+  --glass-bg-weak: rgba(26, 26, 28, 0.38);
 }
 
-/* Shared frosted-glass backdrop: blur + a touch of saturation so colors behind
-   the surface stay vivid instead of going grey. */
+/* 仅 topbar / mobile-tabbar / Drawer / Dropdown 悬浮 chrome 允许使用,
+   按钮/卡片禁止; 迁移期后 Button 等组件不再引用它。 */
 .glass-blur {
   backdrop-filter: blur(14px) saturate(170%);
   -webkit-backdrop-filter: blur(14px) saturate(170%);
 }
 
+/* ──【冻结】以下两条是全局暗色劫持兜底, 禁止新增命中 ──
+   codemod 完成（grep -rE 'bg-white|border-black/' 对 src/**/*.tsx 归零）后
+   必须与 --glass-* / --blur-* 变量同批删除。迁移期不得新增 bg-white/border-black/。 */
 html[data-theme='dark'] :is(.bg-white, [class*='bg-white/']):not(header, header *) {
   background-color: var(--surface-1);
 }
@@ -103,19 +143,61 @@ html[data-theme='dark'] :is([class*='border-black/'], [class*='border-black/']::
   border-color: var(--line);
 }
 
-html[data-theme='dark'] ::-webkit-scrollbar-thumb { background: #475569; }
+html[data-theme='dark'] ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16); }
 
 /* Mobile tab bar (theme-aware; was hardcoded light) */
 .mobile-tabbar {
   background: rgba(250, 250, 251, 0.92);
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
-  border-top: 0.5px solid rgba(0, 0, 0, 0.08);
+  border-top: 1px solid var(--line);
 }
 html[data-theme='dark'] .mobile-tabbar {
-  background: rgba(16, 24, 33, 0.92);
+  background: rgba(16, 16, 18, 0.92);
   border-top-color: rgba(255, 255, 255, 0.08);
 }
+
+/* Top bar — frosted glass, theme-aware (was hardcoded dark navy) */
+.topbar {
+  background: rgba(250, 250, 251, 0.88);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid var(--line);
+}
+html[data-theme='dark'] .topbar {
+  background: rgba(16, 16, 18, 0.88);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+/* Chrome inside the topbar: muted ink icons in light, dimmed white in dark */
+.topbar .tb-icon {
+  color: var(--muted-foreground);
+}
+html[data-theme='dark'] .topbar .tb-icon {
+  color: rgba(255, 255, 255, 0.55);
+}
+.topbar .tb-icon:hover { color: var(--ink); }
+html[data-theme='dark'] .topbar .tb-icon:hover { color: rgba(255, 255, 255, 0.92); }
+.topbar .tb-icon:hover { background: rgba(0, 0, 0, 0.05); }
+html[data-theme='dark'] .topbar .tb-icon:hover { background: rgba(255, 255, 255, 0.09); }
+.topbar .tb-icon:active { background: rgba(0, 0, 0, 0.08); }
+html[data-theme='dark'] .topbar .tb-icon:active { background: rgba(255, 255, 255, 0.14); }
+/* Brand mark: same visual language as the landing page's .terra-brand —
+   Orbit icon in a stroked rounded tile, theme-aware. */
+.topbar .tb-brand { color: var(--ink); }
+html[data-theme='dark'] .topbar .tb-brand { color: var(--ink); }
+.topbar .tb-brand:hover { background: rgba(0, 0, 0, 0.05); }
+html[data-theme='dark'] .topbar .tb-brand:hover { background: rgba(255, 255, 255, 0.09); }
+.topbar .tb-brand-mark {
+  border-color: rgba(0, 0, 0, 0.12);
+  color: var(--ink-soft);
+}
+html[data-theme='dark'] .topbar .tb-brand-mark {
+  border-color: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.85);
+}
+/* Avatar chip */
+.topbar .tb-avatar { border-color: rgba(0, 0, 0, 0.08); }
+html[data-theme='dark'] .topbar .tb-avatar { border-color: rgba(255, 255, 255, 0.15); }
 
 /* Row actions stay visible on touch. A mouse reveals them on hover or keyboard focus. */
 @media (hover: hover) and (pointer: fine) {
@@ -136,7 +218,7 @@ html {
 body {
   margin: 0;
   padding: 0;
-  font-family: "Inter", -apple-system, system-ui, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: "MiSans", "MiSans TC", "MiSans Latin", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--ink);
   line-height: 1.5;
   min-height: 100%;
@@ -192,13 +274,48 @@ table th.num {
   font-variant-numeric: tabular-nums;
 }
 
-/* Shared surface primitive for repeated operational content. */
+/* Shared surface primitive for repeated operational content.
+   圆角由本类独占（var(--radius-md)=10px）, 调用处叠加的 rounded-2xl/xl/lg 一律删除。 */
 .glass-card {
-  background: var(--surface-1);
+  background: var(--surface-0);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-1);
 }
+
+/* ── terra-console 专属 utility ─────────────────────────────────── */
+
+/* 衬线只属于 PageHeader H1（全站唯一记忆点）, 卡片/侧栏/表格禁止使用 */
+.t-serif { font-family: var(--console-serif); font-weight: 500; }
+
+/* eyebrow 署名：6px 品牌圆点 + 11px muted 大写字距标签 */
+.eyebrow {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11px; font-weight: 500; letter-spacing: .08em;
+  color: var(--muted-foreground);
+}
+.eyebrow::before {
+  content: ""; width: 6px; height: 6px; border-radius: 999px;
+  background: var(--terra-mark); flex: none;
+}
+
+/* 状态圆点：颜色继承文字色 */
+.status-dot { width: 8px; height: 8px; border-radius: 999px; background: currentColor; flex: none; }
+
+/* 横幅合并后的唯一形态：StatusBanner / alert-strip */
+.alert-strip {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 20px;
+  border-radius: var(--radius-md);
+  background: var(--bad-bg);
+  border: 1px solid transparent;
+  border-left: 2px solid var(--bad-fg);
+  color: var(--bad-fg); font-size: 13px;
+}
+.alert-strip[data-tone="warn"] { background: var(--warn-bg); border-left-color: var(--warn-fg); color: var(--warn-fg); }
+.alert-strip[data-tone="ok"]   { background: var(--ok-bg);   border-left-color: var(--ok-fg);   color: var(--ok-fg); }
+.alert-strip a { color: inherit; }
+.alert-strip .alert-strip-actions { margin-left: auto; display: flex; gap: 8px; }
 
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 
@@ -271,6 +388,11 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── 宽屏密度阶梯: 离散三档, 不用 clamp(1440~1920 间不产生密度渐变漂移)。
+   1200 = :root 默认(1024~1919); 1920 起 1440; 2560 起 1600。 ── */
+@media (min-width: 1920px) { :root { --content-max: 1440px; } }
+@media (min-width: 2560px) { :root { --content-max: 1600px; } }
 
 /* ── Mobile: tighten page gutters so content keeps breathing room ── */
 @media (max-width: 640px) {

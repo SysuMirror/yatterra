@@ -5,6 +5,7 @@ import { motion, AnimatePresence, useMotionValue, animate, useReducedMotion } fr
 import { useDrag } from '@use-gesture/react'
 import { useQueryClient } from '@tanstack/react-query'
 import TopBar from '@/components/layout/TopBar'
+import { RebootBanner } from '@/components/layout/RebootBanner'
 import Sidebar from '@/components/layout/Sidebar'
 import { MobileTabBar } from '@/components/layout/MobileTabBar'
 import { GlobalAiAssistant } from '@/components/domain/GlobalAiAssistant'
@@ -197,6 +198,7 @@ export default function MainLayout() {
           }
           style={!isDesktop && !isIdePage ? { paddingBottom: 'var(--mobile-tabbar-h)' } : undefined}
         >
+          <RebootBanner />
           {isIdePage ? (
             // IDE:整屏画布,无 padding / 无转场动画(dockview 拖拽不受 transform 影响)
             <div className="h-full">
@@ -207,7 +209,7 @@ export default function MainLayout() {
               enabled={!isDesktop}
               onRefresh={() => qc.invalidateQueries().then(() => {})}
             >
-              <div className="px-3 py-4 sm:px-6 sm:py-6 lg:px-8 xl:px-10 2xl:mx-auto 2xl:max-w-[80%]">
+              <div className="mx-auto w-full min-w-0 max-w-[var(--content-max)] px-3 py-4 sm:px-6 sm:py-6 lg:px-8 xl:px-10">
                 <AnimatePresence mode="wait">
                   <motion.div
                     data-onboarding-page={location.pathname}
