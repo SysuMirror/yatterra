@@ -277,7 +277,7 @@ export default function OpsAudit() {
                   { value: 'user.login', label: '登录' },
                   { value: 'user.create', label: '创建用户' },
                 ]}
-                className="w-[140px]"
+                className="w-[140px] max-w-full min-w-0"
               />
               <Select
                 onboardingTarget="audit-range"
@@ -288,14 +288,14 @@ export default function OpsAudit() {
                   { value: 'today', label: '今天' },
                   { value: '7d', label: '最近 7 天' },
                 ]}
-                className="w-[130px]"
+                className="w-[130px] max-w-full min-w-0"
               />
               <Select
                 onboardingTarget="audit-limit"
                 value={limit}
                 onChange={(v) => { setLimit(v) }}
                 options={LIMIT_OPTIONS}
-                className="w-[120px]"
+                className="w-[120px] max-w-full min-w-0"
               />
             </div>
 

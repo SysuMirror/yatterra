@@ -192,7 +192,7 @@ export default function Users() {
                         value={r.role}
                         onChange={(v) => roleMut.mutate({ username: r.username || r.user, role: v })}
                         options={roleOptions}
-                        className="w-[150px]"
+                        className="w-[150px] max-w-full min-w-0"
                       />
                     )},
                     { key: 'actions', title: '', width: '90px', minWidth: 90, render: (r: any) => {
