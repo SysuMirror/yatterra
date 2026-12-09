@@ -78,12 +78,27 @@ export function podStatusLabel(status: string): string {
   return POD_STATUS_LABELS[status] ?? status
 }
 
+/** 数值按数量级配单位。后端 _qty_gib 统一输出 GiB 数值(0.5 / 16 / 2048),
+ *  MB/GB/TB 换算与后缀全部由这里决定: <1 → MB(×1024), ≥1024 → TB(÷1024), 其余 GB。 */
+export function sizeUnit(value?: number | string | null): { n: string; unit: string } | null {
+  const v = typeof value === 'string' ? parseFloat(value) : value
+  if (v == null || Number.isNaN(v)) return null
+  if (v < 1) return { n: String(Math.round(v * 1024)), unit: 'MB' }
+  if (v >= 1024) {
+    const t = Math.round((v / 1024) * 10) / 10
+    return { n: String(t), unit: 'TB' }
+  }
+  return { n: String(v), unit: 'GB' }
+}
+
 /** Compact resource spec, e.g. "4C · 8G · 2 GPU · 40G". */
 export function formatSpec(cpu?: number | string | null, mem?: number | string | null, gpus?: number, storage?: number | string | null): string {
   const parts: string[] = []
   if (cpu != null && cpu !== '') parts.push(`${cpu}C`)
-  if (mem != null && mem !== '') parts.push(`${mem}G`)
+  const m = sizeUnit(mem)
+  if (m) parts.push(`${m.n} ${m.unit}`)
   if (gpus) parts.push(`${gpus} GPU`)
-  if (storage != null && storage !== '') parts.push(`${storage}G`)
+  const st = sizeUnit(storage)
+  if (st) parts.push(`${st.n} ${st.unit}`)
   return parts.join(' · ')
 }

@@ -417,10 +417,11 @@ echo "[$(date -Iseconds)] Starting vLLM with model: $MODEL" | tee -a "$LOG_DIR/a
 }
 
 def _qty_gib(value):
-    """mem/storage 数量字符串 → GiB 数字(整数优先); 保持 None 透传。
+    """mem/storage 数量字符串 → 纯数字(整数优先); 保持 None 透传。
 
-    存储层(groups.json)仍保存 k8s 数量("16Gi"/"512Mi"), 只在 API 出口换纯数字,
-    前端不再拼 'GB' 后缀出 '16GiGB'。解析失败时原样返回(不吞错数据)。
+    存储层(groups.json)仍保存 k8s 数量("16Gi"/"512Mi"/"2Ti"), API 出口统一换算成
+    GiB 纯数字(整数优先, 0.5 / 16 / 2048), 单位档与后缀全交给前端。
+    解析失败时原样返回(不吞错数据)。
     """
     if value is None:
         return None
