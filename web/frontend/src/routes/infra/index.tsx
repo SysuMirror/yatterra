@@ -131,9 +131,9 @@ export default function InfraOverview() {
             )}
 
             {/* 本机平台 */}
-            <section data-onboarding-target="infra-stats" data-ux="ux-infra-local-fold" className="glass-card p-3">
+            <section data-onboarding-target="infra-stats" data-ux="ux-infra-local-fold" className="glass-card @container p-3">
               <p className="text-sm font-medium mb-2">本机平台</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                 {isLoading ? (
                   Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
                 ) : (

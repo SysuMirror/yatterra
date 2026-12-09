@@ -268,9 +268,9 @@ export default function PodDetail() {
             </div>
           </div>
           {/* 关键资源数字 */}
-          <div className="glass-card p-3">
+          <div className="glass-card @container p-3">
             <p className="text-sm font-medium mb-2">资源</p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
               <MetricCard size="sm" icon={<Cpu size={13} />} label="CPU" value={pod?.cpu ?? '—'} suffix="核" />
               <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存" value={pod?.mem ?? '—'} suffix="GB" />
               <MetricCard size="sm" icon={<Monitor size={13} />} label="GPU" value={(pod?.gpus ?? []).length} suffix="卡" />

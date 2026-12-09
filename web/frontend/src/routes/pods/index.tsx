@@ -619,7 +619,7 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
         {/* 类型：CPU / GPU */}
         <div>
           <label className="block text-xs font-semibold text-ink-2 mb-1.5">类型</label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             {(Object.keys(POD_TYPES) as PodType[])
               .filter((t) => gpuAllowed || t !== 'gpu')
               .map((t) => (
@@ -647,7 +647,7 @@ function CreatePodDialog({ open, onClose }: { open: boolean; onClose: () => void
             <label className="block text-xs font-semibold text-ink-2 mb-1.5">
               节点 <span className="font-normal text-muted">（auto = 调度器自选）</span>
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               {nodeOptions.map((n) => {
                 const info = nodeInfos.find((x) => x.name === n)
                 return (

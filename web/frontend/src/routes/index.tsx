@@ -278,13 +278,13 @@ export default function Dashboard() {
         rail={(
           <>
             {/* 概览数字 —— rail 2 列小格 */}
-            <div data-onboarding-target="dashboard-stats" className="glass-card p-3">
+            <div data-onboarding-target="dashboard-stats" className="glass-card @container p-3">
               {isLoading ? (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                   {Array.from({ length: 5 }).map((_, i) => <SkeletonCard key={i} />)}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                   <MetricCard size="sm" icon={<Box size={13} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} />
                   <MetricCard size="sm" icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} suffix={d?.metrics.cores ? `/ ${d.metrics.cores}核` : undefined} />
                   <MetricCard size="sm" icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix={`%${d ? memCtx(d.metrics) : ''}`} percent={d?.metrics.mem} />

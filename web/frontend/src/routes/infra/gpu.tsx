@@ -172,9 +172,9 @@ export default function InfraGpu() {
             )}
 
             {/* Overview metric cards */}
-            <div data-onboarding-target="gpu-stats" className="glass-card p-3">
+            <div data-onboarding-target="gpu-stats" className="glass-card @container p-3">
               <p className="text-sm font-medium mb-2">总览</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                 {gpuLoading ? (
                   Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
                 ) : (

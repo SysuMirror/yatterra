@@ -121,9 +121,9 @@ export default function InfraHost() {
           rail={
             <>
               <Link className="glass-card p-3 text-xs text-accent-link" to="/infra/host">返回本机</Link>
-              <div className="glass-card p-3 flex flex-col gap-2">
+              <div className="glass-card @container p-3 flex flex-col gap-2">
                 <p className="text-sm font-medium mb-1">关键指标</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
                   <MetricCard icon={<Cpu size={15} />} label="负载 (1m)" value={vitals.load1 == null ? '—' : vitals.load1.toFixed(2)} />
                   <MetricCard icon={<MemoryStick size={15} />} label="内存" value={vitals.memPct == null ? '—' : Math.round(vitals.memPct)} suffix={vitals.memPct == null ? undefined : '%'} percent={vitals.memPct ?? undefined} />
                   <MetricCard icon={<HardDrive size={15} />} label="磁盘" value={vitals.disks.length} suffix="块" />
