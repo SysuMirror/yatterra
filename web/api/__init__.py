@@ -184,7 +184,7 @@ def api_groups_list():
         if role is None and u.get("role") not in ("super", "admin"):
             continue
         out.append({"name": name, "type": pod.get("type"), "gpus": pod.get("gpus", []),
-                     "cpu": pod.get("cpu"), "mem": pod.get("mem"),
+                     "cpu": pod.get("cpu"), "mem": _qty_gib(pod.get("mem")),
                      "node": pod.get("node", "auto"), "tag": pod.get("tag"),
                      "status": groups.pod_status(name),
                      "owners": pod.get("owners", []), "members": pod.get("members", []),
@@ -217,7 +217,7 @@ def api_groups_create():
 def api_group_detail(name):
     pod = g.api_pod
     return jsonify({"name": name, "type": pod.get("type"), "gpus": pod.get("gpus", []),
-                     "cpu": pod.get("cpu"), "mem": pod.get("mem"), "storage": pod.get("storage"),
+                     "cpu": pod.get("cpu"), "mem": _qty_gib(pod.get("mem")), "storage": _qty_gib(pod.get("storage")),
                      "node": pod.get("node", "auto"),
                      "status": groups.pod_status(name),
                      "owners": pod.get("owners", []), "members": pod.get("members", []),
@@ -545,7 +545,7 @@ def api_tokens_delete(tid):
 
 
 # ── Import the pods blueprint ─────────────────────────────────
-from .pods import pods_bp  # noqa: E402
+from .pods import pods_bp, _qty_gib  # noqa: E402
 from .auth import auth_bp  # noqa: E402
 from .infra import infra_bp  # noqa: E402
 from .agents import agents_bp, harnesses_bp  # noqa: E402

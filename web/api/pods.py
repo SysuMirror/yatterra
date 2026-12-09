@@ -416,6 +416,19 @@ echo "[$(date -Iseconds)] Starting vLLM with model: $MODEL" | tee -a "$LOG_DIR/a
     },
 }
 
+def _qty_gib(value):
+    """mem/storage 数量字符串 → GiB 数字(整数优先); 保持 None 透传。
+
+    存储层(groups.json)仍保存 k8s 数量("16Gi"/"512Mi"), 只在 API 出口换纯数字,
+    前端不再拼 'GB' 后缀出 '16GiGB'。解析失败时原样返回(不吞错数据)。
+    """
+    if value is None:
+        return None
+    g = quota.parse_gi(value)
+    if g is None:
+        return value
+    return int(g) if float(g).is_integer() else round(g, 1)
+
 _SVC_LABELS = {"mysql": "MySQL", "redis": "Redis", "qdrant": "Qdrant", "minio": "MinIO"}
 
 
@@ -456,8 +469,8 @@ def list_pods():
             "type": pod.get("type"),
             "gpus": pod.get("gpus", []),
             "cpu": pod.get("cpu"),
-            "mem": pod.get("mem"),
-            "storage": pod.get("storage"),
+            "mem": _qty_gib(pod.get("mem")),
+            "storage": _qty_gib(pod.get("storage")),
             "node": pod.get("node", "auto"),
             "tag": pod.get("tag"),
             # effective placement (auto resolved to the default node) — the
@@ -566,8 +579,8 @@ def get_pod(name):
         "type": pod.get("type"),
         "gpus": pod.get("gpus", []),
         "cpu": pod.get("cpu"),
-        "mem": pod.get("mem"),
-        "storage": pod.get("storage"),
+        "mem": _qty_gib(pod.get("mem")),
+        "storage": _qty_gib(pod.get("storage")),
         "node": pod.get("node", "auto"),
         "node_effective": nodes.node_for(pod) or nodes.DEFAULT_NODE,
         "node_actual": groups.actual_node(name),
