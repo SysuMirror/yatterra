@@ -56,7 +56,7 @@ export function MetricCard({ icon, label, value, suffix = '', percent, color, sp
           {icon && <span className="text-muted flex-shrink-0 flex items-center">{icon}</span>}
           <span className="text-meta truncate text-muted">{label}</span>
         </div>
-        <span className={cn('text-num font-mono tnum flex-shrink-0', percent != null ? valueTone[tone] : undefined)}>
+        <span className={cn('text-num font-mono tnum min-w-0 text-right', percent != null ? valueTone[tone] : undefined)}>
           {displayValue}{suffix}
         </span>
       </div>
