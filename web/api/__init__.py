@@ -284,6 +284,26 @@ def api_deploys_list(name):
                     "gpus": deploys.group_gpu_ids(name)})
 
 
+@api_bp.route("/groups/<name>/deploys/probe", methods=["POST"])
+@api_pod("member")
+def api_deploys_probe(name):
+    """表单探测: 实测仓库可达性/token 有效性/分支存在, 拉回远端分支列表。"""
+    b = _body()
+    result = deploys.probe_repo(name, (b.get("repo") or "").strip(),
+                                 (b.get("token") or "").strip(),
+                                 (b.get("branch") or "").strip())
+    # 只留 branch 前缀匹配/精确匹配, 超过 50 个时截断(大仓库下拉)
+    brs = result.get("branches") or []
+    q = (b.get("branch") or "").strip()
+    if q:
+        brs = [x for x in brs if x == q or q in x]
+    if len(brs) > 50:
+        brs = brs[:50]
+    result["branches"] = brs
+    result["total_branches"] = len(result.get("branches") or []) and len(brs)
+    return jsonify(result)
+
+
 @api_bp.route("/groups/<name>/deploys", methods=["POST"])
 @api_pod("member")
 def api_deploys_add(name):

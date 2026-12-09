@@ -329,7 +329,16 @@ def is_gpu_program(rec):
     kind = (rec.get("kind") or "serve").lower()
     if kind == "train":
         return True
-    return bool(rec.get("gpu") not in ("", None, "None"))
+    if rec.get("gpu") in ("", None, "None"):
+        return False
+    # stale-booked card: a CPU/NPU/Windows pod can never see a GPU, yet older
+    # alloc records carry gpu=<idx> for such groups. A saturated card it cannot
+    # use must not evict it (unisso/zap/sysudate were cycled this way, 2026-12).
+    try:
+        import scheduler
+        return scheduler.group_has_gpu(rec.get("group"))
+    except Exception:
+        return True
 
 
 def relevant_metrics(rec):
@@ -503,6 +512,46 @@ def is_program_running(group, dep_id):
         return False
 
 
+def _evict_notify(group, name, c, msg, churn=False):
+    """驱逐推送 (at-most-once per event_key). 被驱逐的组毫不知情是 2026-12-09
+    unisso 事故的放大器: SSO 断了半小时才发现。收件人=组成员+超管。"""
+    try:
+        import pwa_alerts
+        supers = set()
+        try:
+            import users
+            supers = {u.get("username") for u in users.list_users()
+                      if u.get("role") in ("super", "admin")}
+        except Exception:
+            pass
+        title = ("驱逐熔断：%s 已反复被压力驱逐，本次起不再驱逐" % name) if churn else (
+            "压力驱逐：%s 已被停止" % name)
+        body = ("组 %s 的部署 %s 因节点压力被驱逐并停止。\n"
+                "指标: %s (tier=%s, score=%s)\n节点: %s\n%s\n"
+                "压力缓解后约 %d 秒会自动恢复；若反复出现请联系管理员。"
+                % (group, name, ",".join(c.get("hit") or []), c.get("tier"),
+                   c.get("score"), c.get("node"), msg, int(RECOVER_S)))
+        pwa_alerts.notify_event(
+            "pkill-evict-%s-%s-%s" % (group, c["deploy_id"], int(time.time())),
+            group, title, body, url="/", kind="pkill-evict",
+            extra={"urgency": "high" if churn else "normal"},
+            extra_recipients=supers or None)
+    except Exception:
+        log("evict notify failed (non-fatal): %s" % traceback.format_exc(limit=2))
+
+
+CHURN_WINDOW_S = float(os.environ.get("PRIORITY_KILL_CHURN_WINDOW_S", "3600"))
+CHURN_MAX = int(os.environ.get("PRIORITY_KILL_CHURN_MAX", "3"))
+
+
+def _churn_count(st, did):
+    """该 deploy 在 CHURN_WINDOW_S 内被驱逐的次数(含 stopped 列表条目)。"""
+    now = time.time()
+    ts = [t for t in st.get("evict_ts", {}).get(did, [])
+          if now - t < CHURN_WINDOW_S]
+    return len(ts)
+
+
 def do_evict(cands, st, dry):
     """Pick victims by tier (highest tier first, then score desc), stop them."""
     # quota per tier
@@ -516,6 +565,14 @@ def do_evict(cands, st, dry):
             continue
         used[c["tier"]] += 1
         group, did = c["group"], c["deploy_id"]
+        # 抖动熔断: 1h 内已驱逐 >= CHURN_MAX 次 → 不再驱逐(防 evict↔recover
+        # 循环把服务打挂, 2026-12-09 unisso 每 2-20 分钟被误驱逐的教训)
+        if _churn_count(st, did) >= CHURN_MAX:
+            log(f"churn-break {group}/{did}: {_churn_count(st, did)} evictions "
+                f"in {int(CHURN_WINDOW_S)}s, holding off")
+            _evict_notify(group, (deploys.get(group, did) or {}).get("name", did),
+                          c, "已熔断：短时间内反复驱逐，疑似归因异常", churn=True)
+            continue
         dep = deploys.get(group, did)
         if not dep:
             log(f"evict skip {group}/{did}: deploy record gone")
@@ -544,6 +601,8 @@ def do_evict(cands, st, dry):
                 f"({msg})")
             if ok:
                 stopped_now.append(c)
+                st.setdefault("evict_ts", {}).setdefault(did, []).append(time.time())
+                _evict_notify(group, dep["name"], c, msg)
         except Exception as e:
             log(f"evict error {group}/{did}: {e!r}\n{traceback.format_exc()}")
     for c in stopped_now:

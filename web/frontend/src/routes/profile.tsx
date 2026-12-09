@@ -135,6 +135,7 @@ export default function Profile() {
     { kind: 'pod-risk', label: '风险提醒' },
     { kind: 'pod-hygiene', label: '资源卫生' },
     { kind: 'deploy-result', label: '部署结果' },
+    { kind: 'pkill-evict', label: '压力驱逐' },
     { kind: 'pressure', label: '主机压力' },
     { kind: 'approval-pending', label: '审批待审' },
     { kind: 'agent-done', label: 'AI 任务完成' },

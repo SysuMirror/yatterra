@@ -52,6 +52,8 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
   const [dHealth, setDHealth] = useState('')
   const [dHealthTimeout, setDHealthTimeout] = useState('60')
   const [dAutoDeploy, setDAutoDeploy] = useState(false)
+  // 仓库探测结果：null=未测。ok 时带 branches/default_branch 供分支快选。
+  const [probe, setProbe] = useState<any>(null)
   // P1-c flexibility contract (train only)
   const [dDeferOk, setDDeferOk] = useState(false)
   const [dPreemptOk, setDPreemptOk] = useState(true)
@@ -66,7 +68,7 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
     // 无卡 Pod 走 CPU 部署，这里留空即可（字段反正会被隐藏/归一化）。
     setDGpu(podGpus.length ? String(podGpus[0]) : '')
     setDVram(''); setDToken(''); setDHealth('')
-    setDHealthTimeout('60'); setDAutoDeploy(false)
+    setDHealthTimeout('60'); setDAutoDeploy(false); setProbe(null)
     setDDeferOk(false); setDPreemptOk(true); setDDeadline('')
     setDDeadlineKind('soft'); setDEstDur('')
   }
@@ -82,7 +84,7 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
     setDKind(d.kind === 'train' ? 'train' : 'serve')
     setDGpu(d.gpu ?? ''); setDVram(d.vram ?? '')
     setDToken('')                                  // 留空 = 保持原 token
-    setDHealth(d.health ?? ''); setDHealthTimeout(String(d.health_timeout ?? '60'))
+    setDHealth(d.health ?? ''); setDHealthTimeout(String(d.health_timeout ?? '60')); setProbe(null)
     setDAutoDeploy(!!d.auto_deploy)
     const c = d.contract ?? {}
     setDDeferOk(!!c.defer_ok); setDPreemptOk(c.preempt_ok !== false)
@@ -106,6 +108,15 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
     ...podGpus.map((i) => ({ value: String(i), label: `GPU ${i}` })),
   ]
   const refresh = () => qc.invalidateQueries({ queryKey: ['deploys', podName] })
+
+  const probeRepo = useMutation({
+    // 表单预检：仓库可达吗、token 对吗、分支存在吗。后端在目标 pod 里真跑
+    // git ls-remote，返回真实分支列表，填错立刻知道，不用等 webhook 失联。
+    mutationFn: async () => requireOk(await api.post(`/pods/${podName}/deploys/probe`,
+      { repo: dRepo.trim(), token: dToken.trim(), branch: dBranch.trim() }), '探测失败'),
+    onSuccess: (r: any) => setProbe(r),
+    onError: (e: any) => { setProbe(null); toast({ type: 'error', message: e?.message || '探测失败' }) },
+  })
 
   const run = useMutation({
     mutationFn: async (d: any) => requireOk(await api.post(`/pods/${podName}/deploys/${d.id ?? d.name}/run`), '启动失败'),
@@ -270,8 +281,24 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
           {/* Row 2: Repo URL or Script path */}
           {isRepo ? (
             <div>
-              <Input label="仓库地址" value={dRepo} onChange={e => setDRepo(e.target.value)} placeholder="https://gitee.com/xxx/yyy.git" />
-              <div className="mt-1"><AiFormHelper type="deploy" partial={dRepo} onApply={setDRepo} /></div>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Input label="仓库地址" value={dRepo} onChange={e => { setDRepo(e.target.value); setProbe(null) }} placeholder="https://gitee.com/xxx/yyy.git" />
+                </div>
+                <Button variant="secondary" size="sm" className="mb-1 whitespace-nowrap"
+                  disabled={!dRepo.trim() || probeRepo.isPending}
+                  onClick={() => probeRepo.mutate()}>
+                  {probeRepo.isPending ? '检测中…' : '检测'}
+                </Button>
+              </div>
+              <div className="mt-1"><AiFormHelper type="deploy" partial={dRepo} onApply={(v: string) => { setDRepo(v); setProbe(null) }} /></div>
+              {probe && (
+                <p className={cn('text-xs mt-2 rounded-md px-2 py-1.5 border',
+                  probe.ok ? 'text-green-600 dark:text-green-400 border-green-500/30 bg-green-500/5'
+                           : 'text-red-600 dark:text-red-400 border-red-500/30 bg-red-500/5')}>
+                  {probe.message || (probe.ok ? '仓库可用' : '仓库不可用')}
+                </p>
+              )}
             </div>
           ) : (
             <div>
@@ -284,8 +311,24 @@ export function DeploysTab({ podName, canManage }: { podName: string; canManage:
           {isRepo && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <Input label="分支" value={dBranch} onChange={e => setDBranch(e.target.value)} placeholder="默认" />
+                <Input label="分支" value={dBranch} onChange={e => { setDBranch(e.target.value); if (probe) setProbe({ ...probe, branch_ok: true }) }} placeholder="默认" />
                 <div className="mt-1"><AiFormHelper type="general" partial={dBranch} context="Git 分支名" onApply={setDBranch} /></div>
+                {probe?.ok && Array.isArray(probe.branches) && probe.branches.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {probe.branches.slice(0, 12).map((br: string) => (
+                      <button key={br} type="button"
+                        onClick={() => setDBranch(br === probe.default_branch ? '' : br)}
+                        className={cn('text-xs px-2 py-1 rounded-full border transition-colors',
+                          dBranch === (br === probe.default_branch ? '' : br) ? 'border-transparent bg-accent-solid text-white' : 'border-border text-muted hover:text-fg')}>
+                        {br}{br === probe.default_branch ? ' · 默认' : ''}
+                      </button>
+                    ))}
+                    {probe.branches.length > 12 && <span className="text-xs text-muted self-center">+{probe.branches.length - 12} 个</span>}
+                  </div>
+                )}
+                {probe && probe.ok && dBranch.trim() && probe.branch_ok === false && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">分支 {dBranch} 不在远端分支列表里，推送不会触发自动部署</p>
+                )}
               </div>
               <div>
                 <Input label="子目录" value={dSubdir} onChange={e => setDSubdir(e.target.value)} placeholder="留空" />

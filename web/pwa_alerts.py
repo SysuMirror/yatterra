@@ -86,6 +86,7 @@ _KIND_LABELS = {
     "deploy-webhook": "Webhook 部署提醒",
     "deploy-result": "部署结果",
     "gpu-evicted": "GPU 驱逐提醒",
+    "pkill-evict": "压力驱逐提醒",
     "pressure": "主机压力提醒",
     "host-disk": "主机磁盘告警",
     "host-swap": "主机交换分区告警",

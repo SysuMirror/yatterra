@@ -463,6 +463,11 @@ def list_pods():
             # effective placement (auto resolved to the default node) — the
             # frontend shows this as the pod's location badge
             "node_effective": nodes.node_for(pod) or nodes.DEFAULT_NODE,
+            # real k8s node the pod currently runs on (live, batch-cached);
+            # differs from node_effective when auto-scheduled elsewhere
+            "node_actual": groups.actual_node(pname),
+            # pinned = manifest carries a nodeSelector (not auto-scheduled)
+            "pinned": bool(pod.get("node")) and pod.get("node") != "auto",
             "status": st,
             "owners": owners,
             "members": members,
@@ -565,6 +570,8 @@ def get_pod(name):
         "storage": pod.get("storage"),
         "node": pod.get("node", "auto"),
         "node_effective": nodes.node_for(pod) or nodes.DEFAULT_NODE,
+        "node_actual": groups.actual_node(name),
+        "pinned": bool(pod.get("node")) and pod.get("node") != "auto",
         "tag": pod.get("tag"),
         "status": st,
         "owners": _owners,
@@ -1918,6 +1925,19 @@ def defer_queue_view(name):
         pass
     return jsonify({"counters": snap.get("counters", {}), "items": items,
                     "free_mib": free, "generated_ts": snap.get("generated_ts")})
+
+
+@pods_bp.route("/<name>/deploys/probe", methods=["POST"])
+@api_pod("member")
+def probe_deploy_repo(name):
+    """Pre-flight check for the deploy form: is the repo reachable, is the
+    token valid, does the branch exist.  Returns the remote branch list so
+    the UI can offer a picker instead of free-text."""
+    b = _body()
+    r = deploys.probe_repo(name, (b.get("repo") or "").strip(),
+                           (b.get("token") or "").strip(),
+                           (b.get("branch") or "").strip())
+    return jsonify(r)
 
 
 @pods_bp.route("/<name>/deploys", methods=["POST"])

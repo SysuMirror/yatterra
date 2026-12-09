@@ -437,6 +437,68 @@ def _clone_url(repo, token):
     return f"https://{token}@{p.netloc}{p.path}"
 
 
+def probe_repo(group, repo, token="", branch=""):
+    """在目标 pod 内实测仓库可达性 (git ls-remote)，返回给表单探测用。
+
+    {ok, branches: [..], repo_ok, branch_ok, message}
+    - 仓库不可达/token 无效 → ok=False, message 给人话提示
+    - branch 非空且不在远端分支列表 → branch_ok=False (webhook 永远不会触发)
+    远端 token 不落日志/返回值 (rc 命令行里已引用, 失败输出只摘头几行)。
+    """
+    repo = (repo or "").strip()
+    token = (token or "").strip()
+    branch = (branch or "").strip()
+    ok, msg = validate_repo(repo)
+    if not ok:
+        return {"ok": False, "repo_ok": False, "branch_ok": False,
+                "branches": [], "message": msg}
+    url = shlex.quote(_clone_url(repo, token))
+    # 注意不能加 --heads：它会吞掉 HEAD symref 行，默认分支解析靠它。
+    cmd = ("git -c http.proxy= -c https.proxy= ls-remote --symref %s 2>&1"
+           % url)
+    try:
+        rc, out, err = _exec(group, cmd, timeout=60)
+    except Exception as e:
+        return {"ok": False, "repo_ok": False, "branch_ok": False,
+                "branches": [], "message": "探测超时或 Pod 不可达: %s" % e}
+    out = (out or "") + (err or "")
+    branches = []
+    for line in out.splitlines():
+        # "ref: refs/heads/main\tHEAD" / "<sha>\trefs/heads/xxx"
+        parts = line.split("\t")
+        if len(parts) != 2 or "refs/heads/" not in parts[1]:
+            continue
+        branches.append(parts[1].split("refs/heads/")[-1])
+    branches.sort()
+    if not branches:
+        # 失败输出会混进来; 摘给用户看而不是裸贴
+        hint = "\n".join(out.strip().splitlines()[:3])
+        if "Authentication failed" in out or "403" in out or "could not read Username" in out:
+            m = ("仓库需要认证或 token 无效；也可能是私有库/不存在"
+                 "（GitHub 对匿名访问故意不区分 404 与 403）")
+        elif "not found" in out.lower() or "404" in out or "does not appear to be" in out:
+            m = "仓库不存在或不可访问（404）"
+        elif "Could not resolve host" in out or "timed out" in out or "Connection" in out:
+            m = "无法连接仓库主机（DNS/网络）"
+        else:
+            m = "仓库探测失败：%s" % (hint or "未知错误")
+        return {"ok": False, "repo_ok": False, "branch_ok": False,
+                "branches": [], "message": m}
+    branch_ok = (not branch) or (branch in branches)
+    default_branch = ""
+    for line in out.splitlines():
+        if line.startswith("ref: refs/heads/") and line.rstrip().endswith("HEAD"):
+            default_branch = line.split("refs/heads/")[1].split("\t")[0]
+    m = "仓库可达，共 %d 个分支" % len(branches)
+    if branch and not branch_ok:
+        m += "；注意：远端不存在分支 %s（填错的话 push 不会触发自动部署）" % branch
+    elif branch:
+        m += "，分支 %s 存在" % branch
+    return {"ok": branch_ok, "repo_ok": True, "branch_ok": branch_ok,
+            "branches": branches, "default_branch": default_branch,
+            "message": m}
+
+
 # --- exec helpers (run as cloud inside the pod) ---
 def _exec(group, as_cloud_cmd, input_text=None, timeout=60):
     """Run a command in the pod. as_cloud_cmd is a single shell string run via
@@ -1274,6 +1336,21 @@ def _run_impl(group, dep, skip_if_same_ref=False):
         rc, out, err = _supctl(group, "start", prog, timeout=30)
     sup_out = (out + err).strip()
     started = rc == 0
+    # 3b) 事后复核: start/restart rc==0 不等于进程真活着 —— 2026-12-09 unisso
+    # 事故里 priority_kill 驱逐留下的 STOPPED 状态, 只有真正查 status 才暴露。
+    # 非 oneshot 且无 health 时, 若复核发现 STOPPED/FATAL 再补一次 start。
+    if started and (dep.get("mode") or "service") != "oneshot" \
+            and not (dep.get("health") or "").strip():
+        try:
+            rc2, st_out, _ = _supctl(group, "status", prog, timeout=15)
+            if "RUNNING" not in (st_out or ""):
+                sup_out += "\n(复核发现程序未在运行，补一次 start)"
+                rc3, o3, e3 = _supctl(group, "start", prog, timeout=30)
+                if rc3 != 0:
+                    started = False
+                    sup_out += "\n(start 失败: %s)" % ((o3 + e3).strip()[:200])
+        except Exception as e:
+            sup_out += "\n(复核异常: %r)" % (e,)
 
     # 4) health gate + rollback (only if health path configured)
     #    注意: supervisorctl 的 rc 只当参考 —— restart 时旧进程慢退出/端口没让出来会让

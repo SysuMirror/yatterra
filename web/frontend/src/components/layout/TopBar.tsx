@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Bell, Menu, LogOut, User, ChevronRight, HelpCircle, CheckCheck } from 'lucide-react'
+import { Bell, Menu, LogOut, User, ChevronRight, HelpCircle, CheckCheck, Orbit } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useAuthStore } from '@/stores/auth'
@@ -136,6 +136,7 @@ export default function TopBar() {
     { label: '卫生', kind: 'pod-hygiene' },
     { label: '部署', kind: 'deploy-result' },
     { label: '压力', kind: 'pressure' },
+    { label: '驱逐', kind: 'pkill-evict' },
     { label: '审批', kind: 'approval-pending' },
     { label: 'AI', kind: 'agent-done' },
     { label: '配额', kind: 'quota-warn' },
@@ -151,7 +152,7 @@ export default function TopBar() {
 
   const NotifList = ({ compact }: { compact?: boolean }) => (
     <>
-      <div className={`flex items-center justify-between ${compact ? 'px-5 py-3 border-b border-black/[0.06]' : 'mb-3'}`}>
+      <div className={`flex items-center justify-between ${compact ? 'px-5 py-3 border-b border-line' : 'mb-3'}`}>
         <span className="text-xs text-muted">
           {unreadCount > 0 ? `${unreadCount} 条未读` : notifEvents.length > 0 ? '最近通知' : '通知'}
         </span>
@@ -160,21 +161,21 @@ export default function TopBar() {
             data-onboarding-target="notifications-read-all"
             onClick={() => { haptic('light'); markAllRead.mutate() }}
             disabled={markAllRead.isPending}
-            className="flex items-center gap-1 text-xs text-accent hover:underline disabled:opacity-50"
+            className="flex items-center gap-1 text-xs text-accent-link hover:underline disabled:opacity-50"
           >
             <CheckCheck size={13} /> 全部已读
           </button>
         )}
       </div>
-      <div data-onboarding-target="notifications-filter" className={`flex items-center gap-1.5 overflow-x-auto ${compact ? 'px-5 py-2 border-b border-black/[0.06]' : 'mb-2'}`}>
+      <div data-onboarding-target="notifications-filter" className={`flex items-center gap-1.5 overflow-x-auto ${compact ? 'px-5 py-2 border-b border-line' : 'mb-2'}`}>
         {NOTIF_KIND_CHIPS.map((c) => (
           <button
             key={c.kind}
             onClick={() => { haptic('light'); setNotifKind(c.kind) }}
             className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap transition-colors ${
               notifKind === c.kind
-                ? 'bg-accent text-white font-semibold'
-                : 'bg-black/[0.05] text-ink-2 hover:bg-black/[0.08]'
+                ? 'bg-accent-light text-accent-link font-semibold'
+                : 'bg-surface-2 text-ink-2 hover:bg-surface-3'
             }`}
           >
             {c.label}
@@ -189,9 +190,9 @@ export default function TopBar() {
             <button
               key={ev.event_key}
               onClick={() => { haptic('light'); openEvent(ev) }}
-              className="w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-black/[0.03] active:bg-black/[0.06] transition-colors"
+              className="w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-surface-2 active:bg-surface-3 transition-colors"
             >
-              <span className={`mt-1.5 w-1.5 h-1.5 rounded-full flex-shrink-0 ${ev.read ? 'bg-black/15' : 'bg-accent'}`} />
+              <span className={`mt-1.5 w-1.5 h-1.5 rounded-full flex-shrink-0 ${ev.read ? 'bg-line-strong' : 'bg-ink-soft'}`} />
               <span className="min-w-0 flex-1">
                 <span className={`block text-sm truncate ${ev.read ? 'text-ink-2' : 'text-ink font-semibold'}`}>{ev.title}</span>
                 <span className="block text-xs text-muted line-clamp-2">{ev.body}</span>
@@ -219,30 +220,35 @@ export default function TopBar() {
   return (
     <>
       <header
-        className="fixed top-0 left-0 right-0 z-[var(--z-chrome)] flex items-center px-3 sm:px-4"
+        className="topbar fixed top-0 left-0 right-0 z-[var(--z-chrome)] flex items-center px-3 sm:px-4"
         style={{
           paddingTop: 'var(--sat)',
           minHeight: 'var(--topbar-h)',
           height: 'var(--topbar-h)',
-          background: 'rgba(23, 33, 43, 0.96)',
-          backdropFilter: 'var(--blur-lg)',
-          WebkitBackdropFilter: 'var(--blur-lg)',
-          borderBottom: '1px solid rgba(255,255,255,0.12)',
         }}
       >
         {/* Hamburger */}
         <button
           onClick={() => { haptic('light'); isDesktop ? toggle() : setMobileOpen(true) }}
           aria-label={isDesktop ? '收起侧栏' : '打开菜单'}
-          className="flex items-center justify-center w-10 h-10 rounded-lg text-white/60 hover:bg-white/10 hover:text-white/90 active:bg-white/15 active:scale-95 transition-all duration-100"
+          className="tb-icon flex items-center justify-center w-10 h-10 rounded-xs active:scale-95 transition-all duration-100"
         >
           <Menu size={20} />
         </button>
 
-        <div className="flex items-center gap-2 ml-2 sm:ml-3">
-          <div className="w-2 h-2 rounded-full bg-accent shadow-[0_0_8px_rgba(10,132,255,0.5)]" />
-          <span className="text-white font-bold text-sm tracking-tight">YatTerra</span>
-        </div>
+        {/* Brand — click to go home (landing page, like terra-brand on /) */}
+        <button
+          type="button"
+          onClick={() => { haptic('light'); navigate('/') }}
+          aria-label="回到首页"
+          title="回到首页"
+          className="tb-brand flex items-center gap-2 ml-1 sm:ml-2 rounded-xs px-1.5 py-1 active:scale-[0.98] transition-all duration-100"
+        >
+          <span className="tb-brand-mark flex items-center justify-center w-8 h-8 rounded-md border">
+            <Orbit size={19} strokeWidth={1.8} />
+          </span>
+          <span className="hidden sm:inline font-semibold text-sm tracking-tight">YatTerra</span>
+        </button>
 
         <div className="flex min-w-0 items-center gap-1.5 ml-auto">
           {/* Page onboarding guide */}
@@ -253,7 +259,7 @@ export default function TopBar() {
             aria-label={hasGuide ? '打开新手指引' : '打开入门文档'}
             title={hasGuide ? '新手指引' : '入门文档'}
             onClick={() => { haptic('light'); hasGuide ? window.dispatchEvent(new CustomEvent('yatterra:onboarding-toggle')) : navigate('/docs') }}
-            className="flex items-center justify-center w-10 h-10 rounded-lg text-white/50 hover:bg-white/10 hover:text-white/90 active:bg-white/15 active:scale-95 transition-all duration-100"
+            className="tb-icon flex items-center justify-center w-10 h-10 rounded-xs active:scale-95 transition-all duration-100"
           >
             <HelpCircle size={20} />
           </button>
@@ -264,7 +270,7 @@ export default function TopBar() {
             data-onboarding-target="notifications-bell"
             aria-label="通知"
             onClick={() => { haptic('light'); openNotif() }}
-            className="relative flex items-center justify-center w-10 h-10 rounded-lg text-white/50 hover:bg-white/10 hover:text-white/90 active:bg-white/15 active:scale-95 transition-all duration-100"
+            className="tb-icon relative flex items-center justify-center w-10 h-10 rounded-xs active:scale-95 transition-all duration-100"
           >
             <Bell size={20} />
             {unreadCount > 0 && (
@@ -278,13 +284,13 @@ export default function TopBar() {
           <button
             ref={avatarRef}
             onClick={() => { haptic('light'); openProfile() }}
-            className="relative flex shrink-0 items-center justify-center w-11 h-11 overflow-hidden rounded-full bg-white/12 border-[0.5px] border-white/15 hover:bg-white/18 active:bg-white/22 active:scale-95 transition-all duration-100"
+            className="tb-avatar relative flex shrink-0 items-center justify-center w-10 h-10 overflow-hidden rounded-full bg-surface-3 border border-line hover:bg-surface-2 active:scale-95 transition-all duration-100"
             title={shownName || undefined}
             aria-label="用户菜单"
           >
             {avatarUrl && failedAvatar !== avatarUrl
               ? <img key={avatarUrl} src={avatarUrl} alt="" className="absolute inset-0 h-full w-full object-cover" onError={() => setFailedAvatar(avatarUrl)} />
-              : <span className="text-white/80 text-xs font-bold">{initial}</span>}
+              : <span className="text-ink text-xs font-semibold">{initial}</span>}
           </button>
         </div>
       </header>
@@ -302,12 +308,12 @@ export default function TopBar() {
       {!isDesktop && (
         <Dialog open={profileOpen} onClose={() => setProfileOpen(false)} title="账户">
           <div className="space-y-1 -mx-4 -mt-2">
-            <div className="px-5 py-4 border-b border-black/[0.06]">
+            <div className="px-5 py-4 border-b border-line">
               <div className="flex items-center gap-3">
-                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent/10">
+                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface-3">
                   {avatarUrl && failedAvatar !== avatarUrl
                     ? <img key={avatarUrl} src={avatarUrl} alt="" className="absolute inset-0 h-full w-full object-cover" onError={() => setFailedAvatar(avatarUrl)} />
-                    : <span className="text-accent text-sm font-bold">{initial}</span>}
+                    : <span className="text-ink text-sm font-semibold">{initial}</span>}
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-ink">{shownName || '—'}</p>
@@ -318,7 +324,7 @@ export default function TopBar() {
             <div className="px-4 py-3"><ThemePicker /></div>
             <button
               onClick={() => { haptic('light'); setProfileOpen(false); navigate('/profile') }}
-              className="w-full flex items-center gap-3 px-5 py-3.5 text-sm text-ink-2 hover:bg-black/[0.03] active:bg-black/[0.06] active:scale-[0.98] transition-all text-left"
+              className="w-full flex items-center gap-3 px-5 py-3.5 text-sm text-ink-2 hover:bg-surface-2 active:bg-surface-3 active:scale-[0.98] transition-all text-left"
             >
               <User size={16} className="text-muted" />
               <span className="flex-1">个人管理</span>
@@ -326,7 +332,7 @@ export default function TopBar() {
             </button>
             <button
               onClick={() => { haptic('heavy'); handleLogout() }}
-              className="w-full flex items-center gap-3 px-5 py-3.5 text-sm text-red-600 hover:bg-red-50 active:bg-red-100 active:scale-[0.98] transition-all text-left"
+              className="w-full flex items-center gap-3 px-5 py-3.5 text-sm text-bad hover:bg-bad-bg active:bg-bad-bg active:scale-[0.98] transition-all text-left"
             >
               <LogOut size={16} />
               <span className="flex-1">退出登录</span>
@@ -352,7 +358,7 @@ export default function TopBar() {
             <div
               id="notif-dropdown"
               data-onboarding-target="notifications-panel"
-              className="absolute w-80 rounded-xl bg-white shadow-2 border border-black/[0.06] p-4 text-sm text-ink-2"
+              className="absolute w-80 rounded-md bg-surface-0 shadow-2 border border-line p-4 text-sm text-ink-2"
               style={{ top: notifPosRef.current.top, right: notifPosRef.current.right, pointerEvents: 'auto' }}
             >
               <NotifList />
@@ -362,10 +368,10 @@ export default function TopBar() {
           {isDesktop && profileOpen && (
             <div
               id="profile-dropdown"
-              className="absolute w-72 rounded-xl bg-surface-0 shadow-2 border border-black/[0.06] overflow-hidden"
+              className="absolute w-72 rounded-md bg-surface-0 shadow-2 border border-line overflow-hidden"
               style={{ top: menuPosRef.current.top, right: menuPosRef.current.right, pointerEvents: 'auto' }}
             >
-              <div className="px-4 py-3 border-b border-black/[0.06]">
+              <div className="px-4 py-3 border-b border-line">
                 <p className="text-sm font-semibold text-ink truncate">{shownName || '—'}</p>
                 <p className="text-xs text-muted mt-0.5">{role || 'user'}</p>
               </div>
@@ -373,7 +379,7 @@ export default function TopBar() {
                 <div className="px-3 py-2"><ThemePicker /></div>
                 <button
                   onClick={() => { haptic('light'); setProfileOpen(false); navigate('/profile') }}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-ink-2 hover:bg-black/[0.03] active:bg-black/[0.06] active:scale-[0.98] transition-all text-left"
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-ink-2 hover:bg-surface-2 active:bg-surface-3 active:scale-[0.98] transition-all text-left"
                 >
                   <User size={15} className="text-muted" />
                   <span className="flex-1">个人管理</span>
@@ -381,7 +387,7 @@ export default function TopBar() {
                 </button>
                 <button
                   onClick={() => { haptic('heavy'); handleLogout() }}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 active:bg-red-100 active:scale-[0.98] transition-all text-left"
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-bad hover:bg-bad-bg active:bg-bad-bg active:scale-[0.98] transition-all text-left"
                 >
                   <LogOut size={15} />
                   <span className="flex-1">退出登录</span>
