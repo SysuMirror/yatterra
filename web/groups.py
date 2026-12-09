@@ -1340,7 +1340,10 @@ def _web_ssl_block(public_port, auth_user=None, group=None):
     server_name {siteconf.DOMAIN};
     ssl_certificate     {NGINX_SSL_CERT};
     ssl_certificate_key {NGINX_SSL_KEY};
-    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_protocols TLSv1.3;
+    ssl_ecdh_curve X25519MLKEM768:X25519:secp256r1:secp384r1;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     ssl_session_cache shared:SSL:10m;
     location / {{
 {auth}{off_err}        proxy_pass http://127.0.0.1:{inner};
@@ -1356,11 +1359,21 @@ def _web_ssl_block(public_port, auth_user=None, group=None):
 }}"""
 
 
+# 23xxx 端口被手工 conf.d 块占用(纯 HTTP,无 ssl)时,托管段再生成 ssl 块会
+# 端口冲突 → nginx -t 失败 → 整个 sync 回滚(所有组的新端口都上不去)。
+# 这些端口显式跳过;手工块继续负责该端口。
+_NGINX_SKIP_WEB_PORTS = frozenset(
+    int(x) for x in os.environ.get("YATTERRA_NGINX_SKIP_WEB_PORTS", "").split(",")
+    if x.strip().isdigit())
+
+
 def build_nginx_web_block(state):
     """Build the managed marker section with all web-ssl server blocks."""
     lines = [NGINX_MARK_BEGIN]
     lines.append(_web_ssl_block(PLATFORM_GUI_PORT))
     for g in state["groups"].values():
+        if g["web_public"] in _NGINX_SKIP_WEB_PORTS:
+            continue
         auth_user = g["name"] if g.get("type") in AUTH_WEB_TYPES else None
         lines.append(_web_ssl_block(g["web_public"], auth_user=auth_user,
                                     group=g["name"]))

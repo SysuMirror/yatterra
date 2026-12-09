@@ -260,14 +260,7 @@ def collect(cfg, timeout=20):
             "exec(base64.b64decode(sys.argv[1]).decode())"
             f'" {script_b64} {sudo_b64} {vllm_b64} {mounts_b64}'
         )
-        cmd = [
-            "sshpass", "-p", cfg.get("password", ""),
-            "ssh", "-o", "ConnectTimeout=8",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-p", str(cfg.get("port", 22)),
-            f"{cfg.get('user','')}@{cfg.get('host','')}",
-            remote_cmd,
-        ]
+        cmd = _ssh_argv(cfg, remote_cmd)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             return {"error": (r.stderr or "ssh failed").strip()[:500]}
@@ -297,6 +290,20 @@ def _find(name):
 
 
 def _ssh_argv(cfg, remote_cmd):
+    # 密钥优先(2026-12-08 relay 收紧认证后 stored password 失效,导致建组的
+    # nginx/frpc 同步全部 Permission denied)。cfg 里有 "identity_file" 就用
+    # IdentitiesOnly 密钥认证;否则退回 sshpass 密码。
+    ident = cfg.get("identity_file")
+    if ident and os.path.exists(ident):
+        return [
+            "ssh", "-i", ident,
+            "-o", "IdentitiesOnly=yes",
+            "-o", "ConnectTimeout=8",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-p", str(cfg.get("port", 22)),
+            f"{cfg.get('user','')}@{cfg.get('host','')}",
+            remote_cmd,
+        ]
     return [
         "sshpass", "-p", cfg.get("password", ""),
         "ssh", "-o", "ConnectTimeout=8",
@@ -414,14 +421,7 @@ def run_remote(name, command, sudo=False, timeout=30, stdin_data=None):
                 shlex.quote(spw), shlex.quote(command))
         else:
             remote_cmd = "bash -lc %s" % shlex.quote(command)
-        cmd = [
-            "sshpass", "-p", cfg.get("password", ""),
-            "ssh", "-o", "ConnectTimeout=8",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-p", str(cfg.get("port", 22)),
-            f"{cfg.get('user','')}@{cfg.get('host','')}",
-            remote_cmd,
-        ]
+        cmd = _ssh_argv(cfg, remote_cmd)
         kwargs = {} if stdin_data is None else {"input": stdin_data}
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                            **kwargs)
