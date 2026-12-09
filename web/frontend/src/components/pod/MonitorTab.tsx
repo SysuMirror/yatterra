@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertCircle, CalendarClock, Sparkles, Loader2 } from 'lucide-react'
+import { AlertCircle, CalendarClock, Sparkles, Loader2, Cpu, MemoryStick } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Progress } from '@/components/ui/Progress'
@@ -66,19 +66,25 @@ export function MonitorTab({ metrics, history, pod }: { metrics: any; history: a
 
       {/* Current CPU & memory */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Card padding="lg">
+        <Card padding="md">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-semibold">CPU</span>
-            <span className="text-sm font-medium tnum">{(metrics?.cpu_percent ?? 0).toFixed(1)}%</span>
+            <span className="flex items-center gap-1.5 text-xs font-medium text-muted"><Cpu size={14} className="text-muted"/>CPU</span>
+            <div className="text-right">
+              <span className="text-sm font-medium tnum">{(metrics?.cpu_percent ?? 0).toFixed(1)}%</span>
+              {pod?.cpu != null && <p className="text-meta text-muted">{pod.cpu}核 上限</p>}
+            </div>
           </div>
           <Progress value={metrics?.cpu_percent ?? 0} size="lg" color={metrics?.cpu_percent > 90 ? 'bad' : 'accent'} showLabel />
         </Card>
-        <Card padding="lg">
+        <Card padding="md">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-semibold">内存</span>
-            <span className="text-sm font-medium tnum">
-              {formatBytes((metrics?.mem_used ?? 0) * 1024 * 1024)} / {formatBytes((metrics?.mem_total ?? 0) * 1024 * 1024)}
-            </span>
+            <span className="flex items-center gap-1.5 text-xs font-medium text-muted"><MemoryStick size={14} className="text-muted"/>内存</span>
+            <div className="text-right">
+              <span className="text-sm font-medium tnum">
+                {formatBytes((metrics?.mem_used ?? 0) * 1024 * 1024)} / {formatBytes((metrics?.mem_total ?? 0) * 1024 * 1024)}
+              </span>
+              {pod?.mem != null && <p className="text-meta text-muted">{formatBytes(pod.mem)}</p>}
+            </div>
           </div>
           <Progress value={metrics?.mem_percent ?? 0} size="lg" color={metrics?.mem_percent > 90 ? 'bad' : 'warn'} showLabel />
         </Card>
@@ -103,15 +109,6 @@ export function MonitorTab({ metrics, history, pod }: { metrics: any; history: a
 
       {/* Events */}
       <EventsCard podName={pod?.name} />
-
-      {pod?.lifecycle?.phase && (
-        <Card padding="md">
-          <div className="flex items-center gap-2 text-sm">
-            <span className="text-muted">阶段:</span>
-            <Badge variant="accent">{pod.lifecycle.phase}</Badge>
-          </div>
-        </Card>
-      )}
     </div>
   )
 }

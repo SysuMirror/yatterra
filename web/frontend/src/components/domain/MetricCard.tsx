@@ -51,9 +51,14 @@ export function MetricCard({ icon, label, value, suffix = '', percent, color, sp
 
   if (size === 'sm') {
     return (
-      <div className={cn('flex items-baseline justify-between gap-2 rounded-xs border border-line bg-surface-2 p-2', className)}>
-        <span className="text-meta truncate text-muted">{label}</span>
-        <span className="text-num font-mono tnum">{displayValue}{suffix}</span>
+      <div className={cn('flex items-center justify-between gap-2 rounded-xs border border-line bg-surface-2 p-2', className)}>
+        <div className="flex items-center gap-1.5 min-w-0">
+          {icon && <span className="text-muted flex-shrink-0 flex items-center">{icon}</span>}
+          <span className="text-meta truncate text-muted">{label}</span>
+        </div>
+        <span className={cn('text-num font-mono tnum flex-shrink-0', percent != null ? valueTone[tone] : undefined)}>
+          {displayValue}{suffix}
+        </span>
       </div>
     )
   }

@@ -161,7 +161,7 @@ export function DataTable<T>({
       (isMobileViewport || (Number.isFinite(containerWidth) && containerWidth < mobileBreakpoint) || (overflows && migrated)))
 
   if (!data.length) {
-    return empty ? <div className="py-12">{empty}</div> : null
+    return empty ? <div className="py-2">{empty}</div> : null
   }
 
   const cellPad = density === 'compact' ? 'px-2 py-1.5' : 'px-3 py-2.5'

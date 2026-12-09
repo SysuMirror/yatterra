@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { User, Plus, Trash2, Key, Copy, Search, ShieldCheck, AlertTriangle } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
@@ -118,6 +118,13 @@ export default function Users() {
   // 折叠默认态下的可见用户行(纯前端 slice,不删数据,点「展开全部」恢复)
   const [rowsExpanded, setRowsExpanded] = useState(false)
   const USERS_LIMIT = 20
+
+  // 详情 rail 默认选中: 数据到位且未手动取消选择时, 默认聚焦首个用户
+  useEffect(() => {
+    if (canManage && !selectedUser && users.length) {
+      setSelectedUser(users[0].username ?? users[0].user)
+    }
+  }, [users, selectedUser, canManage])
   const visibleUsers = rowsExpanded ? shownUsers : shownUsers.slice(0, USERS_LIMIT)
 
   return (
@@ -136,10 +143,10 @@ export default function Users() {
         <>
           {!canManage && (
             <EmptyState
-              icon={<ShieldCheck size={20} />}
+              icon={<ShieldCheck size={16} />}
               title="无权限查看系统用户"
               description="需要 admin.users 权限。你仍可在下方管理自己的 API Token。"
-              className="glass-card p-4 py-10"
+              className="glass-card p-4 py-6"
             />
           )}
 
@@ -216,7 +223,7 @@ export default function Users() {
                   isRowActive={(r: any) => (r.username || r.user) === selectedUser}
                   empty={
                     <EmptyState
-                      icon={<User size={22} />}
+                      icon={<User size={16} />}
                       title="还没有用户"
                       action={canManage ? <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建用户</Button> : undefined}
                     />
@@ -261,9 +268,10 @@ export default function Users() {
                   </div>
                 ) : (
                   <EmptyState
-                    icon={<User size={20} />}
+                    icon={<User size={16} />}
                     title="未选择用户"
-                    className="py-10"
+                    description="点击左侧列表查看详情"
+                    className="py-6"
                   />
                 )}
               </div>

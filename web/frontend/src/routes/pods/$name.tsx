@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Terminal as TermIcon, Activity, Key, KeyRound, BookOpen, ChevronDown, ChevronRight, Rocket, Users, Settings, Play, Square, RotateCw, ArrowLeft, FolderOpen, Plus, Trash2, ScrollText, Link2, Lock, Globe, Code2, Gauge } from 'lucide-react'
+import { Terminal as TermIcon, Activity, Key, KeyRound, BookOpen, ChevronDown, ChevronRight, Rocket, Users, Settings, Play, Square, RotateCw, ArrowLeft, FolderOpen, Plus, Trash2, ScrollText, Link2, Lock, Globe, Code2, Gauge, Cpu, MemoryStick, Monitor, HardDrive } from 'lucide-react'
 import { Tabs } from '@/components/ui/Tabs'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -253,6 +253,7 @@ export default function PodDetail() {
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <NodeTag node={pod?.node_effective ?? pod?.node} actual={pod?.node_actual} pinned={pod?.pinned} />
+                {pod?.lifecycle?.phase && <Badge variant="accent" dot>{pod.lifecycle.phase}</Badge>}
                 {pod?.my_role_for_display && (
                   <Badge variant="default">
                     {pod.my_role_for_display === 'owner' ? '负责人'
@@ -270,10 +271,10 @@ export default function PodDetail() {
           <div className="glass-card p-3">
             <p className="text-sm font-medium mb-2">资源</p>
             <div className="grid grid-cols-2 gap-2">
-              <MetricCard size="sm" label="CPU" value={pod?.cpu ?? '—'} suffix="核" />
-              <MetricCard size="sm" label="内存" value={pod?.mem ?? '—'} suffix="GB" />
-              <MetricCard size="sm" label="GPU" value={(pod?.gpus ?? []).length} suffix="卡" />
-              <MetricCard size="sm" label="存储" value={pod?.storage ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<Cpu size={13} />} label="CPU" value={pod?.cpu ?? '—'} suffix="核" />
+              <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存" value={pod?.mem ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<Monitor size={13} />} label="GPU" value={(pod?.gpus ?? []).length} suffix="卡" />
+              <MetricCard size="sm" icon={<HardDrive size={13} />} label="存储" value={pod?.storage ?? '—'} suffix="GB" />
             </div>
           </div>
           </>
