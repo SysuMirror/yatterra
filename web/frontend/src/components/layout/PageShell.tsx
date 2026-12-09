@@ -15,7 +15,7 @@ interface PageShellProps {
 }
 
 /**
- * 页面统一外壳:收口 content-max(--content-max:1200px,1440 视口内容 1140 无变化)
+ * 页面统一外壳:收口 content-max(阶梯 1360/1640/2160, 1440 视口内容 ~1180 满占)
  * 与四原型 grid(HUB/LIST/DETAIL/REPORT)。≥1024 起分栏,<1024 一切 grid 回单列,
  * <768 完全不写容器改动。所有 grid 子容器 min-w-0 由本组件保证。
  */

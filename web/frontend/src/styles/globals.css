@@ -64,7 +64,7 @@
   --topbar-h: calc(48px + env(safe-area-inset-top, 0px));
   --sidebar-w: 220px;
   --sidebar-collapsed-w: 56px;
-  --content-max: 1200px; /* 宽屏密度阶梯三档 1200/1440/1600; 与 tailwind.config.ts screens 3xl/4xl(1920/2560)同步, 改一处须同步另一处 */
+  --content-max: 1360px; /* 宽屏密度阶梯三档 1360/1640/2160 ≈ 各档主区 92-96% 占满留呼吸位; 与 tailwind.config.ts screens 3xl/4xl(1920/2560)同步, 改一处须同步另一处 */
   --mobile-tabbar-h: calc(56px + env(safe-area-inset-bottom, 0px));
 
   /* ── Stacking scale ──────────────────────────────────────────────
@@ -391,8 +391,8 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 
 /* ── 宽屏密度阶梯: 离散三档, 不用 clamp(1440~1920 间不产生密度渐变漂移)。
    1200 = :root 默认(1024~1919); 1920 起 1440; 2560 起 1600。 ── */
-@media (min-width: 1920px) { :root { --content-max: 1440px; } }
-@media (min-width: 2560px) { :root { --content-max: 1600px; } }
+@media (min-width: 1920px) { :root { --content-max: 1640px; } }
+@media (min-width: 2560px) { :root { --content-max: 2160px; } }
 
 /* ── Mobile: tighten page gutters so content keeps breathing room ── */
 @media (max-width: 640px) {
