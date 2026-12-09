@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, useEffect } from 'react'
-import { useParams, useNavigate } from 'react-router'
+import { Link, useParams, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Terminal as TermIcon, Activity, Key, KeyRound, BookOpen, ChevronDown, ChevronRight, Rocket, Users, Settings, Play, Square, RotateCw, ArrowLeft, FolderOpen, Plus, Trash2, ScrollText, Link2, Lock, Globe, Code2, Gauge, Cpu, MemoryStick, Monitor, HardDrive } from 'lucide-react'
@@ -109,6 +109,16 @@ export default function PodDetail() {
     enabled: !!name && activeTab === 'monitor',
     refetchInterval: 30_000,
   })
+
+  // 侧栏事件摘要 —— 与 MonitorTab 内 EventsCard 同源但只取计数+最新一条
+  const { data: eventsData } = useQuery<{ events: any[] }>({
+    queryKey: ['pod-events', name],
+    queryFn: () => api.get(`/pods/${name}/events`),
+    enabled: !!name && !!pod,
+    refetchInterval: 30_000,
+  })
+  const eventsCount = eventsData?.events?.length ?? 0
+  const lastEvent = eventsData?.events?.[0]
 
 
 
@@ -243,7 +253,7 @@ export default function PodDetail() {
         )}
         rail={(
           <>
-          {/* 身份卡 */}
+          {/* 身份卡 —— 常驻可读信息 */}
           <div className="glass-card p-3">
             <p className="text-sm font-medium mb-2">Pod</p>
             <div className="flex flex-col gap-2">
@@ -267,19 +277,44 @@ export default function PodDetail() {
               </p>
             </div>
           </div>
-          {/* 关键资源数字 */}
-          <div className="glass-card @container p-3">
-            <p className="text-sm font-medium mb-2">资源</p>
+
+          {/* 规格 + 实时用量合并: 与主栏(图表/历史/GPU明细/事件全文)互补不重复 */}
+          <div className="glass-card @container p-3 flex flex-col gap-2">
+            <p className="text-sm font-medium">资源</p>
             <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
-              <MetricCard size="sm" icon={<Cpu size={13} />} label="CPU" value={pod?.cpu ?? '—'} suffix="核" />
-              <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存" value={pod?.mem ?? '—'} suffix="GB" />
-              <MetricCard size="sm" icon={<Monitor size={13} />} label="GPU" value={(pod?.gpus ?? []).length} suffix="卡" />
-              <MetricCard size="sm" icon={<HardDrive size={13} />} label="存储" value={pod?.storage ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<Cpu size={13} />} label="CPU 规格" value={pod?.cpu ?? '—'} suffix="核" />
+              <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存规格" value={pod?.mem ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<Monitor size={13} />} label="GPU 规格" value={(pod?.gpus ?? []).length} suffix="卡" />
+              <MetricCard size="sm" icon={<HardDrive size={13} />} label="存储规格" value={pod?.storage ?? '—'} suffix="GB" />
             </div>
+            {metrics && (
+              <>
+                <p className="text-sm font-medium mt-1">实时用量</p>
+                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
+                  <MetricCard size="sm" icon={<Activity size={13} />} label="CPU" value={(metrics?.cpu_percent ?? 0).toFixed(1)} suffix="%" percent={metrics?.cpu_percent} />
+                  <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存" value={metrics?.mem_percent ?? 0} suffix="%" percent={metrics?.mem_percent} />
+                  {(metrics?.gpus ?? []).slice(0, 4).map((g: any) => (
+                    <MetricCard key={g.index} size="sm" icon={<Monitor size={13} />} label={`GPU ${g.index} · ${g.temp}°C`} value={g.util ?? 0} suffix="%" percent={g.util} />
+                  ))}
+                </div>
+              </>
+            )}
           </div>
+
+          {/* 事件摘要 —— 主栏 EventsCard 的浓缩版(仅计数与最近一条) */}
+          {eventsCount > 0 && (
+            <Link to={`/pods/${name}?tab=monitor#events`} className="glass-card p-3 flex flex-col gap-1.5 group">
+              <p className="text-sm font-medium flex items-center gap-2">最近事件
+                <Badge variant="muted">{eventsCount}</Badge>
+              </p>
+              {lastEvent && (
+                <p className="text-xs text-muted line-clamp-2">{lastEvent.type ? `[${lastEvent.type}] ` : ''}{lastEvent.message ?? lastEvent.note ?? ''}</p>
+              )}
+              <span className="text-xs text-accent-link group-hover:underline">查看全部 →</span>
+            </Link>
+          )}
           </>
-        )}
-      />
+        )}      />
     </>
   )
 }
