@@ -98,7 +98,6 @@ export default function InfraHost() {
     return (
       <>
         <InfraNav />
-        <HostTabRow tab={tab} setParams={setParams} machine={machine} />
         <FleetCompare />
       </>
     )
@@ -112,7 +111,6 @@ export default function InfraHost() {
     return (
       <>
         <InfraNav />
-        <HostTabRow tab={tab} setParams={setParams} machine={machine} />
         <PageShell
           archetype="detail"
           header={
@@ -197,7 +195,6 @@ export default function InfraHost() {
   return (
     <>
       <InfraNav />
-      <HostTabRow tab={tab} setParams={setParams} machine={machine} />
       <PageShell
         archetype="detail"
         header={
@@ -407,38 +404,6 @@ export default function InfraHost() {
 }
 
 /** 机器 / 对比 标签切换(?tab=fleet 驱动, 原 query 只增不减)。 */
-function HostTabRow({ tab, setParams, machine }: { tab: string | null; setParams: SetURLSearchParams; machine: string }) {
-  const items = [
-    { key: 'host', label: '机器', active: tab !== 'fleet' },
-    { key: 'fleet', label: '对比', active: tab === 'fleet' },
-  ]
-  return (
-    <div data-ux="ux-host-tabs" className="mb-4 flex flex-wrap gap-1">
-      {items.map((item) => (
-        <button
-          key={item.key}
-          type="button"
-          aria-pressed={item.active}
-          onClick={() => {
-            setParams((prev) => {
-              const next = new URLSearchParams(prev)
-              if (item.key === 'fleet') {
-                next.set('tab', 'fleet')
-              } else {
-                next.delete('tab')
-                if (machine === 'local') next.delete('machine')
-              }
-              return next
-            }, { replace: true })
-          }}
-          className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs ${item.active ? 'bg-accent/15 text-accent font-medium' : 'text-muted hover:bg-black/[0.04]'}`}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
-  )
-}
 
 /* ── 机器对比(原 /infra/fleet 页, 迁入为 ?tab=fleet 标签) ── */
 

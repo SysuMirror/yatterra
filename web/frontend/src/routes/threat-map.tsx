@@ -237,6 +237,18 @@ export default function ThreatMap() {
         <PageAiAssistant page="threat-map" context={attacks.length > 0 ? `威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}\n攻击类型: ${[...new Set(attacks.map(a => a.pattern))].join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ts ?? ''} ${a.ip ?? '?'} (${a.country ?? '?'}/${a.city ?? '?'}) x${a.count ?? 0} ${a.pattern}${a.banned ? ' [已封禁]' : ''}`).join('\n')}` : '暂无威胁数据'} />
         <Select onboardingTarget="threat-window" value={timeWindow} onChange={setTimeWindow} options={WINDOWS} className="w-[110px]" />
       </PageHeader>
+      {/* ── Interactive AI insight ── */}
+      {!isLoading && attacks.length > 0 && (
+        <div data-onboarding-target="threat-insight" className="mb-5">
+        <AiInsightPanel
+          page="threat-map"
+          title="威胁态势洞察"
+          promptHint="请根据以下威胁数据生成安全洞察摘要，包括：主要威胁来源、攻击模式分析、封禁状态、安全建议。控制在 3-5 行以内。"
+          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} ${a.banned ? '[封禁]' : '[活跃]'}`).join('\n')}`}
+        />
+        </div>
+      )}
+
 
       {/* ── Error state ── */}
       {error && (
@@ -368,18 +380,6 @@ export default function ThreatMap() {
             </div>
           </div>
         </Card>
-      )}
-
-      {/* ── Interactive AI insight ── */}
-      {!isLoading && attacks.length > 0 && (
-        <div data-onboarding-target="threat-insight" className="mb-5">
-        <AiInsightPanel
-          page="threat-map"
-          title="威胁态势洞察"
-          promptHint="请根据以下威胁数据生成安全洞察摘要，包括：主要威胁来源、攻击模式分析、封禁状态、安全建议。控制在 3-5 行以内。"
-          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} ${a.banned ? '[封禁]' : '[活跃]'}`).join('\n')}`}
-        />
-        </div>
       )}
 
       {/* ── Threat events ── */}

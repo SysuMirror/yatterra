@@ -280,16 +280,16 @@ export default function Dashboard() {
             {/* 概览数字 —— rail 2 列小格 */}
             <div data-onboarding-target="dashboard-stats" className="glass-card @container p-3">
               {isLoading ? (
-                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3 @sm:grid-cols-3 @2xl:grid-cols-5">
                   {Array.from({ length: 5 }).map((_, i) => <SkeletonCard key={i} />)}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
-                  <MetricCard size="sm" icon={<Box size={13} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} suffix={d?.metrics.cores ? `/ ${d.metrics.cores}核` : undefined} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix={`%${d ? memCtx(d.metrics) : ''}`} percent={d?.metrics.mem} />
-                  <MetricCard size="sm" icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix={`%${d ? diskCtx(d.metrics) : ''}`} percent={d?.metrics.disk} />
-                  <MetricCard size="sm" icon={<Monitor size={13} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" />
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3 @sm:grid-cols-3 @2xl:grid-cols-5">
+                  <MetricCard icon={<Box size={15} />} label="运行 Pod" value={d?.pods.running ?? 0} suffix={`/ ${d?.pods.total ?? 0}`} percent={d?.pods.total ? (d.pods.running / d.pods.total) * 100 : undefined} />
+                  <MetricCard icon={statIcon(statMarks.cpu.icon)} label={statMarks.cpu.label} value={(d?.metrics.cpu ?? 0).toFixed(2)} suffix={d?.metrics.cores ? `/ ${d.metrics.cores}核` : undefined} percent={d?.metrics.cores ? ((d?.metrics.cpu ?? 0) / d.metrics.cores) * 100 : undefined} />
+                  <MetricCard icon={statIcon(statMarks.memory.icon)} label={statMarks.memory.label} value={Math.round(d?.metrics.mem ?? 0)} suffix={`%${d ? memCtx(d.metrics) : ''}`} percent={d?.metrics.mem} />
+                  <MetricCard icon={statIcon(statMarks.disk.icon)} label={d?.metrics.diskMount ? `磁盘峰值 ${d.metrics.diskMount}` : statMarks.disk.label} value={Math.round(d?.metrics.disk ?? 0)} suffix={`%${d ? diskCtx(d.metrics) : ''}`} percent={d?.metrics.disk} />
+                  <MetricCard icon={<Monitor size={15} />} label="加速器" value={d?.metrics.gpu ?? 0} suffix="块" percent={d?.gpuList?.length ? d.gpuList.reduce((s: number, g: any) => s + (g.util ?? 0), 0) / d.gpuList.length : undefined} />
                 </div>
               )}
             </div>

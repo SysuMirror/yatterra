@@ -16,13 +16,19 @@ const ITEMS: { to: string; label: string; perm?: string; end?: boolean; active?:
 export default function InfraNav() {
   const { hasPerm } = useAuth()
   const { search } = useLocation()
+  // 切 机器/对比 tab 时保留 machine 参数(替代已删除的 HostTabRow),
+  // 否则从远程机器详情点「机器」会被踢回本机。
+  const machine = new URLSearchParams(search).get('machine')
+  const keepMachine = machine && machine !== 'local' ? `?machine=${machine}` : ''
   const items = ITEMS.filter((item) => !item.perm || hasPerm(item.perm) || hasPerm('*'))
   return (
     <nav data-ux="ux-infra-nav" aria-label="基础设施" className="mb-4 flex flex-wrap gap-1" data-sticky="ux-infra-sticky">
       {items.map((item) => (
         <NavLink
           key={item.to}
-          to={item.to}
+          to={item.to === '/infra/host' ? '/infra/host' + keepMachine
+            : item.to === '/infra/host?tab=fleet' ? '/infra/host?tab=fleet' + (keepMachine ? `&machine=${machine}` : '')
+            : item.to}
           end={item.end}
           className={({ isActive }) => cn(
             'inline-flex items-center rounded-md px-2.5 py-1 text-xs',

@@ -29,27 +29,27 @@ export default function PageShell({ archetype, header, main, rail, className }: 
   let grid: React.ReactNode
   switch (archetype) {
     case 'hub-left':
-      // md:(768~1023)=窄桌面单列: 主列在前 rail 在后; lg:(1024+)恢复源序分栏; 3xl:(1920+) rail 340
+      // <1024 单列: rail 在前——洞察(各页 rail 首块)必须保持在页面顶部; lg 恢复源序分栏; 3xl:(1920+) rail 340
       grid = (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)] lg:items-start xl:grid-cols-[320px_minmax(0,1fr)] 3xl:grid-cols-[340px_minmax(0,1fr)]">
-          <PageRail className="md:order-2 lg:order-none">{rail}</PageRail>
-          <div className="flex min-w-0 flex-col gap-6 md:order-1 lg:order-none">{main}</div>
+          <PageRail className="lg:order-none">{rail}</PageRail>
+          <div className="flex min-w-0 flex-col gap-6 lg:order-none">{main}</div>
         </div>
       )
       break
     case 'hub-right':
       grid = (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start xl:grid-cols-[minmax(0,1fr)_320px] 3xl:grid-cols-[minmax(0,1fr)_340px]">
-          <PageRail className="md:order-2 lg:order-2">{rail}</PageRail>
-          <div className="flex min-w-0 flex-col gap-6 md:order-1 lg:order-1">{main}</div>
+          <PageRail className="lg:order-2">{rail}</PageRail>
+          <div className="flex min-w-0 flex-col gap-6 lg:order-1">{main}</div>
         </div>
       )
       break
     case 'detail':
       grid = (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start xl:grid-cols-[minmax(0,1fr)_320px] 3xl:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="flex min-w-0 flex-col gap-6 md:order-1 lg:order-none">{main}</div>
-          <PageRail className="md:order-2 lg:order-none">{rail}</PageRail>
+          <div className="flex min-w-0 flex-col gap-6 lg:order-none">{main}</div>
+          <PageRail className="order-first lg:order-none">{rail}</PageRail>
         </div>
       )
       break
