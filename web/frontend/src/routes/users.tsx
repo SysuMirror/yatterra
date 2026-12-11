@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { User, Plus, Trash2, Key, Copy, Search, ShieldCheck, AlertTriangle } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
@@ -60,6 +60,8 @@ export default function Users() {
     enabled: canManage,
     queryKey: ['users', search],
     queryFn: () => api.get<any>(`/users${search.trim() ? `?q=${encodeURIComponent(search.trim())}` : ''}`).then(d => ({ current: d.current ?? '', users: d.users ?? d })),
+    // 搜索换 key 时保留旧列表,避免输入过程中界面闪空
+    placeholderData: keepPreviousData,
   })
 
   const current = data?.current ?? ''

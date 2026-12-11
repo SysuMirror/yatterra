@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { api } from '@/api/client'
 
 /** 威胁地图默认统计窗口：ops 概览卡与 /threat-map 页保持同一口径。 */
@@ -51,6 +51,8 @@ export function useAuditQuery(opts: AuditQueryOpts = {}) {
       return api.get(`/audit?${params}`)
     },
     staleTime: 10_000,
+    // 搜索/筛选换 key 时保留旧数据,避免输入过程中界面闪空
+    placeholderData: keepPreviousData,
   })
 }
 

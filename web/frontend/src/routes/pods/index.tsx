@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuth } from '@/hooks/useAuth'
 import { useNavigate } from 'react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, LayoutGrid, Rows3, Box, AlertTriangle, Bot, Power, RotateCw, Trash2, Check } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
@@ -25,7 +25,7 @@ import { api } from '@/api/client'
 import type { PodLimits } from '@/api/pods'
 import { useToastStore } from '@/stores/toast'
 import { useIsDesktop, useMediaQuery } from '@/hooks/useMediaQuery'
-import { formatSpec, podStatusLabel } from '@/lib/format'
+import { formatSpec, podStatusLabel, sizeUnit } from '@/lib/format'
 import { podPiles } from '@/lib/podPiles'
 import { cn } from '@/lib/cn'
 
@@ -96,6 +96,9 @@ export default function PodList() {
       return api.get(`/pods?${params}`)
     },
     staleTime: 5_000,
+    // 搜索/筛选换 key 时保留旧 data,否则 isLoading 翻 true 会把 SearchBar
+    // 一起卸载,每敲一个字就丢焦点
+    placeholderData: keepPreviousData,
   })
 
   const pods = (data?.pods ?? []).slice().sort((a, b) =>
@@ -271,7 +274,7 @@ export default function PodList() {
                   <ViewBtn active={view === 'piles'} onClick={() => setView('piles')} label="按状态" icon={<Box size={14} />} />
                 </div>
               )}
-              <PageAiAssistant page="pod" context={pods.length > 0 ? `Pod 总数: ${pods.length}\n${pods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
+              <PageAiAssistant page="pod" context={pods.length > 0 ? `Pod 总数: ${pods.length}\n${pods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
               <Button data-onboarding-target="pods-create" onClick={() => setCreateOpen(true)}>
                 <Plus size={16} /> 创建 Pod
               </Button>
@@ -330,7 +333,7 @@ export default function PodList() {
               <AiInsightPanel
                 page="pod"
                 title="Pod 集群洞察"
-                context={`Pod 总数: ${pods.length}, 运行 ${pods.filter(p => p.status === 'Running').length}, 停止 ${pods.filter(p => p.status === 'Stopped').length}, 失败 ${pods.filter(p => p.status === 'Failed').length}\n${pods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${p.mem}GB GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
+                context={`Pod 总数: ${pods.length}, 运行 ${pods.filter(p => p.status === 'Running').length}, 停止 ${pods.filter(p => p.status === 'Stopped').length}, 失败 ${pods.filter(p => p.status === 'Failed').length}\n${pods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
               />
               </div>
             )}
