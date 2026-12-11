@@ -162,7 +162,7 @@ function StorageOverview({ keysCount }: { keysCount: number }) {
         <div className="glass-card p-4">
           <div className="flex items-center justify-between mb-3">
             <p className="text-sm font-medium">各桶容量分布</p>
-            <span className="text-xs text-muted">共 {buckets.length} 个桶 · 每 60s 刷新</span>
+            <span className="text-xs text-muted">共 {buckets.length} 个桶 · 写操作即时刷新 · 60s 兜底</span>
           </div>
           <div className="h-[220px]">
             <ResponsiveContainer width="100%" height="100%">
@@ -206,31 +206,31 @@ export default function InfraStorage() {
 
   const ensureMut = useMutation({
     mutationFn: () => api.post('/infra/storage/ensure'),
-    onSuccess: () => { toast({ type: 'success', message: '存储服务已初始化' }); qc.invalidateQueries({ queryKey: ['infra-storage'] }) },
+    onSuccess: () => { toast({ type: 'success', message: '存储服务已初始化' }); qc.invalidateQueries({ queryKey: ['infra-storage'] }); qc.invalidateQueries({ queryKey: ['infra-storage-stats'] }) },
     onError: (err: any) => { toast({ type: 'error', message: err?.message || '初始化存储失败' }) },
   })
 
   const createBucketMut = useMutation({
     mutationFn: (name: string) => api.post('/infra/storage/buckets', { name }),
-    onSuccess: () => { toast({ type: 'success', message: '桶已创建' }); setCreateOpen(false); qc.invalidateQueries({ queryKey: ['infra-storage'] }) },
+    onSuccess: () => { toast({ type: 'success', message: '桶已创建' }); setCreateOpen(false); qc.invalidateQueries({ queryKey: ['infra-storage'] }); qc.invalidateQueries({ queryKey: ['infra-storage-stats'] }) },
     onError: (err: any) => { toast({ type: 'error', message: err?.message || '创建桶失败' }) },
   })
 
   const createKeyMut = useMutation({
     mutationFn: (params: { label: string; bucket: string; perm: string }) => api.post('/infra/storage/keys', params),
-    onSuccess: () => { toast({ type: 'success', message: '密钥已创建' }); setKeyFormOpen(false); setKeyLabel(''); setKeyBucket(''); setKeyPerm('readwrite'); qc.invalidateQueries({ queryKey: ['infra-storage'] }) },
+    onSuccess: () => { toast({ type: 'success', message: '密钥已创建' }); setKeyFormOpen(false); setKeyLabel(''); setKeyBucket(''); setKeyPerm('readwrite'); qc.invalidateQueries({ queryKey: ['infra-storage'] }); qc.invalidateQueries({ queryKey: ['infra-storage-stats'] }) },
     onError: (err: any) => { toast({ type: 'error', message: err?.message || '创建密钥失败' }) },
   })
 
   const deleteBucketMut = useMutation({
     mutationFn: (name: string) => api.del(`/infra/storage/buckets/${name}`),
-    onSuccess: () => { toast({ type: 'success', message: '桶已删除' }); setDeleteBucketTarget(null); qc.invalidateQueries({ queryKey: ['infra-storage'] }) },
+    onSuccess: () => { toast({ type: 'success', message: '桶已删除' }); setDeleteBucketTarget(null); qc.invalidateQueries({ queryKey: ['infra-storage'] }); qc.invalidateQueries({ queryKey: ['infra-storage-stats'] }) },
     onError: (err: any) => { toast({ type: 'error', message: err?.message || '删除桶失败' }) },
   })
 
   const deleteKeyMut = useMutation({
     mutationFn: (id: string) => api.del(`/infra/storage/keys/${id}`),
-    onSuccess: () => { toast({ type: 'success', message: '密钥已删除' }); setDeleteKeyTarget(null); qc.invalidateQueries({ queryKey: ['infra-storage'] }) },
+    onSuccess: () => { toast({ type: 'success', message: '密钥已删除' }); setDeleteKeyTarget(null); qc.invalidateQueries({ queryKey: ['infra-storage'] }); qc.invalidateQueries({ queryKey: ['infra-storage-stats'] }) },
     onError: (err: any) => { toast({ type: 'error', message: err?.message || '删除密钥失败' }) },
   })
 

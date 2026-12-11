@@ -306,6 +306,7 @@ def infra_storage_ensure():
     audit.record("api_storage_ensure", detail=f"ok={ok}", actor=current_username() or "unknown")
     if not ok:
         return jsonify({"ok": False, "message": msg}), 500
+    _invalidate_storage_stats()
     return jsonify({"ok": True, "message": msg})
 
 
@@ -320,6 +321,7 @@ def infra_storage_bucket_create():
     try:
         minio_mod.make_bucket(name)
         audit.record("api_bucket_add", detail=name, actor=current_username() or "unknown")
+        _invalidate_storage_stats()
         return jsonify({"ok": True}), 201
     except Exception as e:
         raise bad_request(str(e))
@@ -333,6 +335,7 @@ def infra_storage_bucket_delete(name):
     try:
         minio_mod.remove_bucket(name, force=force)
         audit.record("api_bucket_delete", detail=name, actor=current_username() or "unknown")
+        _invalidate_storage_stats()
         return jsonify({"ok": True})
     except Exception as e:
         raise bad_request(str(e))
@@ -401,6 +404,7 @@ def infra_storage_object_delete(name):
         minio_mod.remove_object(name, key)
         audit.record("api_object_delete", detail=f"{name}/{key}",
                      actor=current_username() or "unknown")
+        _invalidate_storage_stats()
         return jsonify({"ok": True})
     except Exception as e:
         raise bad_request(str(e))
@@ -411,8 +415,8 @@ def infra_storage_object_delete(name):
 def infra_storage_stats():
     """Per-bucket object count + total size, for the storage overview chart.
 
-    bucket_stats() walks every bucket recursively, so the result is cached
-    (kvcache falls back to direct compute when Redis is unavailable).
+    定时+触发器: TTL 60s 兜底覆盖 pod 直传等平台外的写入;平台内的写操作
+    (建/删桶、删对象、初始化)则即时失效缓存,读到的永远是新鲜数据。
     """
     def _compute():
         if not minio_mod.status().get("ready"):
@@ -420,6 +424,11 @@ def infra_storage_stats():
         return {"ready": True, "buckets": minio_mod.bucket_stats() or []}
 
     return jsonify(kvcache.get_or_compute("infra:storage-stats", _compute, ttl=60))
+
+
+def _invalidate_storage_stats():
+    """Trigger: platform-side storage writes drop the stats cache immediately."""
+    kvcache.delete("infra:storage-stats")
 
 
 @infra_bp.route("/storage/keys", methods=["POST"])
@@ -434,6 +443,7 @@ def infra_storage_key_create():
         rec = minio_mod.add_key(label, bucket, perm)
         audit.record("api_key_add", detail=f"{label} bucket={bucket} perm={perm}",
                      actor=current_username() or "unknown")
+        _invalidate_storage_stats()
         return jsonify({"ok": True, "key": rec}), 201
     except Exception as e:
         raise bad_request(str(e))
@@ -446,6 +456,7 @@ def infra_storage_key_delete(kid):
     try:
         minio_mod.remove_key(kid)
         audit.record("api_key_delete", detail=kid, actor=current_username() or "unknown")
+        _invalidate_storage_stats()
         return jsonify({"ok": True})
     except Exception as e:
         raise bad_request(str(e))
