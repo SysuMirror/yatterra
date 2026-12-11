@@ -185,6 +185,26 @@ def delete(key):
             pass
 
 
+def drain_list(key):
+    """Atomically drain a Redis list (LLEN + DEL); returns entry count.
+
+    Event-notification trigger plumbing: MinIO RPUSHes object events to
+    ``yt:minio-events`` (pod 直传等平台外写入); readers drain the list to
+    detect them. Returns 0 when Redis is unavailable.
+    """
+    r = _get_redis()
+    if r is None:
+        return 0
+    try:
+        pipe = r.pipeline()
+        pipe.llen(_PREFIX + key)
+        pipe.delete(_PREFIX + key)
+        n, _ = pipe.execute()
+        return int(n or 0)
+    except Exception:
+        return 0
+
+
 def get_or_compute(key, compute_fn, ttl=10):
     """Cache-aside: return cached value or compute, store, and return it.
 

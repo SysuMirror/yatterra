@@ -415,14 +415,18 @@ def infra_storage_object_delete(name):
 def infra_storage_stats():
     """Per-bucket object count + total size, for the storage overview chart.
 
-    定时+触发器: TTL 60s 兜底覆盖 pod 直传等平台外的写入;平台内的写操作
-    (建/删桶、删对象、初始化)则即时失效缓存,读到的永远是新鲜数据。
+    定时+触发器: TTL 60s 兜底;平台内写操作即时失效缓存;pod 直传等平台外
+    写入由 MinIO 事件通知(RPUSH 到 yt:minio-events)感知——读到未消费事件
+    即重算。三层保证读到的永远是新鲜数据。
     """
     def _compute():
         if not minio_mod.status().get("ready"):
             return {"ready": False, "buckets": []}
         return {"ready": True, "buckets": minio_mod.bucket_stats() or []}
 
+    # 触发臂: MinIO 对象事件(pod 直传/删除)→ Redis 列表,drain 到即失效重算
+    if kvcache.drain_list("minio-events") > 0:
+        kvcache.delete("infra:storage-stats")
     return jsonify(kvcache.get_or_compute("infra:storage-stats", _compute, ttl=60))
 
 

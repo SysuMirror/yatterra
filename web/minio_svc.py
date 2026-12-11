@@ -18,6 +18,8 @@ import siteconf
 
 NS = siteconf.INFRA_NS
 IMAGE = "minio/minio:latest"
+# 数据 hostPath 在本机,必须钉在 infra 节点(与 clickhouse_svc 同款)
+INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
 CONF_FILE = siteconf.path("minio.conf")
 DATA_HOSTPATH = siteconf.MINIO_DATA_ROOT
 CONSOLE_NODEPORT = 30091
@@ -103,6 +105,8 @@ spec:
       labels:
         app: minio
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: minio
         image: {IMAGE}
@@ -119,6 +123,23 @@ spec:
             secretKeyRef:
               name: minio-creds
               key: MINIO_ROOT_PASSWORD
+        # 对象事件通知 → Redis: pod 直传/删除也推事件(RPUSH 到 yt:minio-events),
+        # 平台 stats 读端据此即时失效缓存(定时+触发器的触发臂)
+        - name: MINIO_NOTIFY_REDIS_ENABLE_primary
+          value: "on"
+        - name: MINIO_NOTIFY_REDIS_ADDRESS_primary
+          value: redis.{NS}.svc.cluster.local:6379
+        - name: MINIO_NOTIFY_REDIS_KEY_primary
+          value: yt:minio-events
+        - name: MINIO_NOTIFY_REDIS_FORMAT_primary
+          value: access
+        - name: MINIO_NOTIFY_REDIS_QUEUE_DIR_primary
+          value: /data/.notify-queue
+        - name: MINIO_NOTIFY_REDIS_PASSWORD_primary
+          valueFrom:
+            secretKeyRef:
+              name: db-creds
+              key: REDIS_PASSWORD
         ports:
         - containerPort: {API_PORT}
         volumeMounts:
@@ -171,6 +192,8 @@ def ensure():
     creds = _ensure_conf()
     apply_manifest(creds)
     ready = _wait_ready()
+    if ready:
+        sync_bucket_events()
     # wire frpc public console
     try:
         import groups
@@ -252,6 +275,33 @@ def bucket_stats():
             pass  # 单桶失败不影响其余桶的统计
         out.append({"name": b.name, "objects": count, "bytes": size})
     return sorted(out, key=lambda x: -x["bytes"])
+
+
+def sync_bucket_events():
+    """Subscribe every bucket to the redis notification target.
+
+    MinIO only emits events for buckets with a matching notification config,
+    so this must run after deploy and after each new bucket is created.
+    Idempotent — safe to re-run.
+    """
+    c = _client()
+    if not c:
+        return False
+    from minio.notificationconfig import NotificationConfig, QueueConfig
+    cfg = NotificationConfig(
+        queue_config_list=[QueueConfig(
+            ["s3:ObjectCreated:*", "s3:ObjectRemoved:*"],
+            config_id="platform-stats",
+            queue="arn:minio:sqs::primary:redis",
+        )],
+    )
+    ok = True
+    for b in c.list_buckets():
+        try:
+            c.set_bucket_notification(b.name, cfg)
+        except Exception:
+            ok = False  # 单桶失败不影响其余桶
+    return ok
 
 
 # --- object browsing (prefix-wise, like a filesystem) ---
@@ -343,6 +393,7 @@ def make_bucket(name):
         c.make_bucket(name)
     except S3Error as e:
         raise RuntimeError(f"建桶失败: {e}")
+    sync_bucket_events()
 
 
 def remove_bucket(name, force=False):
