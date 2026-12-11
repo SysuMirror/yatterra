@@ -406,6 +406,22 @@ def infra_storage_object_delete(name):
         raise bad_request(str(e))
 
 
+@infra_bp.route("/storage/stats", methods=["GET"])
+@require_auth("infra.storage.read")
+def infra_storage_stats():
+    """Per-bucket object count + total size, for the storage overview chart.
+
+    bucket_stats() walks every bucket recursively, so the result is cached
+    (kvcache falls back to direct compute when Redis is unavailable).
+    """
+    def _compute():
+        if not minio_mod.status().get("ready"):
+            return {"ready": False, "buckets": []}
+        return {"ready": True, "buckets": minio_mod.bucket_stats() or []}
+
+    return jsonify(kvcache.get_or_compute("infra:storage-stats", _compute, ttl=60))
+
+
 @infra_bp.route("/storage/keys", methods=["POST"])
 @require_auth("infra.storage")
 def infra_storage_key_create():

@@ -230,6 +230,30 @@ def bucket_exists(name):
         return False
 
 
+def bucket_stats():
+    """Per-bucket object count + total size in bytes, largest first.
+
+    Walks every bucket recursively — potentially slow on huge buckets, so
+    callers should cache (kvcache) the result.
+    """
+    c = _client()
+    if not c:
+        return None
+    out = []
+    for b in c.list_buckets():
+        count, size = 0, 0
+        try:
+            for o in c.list_objects(b.name, recursive=True):
+                if o.object_name.endswith("/"):
+                    continue
+                count += 1
+                size += o.size or 0
+        except Exception:
+            pass  # 单桶失败不影响其余桶的统计
+        out.append({"name": b.name, "objects": count, "bytes": size})
+    return sorted(out, key=lambda x: -x["bytes"])
+
+
 # --- object browsing (prefix-wise, like a filesystem) ---
 def _norm_prefix(prefix):
     p = (prefix or "").lstrip("/")

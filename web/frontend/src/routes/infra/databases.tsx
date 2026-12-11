@@ -23,6 +23,10 @@ import InfraNav from '@/components/infra/InfraNav'
 import { useToastStore } from '@/stores/toast'
 import { useAuthStore } from '@/stores/auth'
 import { PUBLIC_HOST } from '@/lib/site'
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
+import { MetricCard } from '@/components/domain/MetricCard'
+import { useThemeStore } from '@/stores/theme'
+import { chartTooltip, axisTick, gridStroke, seriesColor } from '@/lib/chartColors'
 
 const SERVICE_PORTS: Record<string, number> = { mysql: 3306, redis: 6379, qdrant: 6333, postgres: 5432, clickhouse: 8123, kafka: 9092 }
 const NS = 'platform-infra'
@@ -223,6 +227,12 @@ export default function InfraDatabases() {
       credsByService[svc].push(c)
     }
   }
+  const dark = useThemeStore((s) => s.dark)
+  const readyCount = dbServices.filter((s) => mergedData?.status?.[s]?.ready).length
+  const pendingCount = dbServices.filter((s) => mergedData?.status?.[s]?.deployed && !mergedData?.status?.[s]?.ready).length
+  const credsChartData = Object.entries(credsByService)
+    .map(([svc, list]) => ({ label: svc, creds: list.length }))
+    .sort((a, b) => b.creds - a.creds)
 
   return (
     <>
@@ -264,6 +274,37 @@ export default function InfraDatabases() {
           className="h-8 w-full max-w-xs rounded-xs border border-line-strong bg-transparent px-2 text-xs"
         />
       </FilterBar>
+
+      {/* 服务概览: 状态指标卡 + 凭证按服务分布 */}
+      {!isLoading && mergedData && (
+        <div data-onboarding-target="db-overview" className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <MetricCard icon={<Database size={15} className="text-muted" />} label="运行中服务" value={readyCount} suffix={`/ ${dbServices.length}`} color={readyCount === dbServices.length ? 'ok' : readyCount > 0 ? 'warn' : 'bad'} />
+            <MetricCard icon={<Database size={15} className="text-muted" />} label="未部署" value={dbServices.length - readyCount - pendingCount} suffix="个" />
+            <MetricCard icon={<Shield size={15} className="text-muted" />} label="凭证总数" value={mergedData.creds?.length ?? 0} suffix="个" />
+            <MetricCard icon={<Shield size={15} className="text-muted" />} label="已接入服务" value={Object.keys(credsByService).length} suffix="种" />
+          </div>
+          {Object.keys(credsByService).length > 0 && (
+            <div className="glass-card p-4">
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-sm font-medium">凭证按服务分布</p>
+                <span className="text-xs text-muted">共 {mergedData.creds?.length ?? 0} 个凭证</span>
+              </div>
+              <div className="h-[200px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={credsChartData} margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+                    <CartesianGrid stroke={gridStroke(dark)} vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} minTickGap={12} />
+                    <YAxis tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={36} allowDecimals={false} />
+                    <Tooltip {...chartTooltip(dark)} formatter={(v: any) => [`${v} 个`, '凭证']} />
+                    <Bar dataKey="creds" name="凭证" fill={seriesColor(dark, 0)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Service Status */}
       <div data-onboarding-target="db-status" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">

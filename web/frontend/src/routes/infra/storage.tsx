@@ -22,6 +22,11 @@ import InfraNav from '@/components/infra/InfraNav'
 import { useToastStore } from '@/stores/toast'
 import { useAuth } from '@/hooks/useAuth'
 import { useState } from 'react'
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
+import { MetricCard } from '@/components/domain/MetricCard'
+import { useThemeStore } from '@/stores/theme'
+import { chartTooltip, axisTick, gridStroke, seriesColor } from '@/lib/chartColors'
+import { formatBytes } from '@/lib/format'
 
 function MaskedSecret({ value }: { value: string }) {
   const [revealed, setRevealed] = useState(false)
@@ -123,6 +128,57 @@ function BucketBrowser({ bucket, onClose }: { bucket: string; onClose: () => voi
         />
       )}
     </Dialog>
+  )
+}
+
+/** 存储概览: 指标卡 + 各桶容量条形图。数据来自 /infra/storage/stats(60s 缓存)。 */
+function StorageOverview({ keysCount }: { keysCount: number }) {
+  const dark = useThemeStore((s) => s.dark)
+  const { data: stats } = useQuery<any>({
+    queryKey: ['infra-storage-stats'],
+    queryFn: () => api.get('/infra/storage/stats').catch(() => null),
+    staleTime: 60_000,
+  })
+  const buckets: { name: string; objects: number; bytes: number }[] = stats?.buckets ?? []
+  const totalObjects = buckets.reduce((s, b) => s + b.objects, 0)
+  const totalBytes = buckets.reduce((s, b) => s + b.bytes, 0)
+  // 条形图最多展示 8 个桶,其余折叠为「其他」
+  const MAX_BARS = 8
+  const chartData = buckets.slice(0, MAX_BARS).map((b) => ({ label: b.name, bytes: b.bytes }))
+  const rest = buckets.slice(MAX_BARS)
+  if (rest.length) {
+    chartData.push({ label: `其他 ${rest.length} 桶`, bytes: rest.reduce((s, b) => s + b.bytes, 0) })
+  }
+
+  return (
+    <div className="space-y-4">
+      <div data-onboarding-target="storage-overview" className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <MetricCard icon={<FolderOpen size={15} className="text-muted" />} label="存储桶" value={buckets.length} suffix="个" />
+        <MetricCard icon={<HardDrive size={15} className="text-muted" />} label="总大小" value={formatBytes(totalBytes)} />
+        <MetricCard icon={<FolderOpen size={15} className="text-muted" />} label="对象总数" value={totalObjects} suffix="个" />
+        <MetricCard icon={<Key size={15} className="text-muted" />} label="访问密钥" value={keysCount} suffix="个" />
+      </div>
+      {chartData.length > 0 && (
+        <div className="glass-card p-4">
+          <div className="flex items-center justify-between mb-3">
+            <p className="text-sm font-medium">各桶容量分布</p>
+            <span className="text-xs text-muted">共 {buckets.length} 个桶 · 每 60s 刷新</span>
+          </div>
+          <div className="h-[220px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={chartData} margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke={gridStroke(dark)} vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} minTickGap={12} />
+                <YAxis tick={{ fontSize: 10, fill: axisTick(dark) }} tickLine={false} axisLine={false} width={64}
+                  tickFormatter={(v: any) => formatBytes(Number(v), 0)} />
+                <Tooltip {...chartTooltip(dark)} formatter={(v: any) => [formatBytes(Number(v)), '大小']} />
+                <Bar dataKey="bytes" name="大小" fill={seriesColor(dark, 0)} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -233,6 +289,9 @@ export default function InfraStorage() {
           </Badge>
         </div>
       )}
+
+      {/* 存储概览: 桶容量/对象分布 */}
+      {data?.status?.ready && <StorageOverview keysCount={(data?.keys ?? []).length} />}
 
       {/* In-cluster Endpoint */}
       {data?.status?.deployed && (
