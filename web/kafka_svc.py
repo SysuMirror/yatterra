@@ -23,6 +23,8 @@ NS = siteconf.INFRA_NS
 IMAGE = "apache/kafka:latest"
 CREDS_FILE = siteconf.path("kafka_creds.json")
 DATA_ROOT = siteconf.DB_DATA_ROOT
+# 数据 hostPath 在 infra 节点本机,必须钉住防止调度走(与 clickhouse/minio 同款)
+INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
 KAFKA_PORT = 9092
 KAFKA_SERVICE_NAME = "kafka"
 BIN = "/opt/kafka/bin"
@@ -55,6 +57,8 @@ spec:
       labels:
         app: {KAFKA_SERVICE_NAME}
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: kafka
         image: {IMAGE}

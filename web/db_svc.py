@@ -31,6 +31,8 @@ CONF_FILE = siteconf.path("db.conf")
 CREDS_FILE = siteconf.path("db_creds.json")
 
 DATA_ROOT = siteconf.DB_DATA_ROOT
+# 数据 hostPath 在 infra 节点本机,必须钉住防止调度走(与 clickhouse/minio 同款)
+INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
 MYSQL_IMAGE = "mysql:8.0"
 REDIS_IMAGE = "redis:7-alpine"
 QDRANT_IMAGE = "qdrant/qdrant:latest"
@@ -136,6 +138,8 @@ spec:
       labels:
         app: mysql
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: mysql
         image: {MYSQL_IMAGE}
@@ -193,6 +197,8 @@ spec:
       labels:
         app: redis
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: redis
         image: {REDIS_IMAGE}
@@ -251,6 +257,8 @@ spec:
       labels:
         app: qdrant
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: qdrant
         image: {QDRANT_IMAGE}
@@ -314,6 +322,8 @@ spec:
       labels:
         app: postgres
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {INFRA_NODE}
       containers:
       - name: postgres
         image: {POSTGRES_IMAGE}
