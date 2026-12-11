@@ -104,15 +104,17 @@ def classify(tool, args, runner):
     # 旧逻辑只拦 _WRITE_CMD_RE 里的"已知高危写命令"(黑名单), 等价改写可绕过。
     # 现策略:只有命中 agent 只读白名单(_ops_safe)的单条命令直接放行, 其余一切
     # 一律转人工审批(默认拒绝)。命中 denylist 的由 agent 立即拒绝, 不入队。
+    # pod runner(2026-12 起)同样纳入管线:组内资源放行, 全局资源/提权默认挡,
+    # 规则覆盖不了的交 cmd_policy 的 LLM 兜底(见 gate())。
     if tool == "run":
         if runner == "pod":
-            return None  # 容器内(cloud 自己的环境)不拦——构建/编程 agent 需要自由执行
+            return _pod_scope_reason(tool, args)
         return _host_cmd_reason(args.get("command", "") or "", "宿主机 root")
     if tool == "run_remote":
         return _host_cmd_reason(args.get("command", "") or "", "远程主机")
     if tool in ("write_file", "edit_file"):
         if runner == "pod":
-            return None  # build agent 在容器内改自己的代码,不拦
+            return _pod_scope_reason(tool, args)
         path = (args.get("path") or "").strip()
         if _host_path_denied(path):
             return None  # 已被宿主机路径护栏立即拒绝,无需排队
@@ -163,6 +165,23 @@ def _host_path_denied(path):
 def _cmd_brief(cmd):
     c = " ".join((cmd or "").split())
     return c[:120] + ("…" if len(c) > 120 else "")
+
+
+def _pod_scope_reason(tool, args):
+    """pod runner 动作的范围判定(classify 用)。组内放行,其余给理由进管线。
+
+    硬 deny 由 agent._exec_tool 的 cmd_policy.pod_gate 先行拦截;这里把
+    deny/unknown 都返回理由,交给 gate() 的 cmd_policy.decide 落记录裁决,
+    保证自动拒绝也留痕。
+    """
+    try:
+        import cmd_policy
+        d, reason = cmd_policy.pod_scope_decision(tool, args or {}, None)
+        if d == "allow":
+            return None
+        return reason or f"pod 动作需评审({tool})"
+    except Exception:
+        return None  # 判定异常保守放行(上游 pod_gate/denylist 仍在兜底)
 
 
 # --- 存储 ---
@@ -216,12 +235,46 @@ def _actor_name(user):
 def gate(tool, args, runner, agent_def=None, pod=None, run_id=None, user=None):
     """审批闸入口(由 agent._exec_tool 调用)。
 
-    需确认则登记 pending 并返回"已挂起"提示串;否则返回 None(正常执行)。
+    需确认则进入 cmd_policy 规则柜子自动裁决:
+      - 规则/LLM 判 allow → 登记后立即执行(复用 _run_record 执行+核验路径),
+        返回执行结果串;
+      - 判 deny → 登记后标 rejected(decided_by=cmd_policy:<layer>),返回拒绝串;
+      - 判 queue(uncertain+高危 / LLM 失败 / 自动裁决关闭)→ 登记pending 等
+        人工,返回"已挂起"提示串。
+    不需确认(只读/组内)返回 None(正常执行)。
     """
     try:
         reason = classify(tool, args, runner)
         if not reason:
             return None
+        # 自动裁决管线(off 档 decide 返回 queue,与旧行为一致)
+        try:
+            import cmd_policy
+            verdict = cmd_policy.decide(tool, args or {}, runner, pod)
+        except Exception:
+            verdict = None
+        if verdict and verdict.get("decision") == "allow":
+            aid, _ = _create(tool, args, runner, agent_def, pod, run_id, user,
+                             reason, auto=True, layer=verdict.get("layer"),
+                             llm_verdict=verdict.get("llm_verdict"),
+                             llm_reason=verdict.get("llm_reason"))
+            rec = get(aid)
+            if rec:
+                ok, out = _run_record(rec, actor_user=user,
+                                      action="approval_auto_allow")
+                return (f"【自动审批已执行({verdict.get('layer')})】"
+                        f"{'OK' if ok else '执行失败'}: {str(out)[:1500]}")
+            return None  # 登记失败 → 放行给正常执行路径(白名单/护栏仍在)
+        if verdict and verdict.get("decision") == "deny":
+            aid, _ = _create(tool, args, runner, agent_def, pod, run_id, user,
+                             reason, auto=True, layer=verdict.get("layer"),
+                             llm_verdict=verdict.get("llm_verdict"),
+                             llm_reason=verdict.get("llm_reason"))
+            if aid:
+                _mark_rejected(aid, decided_by=f"cmd_policy:{verdict.get('layer')}",
+                               note=verdict.get("reason") or reason)
+            return (f"【安全限制:该动作被自动审批拒绝({verdict.get('layer')})】"
+                    f"{verdict.get('reason') or reason}。请换组内/只读方式重试,不要重复提交。")
         return submit(tool, args, runner, agent_def, pod, run_id, user, reason)
     except Exception as e:
         # 分类/登记异常时保守放行既有自动化(denylist 仍在兜底)
@@ -234,12 +287,14 @@ def gate(tool, args, runner, agent_def=None, pod=None, run_id=None, user=None):
 
 
 def _create(tool, args, runner, agent_def, pod, run_id, user, reason,
-            origin=None, auto=False):
+            origin=None, auto=False, layer=None, llm_verdict=None,
+            llm_reason=None):
     """登记一条写动作(不推送),返回 (aid, reused)。相同(pending)动作去重。
 
     ``origin`` 标注记录来源(如 "podwatch"),仅用于前端区分「AI 建议」与
     人工/agent 触发的挂起动作;为空即普通来源,向后兼容旧调用点。
     ``auto`` 标记该记录由自动档登记(经 auto_execute 立即执行,非人工批准)。
+    ``layer``/``llm_verdict``/``llm_reason`` 是 cmd_policy 自动裁决的溯源字段。
     """
     args = args or {}
     actor = _actor_name(user)
@@ -272,6 +327,9 @@ def _create(tool, args, runner, agent_def, pod, run_id, user, reason,
                 "reason": reason,
                 "origin": origin or "",
                 "auto": bool(auto),
+                "decision_layer": layer or "",
+                "llm_verdict": llm_verdict or "",
+                "llm_reason": llm_reason or "",
                 "status": "pending",
                 "decided_ts": None,
                 "decided_by": None,
@@ -319,7 +377,7 @@ def auto_execute(tool, args, runner, agent_def=None, pod=None, run_id=None,
     (agent.resume_approved)与事后核验闭环,记录状态直接落 executed,供审批页过目。
     """
     aid, _ = _create(tool, args, runner, agent_def, pod, run_id, user,
-                     reason, origin=origin, auto=True)
+                     reason, origin=origin, auto=True, layer="podwatch_rules")
     rec = get(aid)
     if not rec:
         return False, f"审批记录登记失败: {aid}"
@@ -424,6 +482,28 @@ def _run_record(rec, actor_user=None, action="approval_approve"):
     except Exception:
         pass
     return ok, out
+
+
+def _mark_rejected(aid, decided_by="", note=""):
+    """把一条 pending 记录直接标 rejected(自动裁决拒绝/一次性清理用)。"""
+    with _LOCK:
+        data = _load()
+        for r in data.get("items", []):
+            if r.get("id") == aid and r.get("status") == "pending":
+                r["status"] = "rejected"
+                r["decided_ts"] = datetime.utcnow().isoformat()
+                r["decided_by"] = decided_by or "cmd_policy"
+                if note:
+                    r["exec_out"] = str(note)[:500]
+                break
+        _save(data)
+    try:
+        import audit
+        audit.record("approval_auto_reject",
+                     detail=f"id={aid} by={decided_by} note={str(note)[:200]}",
+                     actor=decided_by or "cmd_policy")
+    except Exception:
+        pass
 
 
 def reject(aid, actor_user=None, reason=""):

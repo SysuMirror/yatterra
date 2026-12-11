@@ -1117,6 +1117,19 @@ def _exec_tool(agent_def, pod, tool, args, cfg, run_id=None, user=None,
     _denied = _host_tool_denied(tool, runner, user)
     if _denied:
         return False, _denied
+    # --- pod 全局默认挡(2026-12):pod runner 的命令/文件动作只许组内资源,
+    # 宿主/集群全局信息与提权口(sudo/kubectl/systemctl/nvidia-smi 等)硬拒。
+    # 放在审批闸之前且无条件执行 → resume_approved 重放同样受约束。
+    # 规则覆盖不了的(unknown)不在此拦,交审批管线的 LLM 兜底裁决。 ---
+    if runner == "pod" and tool in ("run", "read_file", "write_file", "edit_file",
+                                    "grep", "list_dir"):
+        try:
+            import cmd_policy
+            _pod_deny = cmd_policy.pod_gate(tool, args or {}, pod)
+        except Exception:
+            _pod_deny = None
+        if _pod_deny:
+            return False, _pod_deny
     # --- 需确认的写动作审批闸(默认仅高危写动作;可用 YATTERRA_APPROVAL_MODE 调整) ---
     if not _approval_bypass:
         try:
