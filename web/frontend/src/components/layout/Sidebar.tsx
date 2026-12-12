@@ -54,7 +54,7 @@ const navGroups: NavGroup[] = [
     to: '/dev',
     items: [
       { to: '/ide', icon: <Code2 size={18} />, label: 'IDE', perm: 'group.view' },
-      { to: '/dev/harness', icon: <Workflow size={18} />, label: '自治运维', perm: 'dev.harness' },
+      { to: '/dev/harness', icon: <Workflow size={18} />, label: 'OPS', perm: 'dev.harness' },
       { to: '/dev/mcp', icon: <Plug size={18} />, label: 'MCP', perm: 'dev.mcp' },
       { to: '/dev/llm', icon: <Bot size={18} />, label: 'LLM', perm: 'dev.llm' },
     ],

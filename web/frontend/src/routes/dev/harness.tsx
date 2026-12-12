@@ -116,17 +116,22 @@ export default function DevHarness() {
   const o = overview.data ?? {}
   const mode = o.mode ?? policy.data?.mode ?? 'pause'
   const list = (v: unknown, key: string): MaintenanceRecord[] => Array.isArray(v) ? v : (v as any)?.[key] ?? []
-  const counts = o.counts ?? o.stats ?? {}
+  const counts = o.incidents ?? o.counts ?? o.stats ?? {}
+  const activeIncidents = typeof counts.active === 'number' ? counts.active : Object.entries(counts)
+    .filter(([status]) => !['resolved', 'suppressed'].includes(status))
+    .reduce((sum, [, n]) => sum + (typeof n === 'number' ? n : 0), 0)
+  const budgetUsed = o.budgets?.used ?? {}
+  const runningRuns = (runs.data ?? []).filter(r => ['queued', 'running', 'investigating', 'executing', 'verifying'].includes(String(r.status))).length
   const cards = [
     { label: '当前模式', value: mode, icon: ShieldAlert },
-    { label: '活跃事件', value: counts.active ?? counts.open ?? o.active_incidents ?? '—', icon: Activity },
-    { label: '运行中', value: counts.running ?? o.running ?? '—', icon: RefreshCw },
-    { label: '今日预算用量', value: o.budget_used ?? o.daily_budget_used ?? '—', icon: Gauge },
+    { label: '活跃事件', value: activeIncidents, icon: Activity },
+    { label: '运行中', value: runningRuns, icon: RefreshCw },
+    { label: '今日预算用量', value: `$${Number(budgetUsed.cost ?? 0).toFixed(2)} / $${Number(o.budgets?.limits?.daily_cost ?? 0).toFixed(2)}`, icon: Gauge },
   ]
   return (
-    <PageShell archetype="detail" header={<PageHeader title="自治运维" description="AI 自主维护控制台：事件、运行、版本与安全边界">
+    <PageShell archetype="detail" header={<PageHeader title="OPS" description="AI 自主维护控制台：事件、运行、版本与安全边界">
       <Button variant="outline" size="sm" onClick={refreshAll}><RefreshCw size={14} /> 刷新</Button>
-      <PageAiAssistant page="harness" context={`自治运维模式=${mode}\n${JSON.stringify(o).slice(0, 4000)}`} />
+      <PageAiAssistant page="harness" context={`OPS模式=${mode}\n${JSON.stringify(o).slice(0, 4000)}`} />
     </PageHeader>} main={
       <div className="space-y-5">
         <Tabs tabs={tabs} active={tab} onChange={id => { setTab(id); if (id !== 'incidents') setSelected(null) }} swipeable />
@@ -169,7 +174,7 @@ export default function DevHarness() {
         {tab === 'harnesses' && <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{(harnesses.data ?? []).map((h, i) => { const name = text(h.name ?? h.harness); const revisions = list(h.revisions, 'revisions'); return <Card key={name + i} padding="md">
           <div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold text-sm">{name}</h3><Badge variant={tone(h.status ?? h.state)}>{text(h.status ?? h.state)}</Badge></div>
           <p className="mt-2 text-xs text-muted">当前版本：{text(h.active_revision ?? h.revision ?? h.current_revision)}</p>
-          <div className="mt-3 space-y-2">{revisions.map((r, ri) => <div key={ri} className="flex flex-wrap items-center gap-2 rounded-md bg-surface-2 p-2"><Badge variant="muted">r{text(r.revision ?? r.id)}</Badge><span className="text-xs text-muted">{time(r.created_at)}</span><Button size="sm" variant="outline" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name, revision: r.revision ?? r.id })}>激活</Button></div>)}</div>
+          <div className="mt-3 space-y-2">{revisions.map((r, ri) => <div key={ri} className="rounded-md bg-surface-2 p-2"><div className="flex flex-wrap items-center gap-2"><Badge variant="muted">r{text(r.revision ?? r.id)}</Badge><span className="text-xs text-muted">{time(r.created_at)}</span><Button size="sm" variant="outline" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name, revision: r.revision ?? r.id })}>激活</Button></div><HarnessTopology doc={r.definition ?? r.document ?? r.doc ?? r.harness ?? r} /></div>)}</div>
           {h.active_revision !== undefined && <Input aria-label={`${name} 目标版本`} placeholder="目标版本号" defaultValue="" onBlur={e => { if (e.target.value) e.target.dataset.revision = e.target.value }} />}
           <div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={harnessAction.isPending || h.active_revision === undefined} onClick={e => { const input = e.currentTarget.parentElement?.parentElement?.querySelector('input'); harnessAction.mutate({ name, revision: input?.value ?? h.active_revision }) }}>激活指定版本</Button><Button size="sm" variant="ghost" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name })}>退役</Button></div>
         </Card>})}{harnesses.isLoading && <Skeleton height={200} />}{!harnesses.data?.length && !harnesses.isLoading && <p className="text-sm text-muted">暂无 Harness</p>}</div>}
@@ -181,6 +186,35 @@ export default function DevHarness() {
       </div>
     } />
   )
+}
+
+function HarnessTopology({ doc }: { doc: unknown }) {
+  const value = doc as MaintenanceRecord
+  const nodes = Array.isArray(value?.nodes) ? value.nodes : Array.isArray(value?.steps) ? value.steps : []
+  const edges = Array.isArray(value?.edges) ? value.edges : []
+  if (!nodes.length) return null
+  const id = (n: MaintenanceRecord) => String(n.id ?? n.name ?? '')
+  const positions = new Map<string, { x: number; y: number }>()
+  const levels = new Map<string, number>()
+  const levelOf = (key: string, seen = new Set<string>()): number => {
+    if (levels.has(key)) return levels.get(key)!
+    if (seen.has(key)) return 0
+    seen.add(key)
+    const incoming = edges.filter(e => String(e.to ?? e.target) === key)
+    const level = incoming.length ? 1 + Math.max(...incoming.map(e => levelOf(String(e.from ?? e.source), seen))) : 0
+    levels.set(key, level)
+    return level
+  }
+  nodes.forEach(n => { const key = id(n); const level = levelOf(key); positions.set(key, { x: 30 + level * 220, y: 30 + (positions.size % 4) * 100 }) })
+  const width = Math.max(520, ...Array.from(positions.values()).map(p => p.x + 180))
+  return <div className="mt-3 overflow-auto rounded-md border border-line bg-surface-2 p-3">
+    <h5 className="mb-2 text-xs font-semibold text-muted">Topo 拓扑图</h5>
+    <svg viewBox={`0 0 ${width} 460`} className="min-w-[520px]" role="img" aria-label="Harness 拓扑图">
+      <defs><marker id="ops-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor" className="text-muted" /></marker></defs>
+      {edges.map((e, i) => { const from = positions.get(String(e.from ?? e.source)); const to = positions.get(String(e.to ?? e.target)); if (!from || !to) return null; return <line key={i} x1={from.x + 160} y1={from.y + 28} x2={to.x} y2={to.y + 28} stroke="currentColor" className="text-line-strong" markerEnd="url(#ops-arrow)" /> })}
+      {nodes.map((n, i) => { const p = positions.get(id(n)) ?? { x: 30, y: 30 + i * 100 }; return <g key={id(n) || i} transform={`translate(${p.x},${p.y})`}><rect width="160" height="56" rx="8" className="fill-surface-1 stroke-line-strong" /><text x="10" y="22" className="fill-ink text-xs font-medium">{String(n.label ?? n.agent ?? n.name ?? id(n)).slice(0, 20)}</text><text x="10" y="41" className="fill-muted text-[10px]">{String(n.id ?? n.name ?? '').slice(0, 24)}</text></g> })}
+    </svg>
+  </div>
 }
 
 function Timeline({ detail }: { detail?: MaintenanceRecord }) {
@@ -456,6 +490,7 @@ function LegacyDevHarness() {
             {harnessDetail ? (
               <>
                 <h5 className="text-xs font-semibold text-muted mb-2">定义</h5>
+                <HarnessTopology doc={harnessDetail} />
                 <pre className="text-xs font-mono bg-[#1d1d1f] text-[#f5f5f7] rounded-md p-4 overflow-auto max-h-64">
                   {typeof harnessDetail === 'string' ? harnessDetail : JSON.stringify(harnessDetail, null, 2)}
                 </pre>

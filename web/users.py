@@ -303,7 +303,7 @@ PERM_GROUPS = [
         ("dev.llm", "LLM 配置/用量"),
     ]),
     ("运维", [
-        ("ops.maintenance", "自治运维"),
+        ("ops.maintenance", "OPS"),
         ("ops.audit", "审计日志"),
         ("ops.threat", "攻防威胁地图"),
         ("ops.shared.read", "共享只读"),
