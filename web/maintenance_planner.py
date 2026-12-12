@@ -134,7 +134,10 @@ def investigate(store, incident_id, run_id=None):
                 if error is not None:
                     messages.append({"role": "user", "content": "Your previous response failed strict validation: " + error + ". Return only a corrected JSON object."})
                 calls += 1
-                raw = llm.chat(messages, system=SYSTEM, max_tokens=3000, caller="maintenance", on_usage=lambda u: usage.update(u))
+                parts = []
+                for piece in llm.stream_chat(messages, system=SYSTEM, max_tokens=3000, on_usage=lambda u: usage.update(u), caller="maintenance"):
+                    parts.append(piece)
+                raw = "".join(parts)
                 plan = validate_plan(parse_json(raw), validate_harness, incident=incident)
                 # Public usage carries token counts, not dollars. Record the
                 # estimate explicitly whenever a monetary usage is unavailable.
