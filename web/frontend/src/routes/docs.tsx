@@ -477,10 +477,10 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
         ),
       },
       {
-        title: 'Agent 编排',
+        title: 'OPS 自动维护',
         content: (
           <>
-            {P(LINK('Agent 编排', '/dev/harness') + ' 管理和运行 AI Agent：')}
+            {P(LINK('OPS 自动维护', '/dev/harness') + ' 集中发现运维事件、进行只读调查、管理维护规则并受预算约束地自动修复：')}
             {UL(
               <>查看已配置的 Agent 列表及其定义</>,
               <>选择 Agent + Harness 运行</>,

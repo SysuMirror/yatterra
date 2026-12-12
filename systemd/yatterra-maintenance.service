@@ -11,7 +11,7 @@ WorkingDirectory=/opt/yatterra/web
 EnvironmentFile=-/opt/yatterra/.env
 Environment=YATTERRA_ROOT=/opt/yatterra
 Environment=YATTERRA_WEB_DIR=/opt/yatterra/web
-Environment=YATTERRA_MAINTENANCE_ENABLED=0
+Environment=YATTERRA_MAINTENANCE_ENABLED=1
 Environment=YATTERRA_MAINTENANCE_MODE=observe
 ExecStart=/usr/bin/python3 /opt/yatterra/web/maintenance_loop.py --interval 60
 Restart=always

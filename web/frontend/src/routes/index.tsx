@@ -355,7 +355,7 @@ export default function Dashboard() {
             {/* 快捷操作 —— 单行竖排 */}
             <div data-onboarding-target="dashboard-quick" className="grid grid-cols-1 gap-2">
               <QuickAction icon={<Plus size={16} />} label="创建 Pod" desc="新建容器开发环境" to="/pods" />
-              <QuickAction icon={<Bot size={16} />} label="AI 对话" desc="与助手交互" to="/dev/harness" />
+              <QuickAction icon={<Bot size={16} />} label="OPS" desc="AI 自动维护" to="/dev/harness" />
               <QuickAction icon={<Swords size={16} />} label="查看攻防" desc="实时威胁态势" to="/threat-map" />
             </div>
           </>

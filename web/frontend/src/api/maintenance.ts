@@ -19,10 +19,10 @@ export const maintenanceApi = {
   setMode: (mode: MaintenanceMode) => api.post<MaintenanceRecord>(`${base}/control`, { mode }),
   investigate: (id: string) => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/investigate`),
   retry: (id: string) => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/retry`),
-  resolve: (id: string) => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/resolve`),
-  suppress: (id: string) => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/suppress`),
+  resolve: (id: string, reason: string) => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/resolve`, { reason }),
+  suppress: (id: string, seconds = 86400, reason = '') => api.post<MaintenanceRecord>(`${base}/incidents/${enc(id)}/suppress`, { seconds, reason }),
   activate: (name: string, revision: string | number) => api.post<MaintenanceRecord>(`${base}/harnesses/${enc(name)}/activate`, { revision }),
-  retire: (name: string) => api.post<MaintenanceRecord>(`${base}/harnesses/${enc(name)}/retire`),
+  retire: (name: string, revision: string | number) => api.post<MaintenanceRecord>(`${base}/harnesses/${enc(name)}/retire`, { revision: Number(revision) }),
   /** SSE must not use apiFetch (it owns a timeout/abort and expects a finite response). */
   eventStream: (signal?: AbortSignal) => fetch(`/api${base}/events/stream`, { credentials: 'same-origin', signal, headers: { Accept: 'text/event-stream' } }),
 }

@@ -59,13 +59,16 @@ def tick(store):
     results = collect(store)
     log(f"discovery: {json.dumps(results, ensure_ascii=False)}")
     if os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") != "1":
+        log("disabled: discovery only")
         return
     mode = store.control("mode", "observe")
     if mode == "pause":
+        log("paused: discovery only")
         return
     _learn_results(store)
     # Only the daemon may claim queued investigations. No request-thread work.
     runs = store._conn().execute("SELECT id,incident_id FROM maintenance_runs WHERE status='queued' AND kind='investigate' ORDER BY created_at LIMIT 5").fetchall()
+    manually_queued = {row["incident_id"] for row in runs}
     for row in runs:
         incident = store.get_incident(row["incident_id"])
         if not incident or not store.claim(incident["id"], expected_status=incident["status"]):
@@ -79,6 +82,36 @@ def tick(store):
         finally:
             store._conn().execute("UPDATE maintenance_incidents SET lease_until=0 WHERE id=?", (incident["id"],))
     if mode != "auto":
+        # Observe investigates new service incidents, but never executes. A
+        # successful investigation moves open -> planned, preventing repeat LLM
+        # billing. Failed/security incidents remain manual.
+        try:
+            limit = max(1, min(5, int(os.environ.get("YATTERRA_MAINTENANCE_OBSERVE_BATCH", "1"))))
+        except ValueError:
+            limit = 1
+        candidates = store._conn().execute(
+            "SELECT id FROM maintenance_incidents WHERE status='open' "
+            "AND category!='security' AND lease_until<=? ORDER BY created_at LIMIT ?",
+            (time.time(), limit),
+        ).fetchall()
+        for candidate in candidates:
+            if candidate["id"] in manually_queued:
+                continue
+            incident = store.get_incident(candidate["id"])
+            if not store.claim(incident["id"], expected_status=incident["status"]):
+                continue
+            rid = None
+            try:
+                rid = store.create_run(incident["id"], "investigate", "queued")
+                if store.start_run(rid):
+                    log(f"observe investigation {incident['id']} started")
+                    investigate(store, incident["id"], run_id=rid)
+            except Exception as exc:
+                log(f"observe investigation {incident['id']} failed: {exc}")
+            finally:
+                store._conn().execute("UPDATE maintenance_incidents SET lease_until=0 WHERE id=?", (incident["id"],))
+        if not candidates:
+            log("observe: no eligible open service incidents")
         return
     # Deliberately narrow: one oldest actionable incident per tick.
     rows = store._conn().execute("SELECT * FROM maintenance_incidents WHERE status IN ('open','planned','failed') AND category!='security' AND lease_until<=? ORDER BY created_at LIMIT 10", (time.time(),)).fetchall()

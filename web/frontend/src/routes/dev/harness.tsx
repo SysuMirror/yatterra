@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Activity, Bot, CheckCircle2, ChevronDown, ChevronRight, CirclePause, Clock3, Gauge, GitBranch, Package, Play, Plus, RefreshCw, Settings, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { ChevronRight, GitBranch, RefreshCw } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -10,25 +10,19 @@ import { Badge } from '@/components/ui/Badge'
 import { DataTable } from '@/components/ui/DataTable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Dialog } from '@/components/ui/Dialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
-import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { Tabs } from '@/components/ui/Tabs'
 import { maintenanceApi, type MaintenanceRecord, type MaintenanceMode, type MaintenanceEvent } from '@/api/maintenance'
 
-import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 
 const tabs = [
   { key: 'overview', label: '总览' },
   { key: 'incidents', label: '事件' },
   { key: 'runs', label: '运行记录' },
-  { key: 'harnesses', label: 'Harness 版本' },
+  { key: 'harnesses', label: '自动维护规则' },
   { key: 'budgets', label: '预算与熔断' },
   { key: 'events', label: '实时事件' },
-  { key: 'legacy', label: '旧版 DAG 查看器' },
 ]
 const text = (v: unknown) => v === null || v === undefined || v === '' ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
 const time = (v: unknown) => {
@@ -69,10 +63,11 @@ export default function DevHarness() {
   const modeMut = useMutation(mutate((m: MaintenanceMode) => maintenanceApi.setMode(m), '模式已更新'))
   const [action, setAction] = useState<'investigate' | 'retry' | 'resolve' | 'suppress' | null>(null)
   const incidentAction = useMutation(mutate((a: 'investigate' | 'retry' | 'resolve' | 'suppress') => {
-    const fns = { investigate: maintenanceApi.investigate, retry: maintenanceApi.retry, resolve: maintenanceApi.resolve, suppress: maintenanceApi.suppress }
-    return fns[a](selected!)
+    if (a === 'resolve') return maintenanceApi.resolve(selected!, reason)
+    if (a === 'suppress') return maintenanceApi.suppress(selected!, Number(seconds), reason)
+    return (a === 'investigate' ? maintenanceApi.investigate : maintenanceApi.retry)(selected!)
   }, '事件操作已提交'))
-  const harnessAction = useMutation(mutate(async (v: { name: string; revision?: string | number }) => v.revision !== undefined ? maintenanceApi.activate(v.name, v.revision) : maintenanceApi.retire(v.name), 'Harness 操作已提交'))
+  const harnessAction = useMutation(mutate(async (v: { name: string; revision?: string | number; retire?: boolean }) => v.retire ? maintenanceApi.retire(v.name, v.revision!) : maintenanceApi.activate(v.name, v.revision!), '规则操作已提交'))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -115,96 +110,112 @@ export default function DevHarness() {
 
   const o = overview.data ?? {}
   const mode = o.mode ?? policy.data?.mode ?? 'pause'
-  const list = (v: unknown, key: string): MaintenanceRecord[] => Array.isArray(v) ? v : (v as any)?.[key] ?? []
-  const counts = o.incidents ?? o.counts ?? o.stats ?? {}
-  const activeIncidents = typeof counts.active === 'number' ? counts.active : Object.entries(counts)
-    .filter(([status]) => !['resolved', 'suppressed'].includes(status))
-    .reduce((sum, [, n]) => sum + (typeof n === 'number' ? n : 0), 0)
+  const all = incidents.data ?? []
+  const counts = o.incidents ?? {}
+  const groupOf = (i: MaintenanceRecord) => {
+    const s = String(i.status ?? 'open')
+    if (['resolved', 'closed', 'suppressed'].includes(s)) return '已结束'
+    if (['queued', 'investigating', 'executing', 'verifying', 'running'].includes(s)) return '处理中'
+    if (['failed', 'blocked', 'approval', 'needs_review'].includes(s) || i.needs_approval) return '需人工'
+    return '待处理'
+  }
+  const groups: { name: string; items: MaintenanceRecord[] }[] = ['待处理', '处理中', '需人工', '已结束'].map(name => ({ name, items: all.filter(i => groupOf(i) === name) }))
   const budgetUsed = o.budgets?.used ?? {}
-  const runningRuns = (runs.data ?? []).filter(r => ['queued', 'running', 'investigating', 'executing', 'verifying'].includes(String(r.status))).length
-  const cards = [
-    { label: '当前模式', value: mode, icon: ShieldAlert },
-    { label: '活跃事件', value: activeIncidents, icon: Activity },
-    { label: '运行中', value: runningRuns, icon: RefreshCw },
-    { label: '今日预算用量', value: `$${Number(budgetUsed.cost ?? 0).toFixed(2)} / $${Number(o.budgets?.limits?.daily_cost ?? 0).toFixed(2)}`, icon: Gauge },
+  const running = (runs.data ?? []).filter(r => ['queued', 'running', 'investigating', 'executing', 'verifying'].includes(String(r.status)))
+  const statusText = !o.enabled ? '自动维护未启用：目前只发现问题，不调用 AI。' : mode === 'pause' ? '已暂停：只持续发现问题，不调查、不修复。' : mode === 'observe' ? '观察模式：AI 正在逐个调查服务异常并给出方案，不会执行任何修改。' : '自动模式：AI 在预算、白名单和熔断保护内调查并修复。'
+  const modeName = mode === 'pause' ? '暂停' : mode === 'observe' ? '观察' : '自动'
+  const recent = all.slice(0, 5)
+  const [reason, setReason] = useState('')
+  const [seconds, setSeconds] = useState('86400')
+  const [confirm, setConfirm] = useState<null | { type: 'resolve' | 'suppress'; id: string }>(null)
+  const [filter, setFilter] = useState('')
+  const [runFilter, setRunFilter] = useState('')
+  const [ruleConfirm, setRuleConfirm] = useState<null | { type: 'activate' | 'retire'; name: string; revision: string | number }>(null)
+  const [revisionChoice, setRevisionChoice] = useState<Record<string, string>>({})
+  const d = incident.data ?? {}
+  const item = d.incident ?? d
+  const timeline = [...(d.events ?? []), ...(d.observations ?? [])].sort((a, b) => Number(a.ts ?? a.created_at ?? 0) - Number(b.ts ?? b.created_at ?? 0))
+  const rules: MaintenanceRecord[][] = Object.values((harnesses.data ?? []).reduce((acc: Record<string, MaintenanceRecord[]>, h) => { (acc[text(h.name)] ??= []).push(h); return acc }, {}))
+  const submitAction = () => {
+    if (!confirm) return
+    if (confirm.type === 'resolve') incidentAction.mutate('resolve')
+    else incidentAction.mutate('suppress')
+  }
+  const confirmDisabled = confirm?.type === 'resolve' && !reason.trim()
+  const budgetRows: [string, unknown, unknown][] = [
+    ['调查运行', budgetUsed.runs, o.budgets?.limits?.daily_runs],
+    ['自动变更', budgetUsed.changes, o.budgets?.limits?.daily_changes],
+    ['服务重启', budgetUsed.restarts, o.budgets?.limits?.daily_restarts],
+    ['模型费用', `$${Number(budgetUsed.cost ?? 0).toFixed(2)}`, `$${Number(o.budgets?.limits?.daily_cost ?? 0).toFixed(2)}`],
   ]
   return (
-    <PageShell archetype="detail" header={<PageHeader title="OPS" description="AI 自主维护控制台：事件、运行、版本与安全边界">
+    <PageShell archetype="detail" header={<PageHeader title="OPS" description="AI 自动维护工作台：发现问题 → 调查 → 方案 → 受控修复 → 验证">
       <Button variant="outline" size="sm" onClick={refreshAll}><RefreshCw size={14} /> 刷新</Button>
-      <PageAiAssistant page="harness" context={`OPS模式=${mode}\n${JSON.stringify(o).slice(0, 4000)}`} />
+      <PageAiAssistant page="harness" context={`OPS模式=${mode}, enabled=${o.enabled}\n${JSON.stringify(o).slice(0, 4000)}`} />
     </PageHeader>} main={
       <div className="space-y-5">
         <Tabs tabs={tabs} active={tab} onChange={id => { setTab(id); if (id !== 'incidents') setSelected(null) }} swipeable />
-        {tab === 'legacy' ? <LegacyDevHarness /> : <>
-        {(tab === 'overview' || tab === 'budgets') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {cards.map(c => <Card key={c.label} padding="md"><div className="flex items-center gap-2 text-xs text-muted"><c.icon size={14} />{c.label}</div><div className="mt-2 text-2xl font-semibold tnum">{text(c.value)}</div></Card>)}
-        </div>}
-        {tab === 'overview' && <Card padding="md"><div className="flex flex-wrap items-center justify-between gap-3">
-          <div><h3 className="text-sm font-semibold">自治模式</h3><p className="mt-1 text-xs text-muted">暂停：不执行动作；观察：只调查；自动：在预算与白名单内执行。</p></div>
-          <div className="flex flex-wrap gap-2">{(['pause', 'observe', 'auto'] as const).map(m => <Button key={m} size="sm" variant={mode === m ? 'secondary' : 'outline'} disabled={modeMut.isPending || mode === m} onClick={() => modeMut.mutate(m)}>{m === 'pause' ? '暂停' : m === 'observe' ? '观察' : '自动'}</Button>)}</div>
-        </div></Card>}
-        {tab === 'overview' && <Card padding="md"><SectionHeader title="运行概览" meta={`更新于 ${time(Date.now())}`}>自动刷新</SectionHeader>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-md border border-line p-4">
-              <h4 className="mb-3 text-sm font-semibold">事件状态</h4>
-              <div className="space-y-2">{Object.entries(counts).length ? Object.entries(counts).map(([status, n]) => <div key={status} className="flex items-center justify-between text-sm"><Badge variant={tone(status)}>{text(status)}</Badge><span className="tnum font-medium">{text(n)}</span></div>) : <p className="text-sm text-muted">暂无事件</p>}</div>
-              <p className="mt-3 text-xs text-muted">今日已解决：{text(o.resolved_today ?? 0)}</p>
+        {tab === 'overview' && <>
+          <Card padding="md" className={!o.enabled || mode === 'pause' ? 'border-warn' : ''}>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div><div className="flex items-center gap-2"><h2 className="text-lg font-semibold">自动维护{statusText.includes('未启用') ? '未启用' : mode === 'pause' ? '已暂停' : mode === 'observe' ? '观察中' : '运行中'}</h2><Badge variant={!o.enabled || mode === 'pause' ? 'warn' : 'ok'}>{modeName}</Badge></div><p className="mt-2 max-w-3xl text-sm text-ink-2">{statusText}</p></div>
+              <div className="flex gap-2">{(['pause', 'observe', 'auto'] as const).map(m => <Button key={m} size="sm" variant={mode === m ? 'secondary' : 'outline'} disabled={modeMut.isPending || mode === m || (!o.enabled && m !== 'pause')} onClick={() => modeMut.mutate(m)}>{m === 'pause' ? '暂停' : m === 'observe' ? '观察' : '自动'}</Button>)}</div>
             </div>
-            <div className="rounded-md border border-line p-4">
-              <h4 className="mb-3 text-sm font-semibold">预算使用</h4>
-              <div className="space-y-2">{[
-                ['调查运行', budgetUsed.runs, o.budgets?.limits?.daily_runs],
-                ['自动变更', budgetUsed.changes, o.budgets?.limits?.daily_changes],
-                ['服务重启', budgetUsed.restarts, o.budgets?.limits?.daily_restarts],
-                ['模型费用', `$${Number(budgetUsed.cost ?? 0).toFixed(2)}`, `$${Number(o.budgets?.limits?.daily_cost ?? 0).toFixed(2)}`],
-              ].map(([label, used, limit]) => <div key={String(label)} className="flex items-center justify-between gap-3 text-sm"><span className="text-muted">{label}</span><span className="tnum">{text(used ?? 0)} <span className="text-muted">/ {text(limit ?? '—')}</span></span></div>)}</div>
-              <p className="mt-3 text-xs text-muted">预算日：{text(o.budgets?.period)}</p>
-            </div>
-            <div className="rounded-md border border-line p-4 lg:col-span-2">
-              <div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-semibold">熔断器</h4><Badge variant={Array.isArray(o.breakers) && o.breakers.length ? 'bad' : 'ok'}>{Array.isArray(o.breakers) && o.breakers.length ? `${o.breakers.length} 个生效中` : '全部正常'}</Badge></div>
-              {Array.isArray(o.breakers) && o.breakers.length ? <div className="space-y-2">{o.breakers.map((b: MaintenanceRecord, i: number) => <div key={i} className="flex flex-wrap justify-between gap-2 rounded-md bg-surface-2 p-3 text-sm"><span>{text(b.scope)}</span><span className="text-muted">{text(b.reason)} · 至 {time(b.until_ts ? b.until_ts * 1000 : undefined)}</span></div>)}</div> : <p className="text-sm text-muted">当前没有熔断，自动维护在启用后可按预算执行。</p>}
-            </div>
+          </Card>
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+            {[['待处理', groups[0]?.items.length], ['AI 处理中', running.length], ['需人工', groups[2]?.items.length], ['今日已解决', o.resolved_today ?? 0]].map(([label, value]) => <Card key={label} padding="md"><div className="text-xs text-muted">{label}</div><div className="mt-1 text-2xl font-semibold tnum">{text(value)}</div></Card>)}
           </div>
-        </Card>}
-        {tab === 'incidents' && <Card padding="md">
-          <SectionHeader title="事件列表" meta={`${incidents.data?.length ?? 0} 条`}>查看</SectionHeader>
-          {incidents.isLoading ? <Skeleton height={160} /> : <div className="divide-y divide-line">
-            {(incidents.data ?? []).map(item => { const id = text(item.id ?? item.incident_id); return <button key={id} type="button" onClick={() => setSelected(id)} className="flex w-full flex-wrap items-center gap-2 py-3 text-left hover:bg-surface-2 rounded-xs px-2">
-              <Badge variant={tone(item.status ?? item.severity)}>{text(item.status ?? item.severity)}</Badge><span className="font-medium text-sm">{text(item.title ?? item.summary ?? id)}</span><span className="text-xs text-muted">{text(item.source ?? item.pod ?? item.target)}</span><span className="ml-auto text-xs text-muted">{time(item.created_at ?? item.ts)}</span><ChevronRight size={14} />
-            </button> })}
-            {!incidents.data?.length && <p className="py-8 text-center text-sm text-muted">暂无事件</p>}
-          </div>}
-          {selected && <div className="mt-4 border-t border-line pt-4">
-            <div className="mb-3 flex items-center justify-between gap-2"><h3 className="font-semibold text-sm">事件详情 · {selected}</h3><Button variant="ghost" size="sm" onClick={() => setSelected(null)}>关闭</Button></div>
-            {incident.isLoading ? <Skeleton height={100} /> : <JsonBlock value={incident.data ?? {}} />}
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.investigate(selected).then(() => { toast({ type: 'success', message: '已提交调查' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>调查</Button>
-              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.retry(selected).then(() => { toast({ type: 'success', message: '已提交重试' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>重试</Button>
-              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.resolve(selected).then(() => { toast({ type: 'success', message: '已标记解决' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>标记解决</Button>
-              <Button size="sm" variant="ghost" disabled={incidentAction.isPending} onClick={() => maintenanceApi.suppress(selected).then(() => { toast({ type: 'success', message: '已抑制事件' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>抑制</Button>
-            </div>
-            <Timeline detail={incident.data} />
-          </div>}
-        </Card>}
-        {tab === 'runs' && <Card padding="md"><SectionHeader title="运行记录">查看</SectionHeader>{runs.isLoading ? <Skeleton height={160} /> : <DataTable columns={[
-          { key: 'id', title: '运行', minWidth: 140, priority: 'primary', render: r => <span className="font-mono text-xs">{text(r.id ?? r.run_id)}</span> },
-          { key: 'status', title: '状态', minWidth: 80, render: r => <Badge variant={tone(r.status)}>{text(r.status)}</Badge> },
-          { key: 'harness', title: 'Harness', minWidth: 120, render: r => text(r.harness ?? r.harness_name) },
-          { key: 'incident', title: '事件', minWidth: 100, render: r => text(r.incident_id) },
-          { key: 'time', title: '开始时间', minWidth: 150, priority: 'secondary', render: r => time(r.started_at ?? r.created_at) },
-        ]} data={list(runs.data, 'runs')} keyFn={(r) => text(r.id ?? r.run_id)} empty={<p className="py-8 text-center text-sm text-muted">暂无运行记录</p>} />}</Card>}
-        {tab === 'harnesses' && <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{(harnesses.data ?? []).map((h, i) => { const name = text(h.name ?? h.harness); const revisions = list(h.revisions, 'revisions'); return <Card key={name + i} padding="md">
-          <div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold text-sm">{name}</h3><Badge variant={tone(h.status ?? h.state)}>{text(h.status ?? h.state)}</Badge></div>
-          <p className="mt-2 text-xs text-muted">当前版本：{text(h.active_revision ?? h.revision ?? h.current_revision)}</p>
-          <div className="mt-3 space-y-2">{revisions.map((r, ri) => <div key={ri} className="rounded-md bg-surface-2 p-2"><div className="flex flex-wrap items-center gap-2"><Badge variant="muted">r{text(r.revision ?? r.id)}</Badge><span className="text-xs text-muted">{time(r.created_at)}</span><Button size="sm" variant="outline" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name, revision: r.revision ?? r.id })}>激活</Button></div><HarnessTopology doc={r.definition ?? r.document ?? r.doc ?? r.harness ?? r} /></div>)}</div>
-          {h.active_revision !== undefined && <Input aria-label={`${name} 目标版本`} placeholder="目标版本号" defaultValue="" onBlur={e => { if (e.target.value) e.target.dataset.revision = e.target.value }} />}
-          <div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={harnessAction.isPending || h.active_revision === undefined} onClick={e => { const input = e.currentTarget.parentElement?.parentElement?.querySelector('input'); harnessAction.mutate({ name, revision: input?.value ?? h.active_revision }) }}>激活指定版本</Button><Button size="sm" variant="ghost" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name })}>退役</Button></div>
-        </Card>})}{harnesses.isLoading && <Skeleton height={200} />}{!harnesses.data?.length && !harnesses.isLoading && <p className="text-sm text-muted">暂无 Harness</p>}</div>}
-        {tab === 'budgets' && <Card padding="md"><SectionHeader title="策略、预算与熔断器">只读</SectionHeader><JsonBlock value={policy.data ?? {}} /></Card>}
-        {tab === 'events' && <Card padding="md"><div className="mb-3 flex items-center justify-between"><SectionHeader title="实时事件流">SSE</SectionHeader><div className="flex items-center gap-2"><Badge variant={tone(streamState === '已连接' ? 'ok' : 'warn')}>{streamState}</Badge><Button size="sm" variant="ghost" onClick={() => setEvents([])}>清空</Button></div></div>
-          <div className="max-h-[65vh] space-y-2 overflow-auto">{events.map((e, i) => <div key={i} className="rounded-md border border-line p-3"><div className="mb-1 flex flex-wrap gap-2 text-xs text-muted"><span className="font-mono">{text(e.id)}</span><Badge variant={tone(e.type ?? e.event ?? e.level)}>{text(e.type ?? e.event ?? e.level)}</Badge><span>{time(e.ts ?? e.timestamp ?? e.time)}</span></div><pre className="whitespace-pre-wrap break-words text-xs font-mono">{typeof e.data === 'string' ? e.data : JSON.stringify(e, null, 2)}</pre></div>)}{!events.length && <p className="py-10 text-center text-sm text-muted">等待事件…</p>}</div>
-        </Card>}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card padding="md"><h3 className="mb-3 text-sm font-semibold">现在需要关注 <span className="ml-auto text-xs text-muted">{(groups[0]?.items.length ?? 0) + (groups[2]?.items.length ?? 0)} 项</span></h3>
+              {groups[0]?.items.slice(0, 4).map(i => <button key={text(i.id)} className="flex w-full items-center gap-2 border-b border-line py-3 text-left last:border-0" onClick={() => { setSelected(text(i.id)); setTab('incidents') }}><Badge variant={tone(i.severity)}>{text(i.severity)}</Badge><span className="min-w-0 flex-1 truncate text-sm">{text(i.summary ?? i.title)}</span><ChevronRight size={14} /></button>)}
+              {!groups[0]?.items.length && <p className="py-6 text-sm text-muted">没有待处理事件。{groups[2]?.items.length ? `有 ${groups[2]?.items.length} 项需要人工介入。` : ''}</p>}
+              <Button className="mt-3" size="sm" variant="outline" onClick={() => setTab('incidents')}>查看事件队列</Button>
+            </Card>
+            <Card padding="md"><h3 className="mb-3 text-sm font-semibold">AI 正在做什么 <span className="ml-auto text-xs text-muted">{running.length} 个运行</span></h3>
+              {running.slice(0, 3).map(r => <div key={text(r.id)} className="border-b border-line py-3 text-sm last:border-0"><div className="flex justify-between gap-2"><span>{text(r.kind === 'investigate' ? '调查事件' : r.kind === 'remediate' ? '执行修复' : r.kind)}</span><Badge variant={tone(r.status)}>{text(r.status)}</Badge></div><p className="mt-1 text-xs text-muted">事件 {text(r.incident_id)} · {time(r.created_at)}</p></div>)}
+              {!running.length && <p className="py-6 text-sm text-muted">当前没有运行中的任务。{o.enabled && mode === 'observe' ? '没有新的服务异常时，AI 会保持待命。' : ''}</p>}
+              <h3 className="mb-3 mt-4 text-sm font-semibold">最近发现</h3>
+              {recent.map(i => <div key={text(i.id)} className="flex items-center gap-2 py-2 text-xs"><Badge variant={tone(i.status)}>{text(i.status)}</Badge><span className="truncate">{text(i.summary)}</span></div>)}
+            </Card>
+          </div>
+          <Card padding="md"><h3 className="mb-3 text-sm font-semibold">今日预算 <span className="ml-auto text-xs text-muted">{text(o.budgets?.period)}</span></h3>{budgetRows.map(([label, used, limit]) => <div key={String(label)} className="flex items-center justify-between border-b border-line py-2 text-sm last:border-0"><span>{label}</span><span className="tnum">{text(used ?? 0)} <span className="text-muted">/ {text(limit ?? '不限')}</span></span></div>)}</Card>
+          {!!o.breakers?.length && <Card padding="md"><h3 className="mb-3 text-sm font-semibold">安全熔断</h3>{o.breakers.map((b: MaintenanceRecord, n: number) => <p key={n} className="py-2 text-sm"><Badge variant="bad">已熔断</Badge> {text(b.scope)}：{text(b.reason)}</p>)}</Card>}
         </>}
+        {tab === 'incidents' && <Card padding="md"><h3 className="mb-3 text-sm font-semibold">事件队列 <span className="ml-auto text-xs text-muted">{all.length} 项</span></h3>
+          <input aria-label="筛选事件" className="mb-4 h-10 w-full rounded-xs border border-line bg-transparent px-3 text-sm" placeholder="按摘要、资源或来源筛选" value={filter} onChange={e => setFilter(e.target.value)} />
+          {groups.map(g => <section key={g.name} className="mb-5"><h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">{g.name}<Badge variant="muted">{g.items.filter(i => `${i.summary} ${i.resource} ${i.source}`.toLowerCase().includes(filter.toLowerCase())).length}</Badge></h3>
+            {g.items.filter(i => `${i.summary} ${i.resource} ${i.source}`.toLowerCase().includes(filter.toLowerCase())).map(i => <button key={text(i.id)} onClick={() => setSelected(text(i.id))} className={`flex w-full flex-wrap items-center gap-2 rounded-xs px-2 py-3 text-left hover:bg-surface-2 ${selected === text(i.id) ? 'bg-surface-2' : ''}`}><Badge variant={tone(i.status)}>{text(i.status)}</Badge><Badge variant={tone(i.severity)}>{text(i.severity)}</Badge><span className="min-w-0 flex-1 truncate text-sm">{text(i.summary ?? i.title)}</span><span className="text-xs text-muted">{text(i.resource)}</span><span className="text-xs text-muted">{time(i.created_at)}</span><ChevronRight size={14} /></button>)}
+            {!g.items.length && <p className="px-2 py-3 text-xs text-muted">此分组暂无事件</p>}
+          </section>)}
+          {selected && <div className="mt-4 border-t border-line pt-4"><div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">事件详情</h3><Button variant="ghost" size="sm" onClick={() => setSelected(null)}>关闭</Button></div>
+            {incident.isLoading ? <Skeleton height={120} /> : <>
+              <h2 className="text-base font-semibold">{text(item.summary ?? item.title)}</h2><div className="mt-2 flex gap-2"><Badge variant={tone(item.status)}>{text(item.status)}</Badge><Badge variant={tone(item.severity)}>{text(item.severity)}</Badge><span className="text-xs text-muted">{text(item.id)}</span></div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">{[['发生了什么', item.summary], ['影响资源', item.resource], ['发现来源', item.source], ['首次发现', time(item.created_at)], ['AI 判断', typeof item.diagnosis === 'string' ? item.diagnosis : item.diagnosis?.summary ?? item.diagnosis?.diagnosis], ['处理方案', Array.isArray(item.plan?.actions) ? item.plan.actions.map((a: MaintenanceRecord) => text(a.description ?? a.op)).join('；') : item.plan?.summary]].map(([label, value]) => <div key={String(label)} className="rounded-md bg-surface-2 p-3"><div className="text-xs text-muted">{label}</div><p className="mt-1 whitespace-pre-wrap text-sm">{text(value)}</p></div>)}</div>
+              <div className="mt-4 flex flex-wrap gap-2"><Button size="sm" disabled={incidentAction.isPending || item.status === 'resolved' || mode === 'pause'} onClick={() => incidentAction.mutate('investigate')}>AI 调查</Button><Button size="sm" variant="outline" disabled={incidentAction.isPending || item.status === 'resolved' || mode === 'pause'} onClick={() => incidentAction.mutate('retry')}>重新调查</Button><Button size="sm" variant="outline" disabled={incidentAction.isPending || item.status === 'resolved'} onClick={() => { setReason(''); setConfirm({ type: 'resolve', id: selected }) }}>标记解决</Button><Button size="sm" variant="ghost" disabled={incidentAction.isPending} onClick={() => { setReason(''); setConfirm({ type: 'suppress', id: selected }) }}>暂时抑制</Button></div>
+              <Timeline detail={d} />
+              <details className="mt-4"><summary className="cursor-pointer text-xs text-muted">技术证据与原始数据</summary><JsonBlock value={d} /></details>
+            </>}
+          </div>}
+        </Card>}
+        {tab === 'harnesses' && <div className="grid gap-4 xl:grid-cols-2">{rules.map(rows => { const h = rows[0] ?? {}; const name = text(h.name); const active = rows.find(r => r.active || r.status === 'active' || Number(r.revision) === Number(h.active_revision)); const revision = revisionChoice[name] ?? text(active?.revision ?? h.active_revision ?? rows[0]?.revision); return <Card key={name} padding="md"><div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold">{name}</h3><Badge variant={tone(h.status)}>{text(h.status ?? '维护规则')}</Badge></div><p className="mt-2 text-sm text-ink-2">{text(h.description ?? h.purpose ?? '按固定步骤检查、处理并验证重复性运维问题。')}</p><p className="mt-1 text-xs text-muted">当前生效：r{text(active?.revision ?? h.active_revision ?? '—')} · {text(h.runner ?? h.host ?? h.pod ?? '默认执行环境')}</p>
+          <HarnessTopology doc={active?.definition ?? active?.document ?? active?.harness ?? active} />
+          <div className="mt-3 flex flex-wrap items-center gap-2"><select aria-label={`${name} 目标版本`} className="h-9 rounded-xs border border-line bg-surface-1 px-2 text-sm" value={revision} onChange={e => setRevisionChoice(v => ({ ...v, [name]: e.target.value }))}>{rows.map(r => <option key={text(r.revision)} value={text(r.revision)}>r{text(r.revision)}{Number(r.revision) === Number(active?.revision) ? '（当前）' : ''}</option>)}</select><Button size="sm" variant="outline" disabled={!revision || harnessAction.isPending} onClick={() => setRuleConfirm({ type: 'activate', name, revision })}>激活此版本</Button>{active && <Button size="sm" variant="ghost" disabled={harnessAction.isPending} onClick={() => setRuleConfirm({ type: 'retire', name, revision: text(active.revision) })}>退役规则</Button>}</div>
+        </Card> })}{harnesses.isLoading && <Skeleton height={200} />}{!rules.length && !harnesses.isLoading && <Card padding="md"><p className="text-sm text-muted">暂无自动维护规则。AI 修复成功后会产生草稿规则，校验后在此激活。</p></Card>}</div>}
+        {tab === 'runs' && <Card padding="md"><h3 className="mb-3 text-sm font-semibold">运行记录 <span className="ml-auto text-xs text-muted">{runs.data?.length ?? 0} 次</span></h3><select aria-label="运行状态筛选" className="mb-3 h-9 rounded-xs border border-line bg-surface-1 px-2 text-sm" value={runFilter} onChange={e => setRunFilter(e.target.value)}><option value="">全部状态</option>{Array.from(new Set((runs.data ?? []).map(r => String(r.status)))).map(s => <option key={s} value={s}>{s}</option>)}</select><DataTable columns={[
+          { key: 'id', title: '运行', minWidth: 130, priority: 'primary', render: r => <span className="font-mono text-xs">{text(r.id)}</span> },
+          { key: 'status', title: '状态', minWidth: 90, render: r => <Badge variant={tone(r.status)}>{text(r.status)}</Badge> },
+          { key: 'kind', title: '阶段', minWidth: 100, render: r => text(r.kind === 'investigate' ? 'AI 调查' : r.kind === 'remediate' ? '修复验证' : r.kind) },
+          { key: 'incident', title: '关联事件', minWidth: 120, render: r => text(r.incident_id) },
+          { key: 'error', title: '结果', minWidth: 180, render: r => text(r.error ?? r.result?.reason ?? r.result?.status) },
+          { key: 'time', title: '开始时间', minWidth: 150, priority: 'secondary', render: r => time(r.started_at ?? r.created_at) },
+        ]} data={(runs.data ?? []).filter(r => !runFilter || r.status === runFilter)} keyFn={r => text(r.id)} empty={<p className="py-8 text-center text-sm text-muted">暂无运行记录</p>} /></Card>}
+        {tab === 'budgets' && <><Card padding="md"><h3 className="mb-3 text-sm font-semibold">预算使用 <span className="ml-auto text-xs text-muted">{text(o.budgets?.period)}</span></h3>{budgetRows.map(([label, used, limit]) => <div key={String(label)} className="border-b border-line py-3 last:border-0"><div className="flex justify-between text-sm"><span>{label}</span><span className="tnum">{text(used ?? 0)} / {text(limit ?? '不限')}</span></div>{Number(limit) > 0 && <div className="mt-2 h-1.5 rounded-full bg-surface-3"><div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Number(used ?? 0) / Number(limit) * 100)}%` }} /></div>}</div>)}</Card><Card padding="md"><h3 className="mb-3 text-sm font-semibold">安全熔断 <span className="ml-auto text-xs text-muted">{o.breakers?.length ? `${o.breakers.length} 个生效` : '全部正常'}</span></h3>{o.breakers?.length ? o.breakers.map((b: MaintenanceRecord, n: number) => <div key={n} className="py-2 text-sm"><Badge variant="bad">{text(b.scope)}</Badge> {text(b.reason)} · 至 {time(Number(b.until_ts) * 1000)}</div>) : <p className="text-sm text-muted">当前没有熔断。安全类事件仍需人工处理，不会自动送 LLM。</p>}</Card><Card padding="md"><details><summary className="cursor-pointer text-sm font-medium">完整策略参数</summary><JsonBlock value={policy.data ?? {}} /></details></Card></>}
+        {tab === 'events' && <Card padding="md"><div className="mb-3 flex items-center justify-between"><h3 className="mb-3 text-sm font-semibold" title="实时事件" /><div className="flex items-center gap-2"><Badge variant={tone(streamState === '已连接' ? 'ok' : 'warn')}>{streamState}</Badge><Button size="sm" variant="ghost" onClick={() => setEvents([])}>清空</Button></div></div><div className="max-h-[65vh] space-y-2 overflow-auto">{events.map((e, i) => <div key={i} className="rounded-md border border-line p-3"><div className="mb-1 flex flex-wrap gap-2 text-xs text-muted"><span className="font-mono">{text(e.id)}</span><Badge variant={tone(e.type ?? e.event)}>{text(e.type ?? e.event)}</Badge><span>{time(e.ts ?? e.timestamp)}</span></div><p className="whitespace-pre-wrap text-sm">{typeof e.data === 'string' ? e.data : text((e.data as MaintenanceRecord | undefined)?.summary ?? (e.data as MaintenanceRecord | undefined)?.reason ?? (e.data as MaintenanceRecord | undefined)?.status ?? e.data)}</p><details><summary className="mt-1 cursor-pointer text-xs text-muted">详情</summary><JsonBlock value={e} /></details></div>)}{!events.length && <p className="py-10 text-center text-sm text-muted">等待事件…</p>}</div></Card>}
+        <Dialog open={!!confirm} onClose={() => setConfirm(null)} title={confirm?.type === 'resolve' ? '确认事件已解决' : '暂时抑制事件'} description={confirm?.type === 'resolve' ? '请说明解决原因，此操作会关闭事件。' : '抑制期间不自动调查；到期后重新评估。'}>
+          {confirm?.type === 'resolve' ? <textarea aria-label="解决原因" className="min-h-24 w-full rounded-xs border border-line bg-surface-1 p-2 text-sm" value={reason} onChange={e => setReason(e.target.value)} placeholder="例如：服务已恢复，健康检查通过" /> : <div className="space-y-3"><select aria-label="抑制时长" className="h-10 w-full rounded-xs border border-line bg-surface-1 px-2 text-sm" value={seconds} onChange={e => setSeconds(e.target.value)}><option value="3600">1 小时</option><option value="86400">1 天</option><option value="604800">7 天</option></select><textarea aria-label="抑制原因" className="min-h-20 w-full rounded-xs border border-line bg-surface-1 p-2 text-sm" value={reason} onChange={e => setReason(e.target.value)} placeholder="可选：计划维护、已知误报等" /></div>}
+          <div className="mt-4 flex justify-end gap-2"><Button variant="outline" onClick={() => setConfirm(null)}>取消</Button><Button variant="danger" loading={incidentAction.isPending} disabled={confirmDisabled} onClick={submitAction}>确认</Button></div>
+        </Dialog>
+        <Dialog open={!!ruleConfirm} onClose={() => setRuleConfirm(null)} title={ruleConfirm?.type === 'activate' ? '激活规则版本' : '退役规则'} description={ruleConfirm?.type === 'activate' ? `将 ${ruleConfirm?.name} 的当前执行定义切换为 r${ruleConfirm?.revision}。` : `退役 ${ruleConfirm?.name} 后，该规则不再参与自动维护。历史记录保留。`}><div className="mt-4 flex justify-end gap-2"><Button variant="outline" onClick={() => setRuleConfirm(null)}>取消</Button><Button loading={harnessAction.isPending} onClick={() => { if (ruleConfirm) harnessAction.mutate({ name: ruleConfirm.name, revision: ruleConfirm.revision, retire: ruleConfirm.type === 'retire' }); setRuleConfirm(null) }}>确认</Button></div></Dialog>
       </div>
     } />
   )
@@ -240,357 +251,7 @@ function HarnessTopology({ doc }: { doc: unknown }) {
 }
 
 function Timeline({ detail }: { detail?: MaintenanceRecord }) {
-  const timeline = Array.isArray(detail?.timeline) ? detail.timeline : Array.isArray(detail?.events) ? detail.events : []
+  const timeline = [...(detail?.events ?? []), ...(detail?.observations ?? [])].sort((a, b) => Number(a.ts ?? a.created_at ?? 0) - Number(b.ts ?? b.created_at ?? 0))
   if (!timeline.length) return null
-  return <div className="mt-5"><h4 className="mb-3 text-sm font-semibold">事件时间线</h4><ol className="space-y-3 border-l border-line pl-4">{timeline.map((e: MaintenanceRecord, i: number) => <li key={i}><div className="flex flex-wrap items-center gap-2"><Badge variant={tone(e.status ?? e.type)}>{text(e.status ?? e.type ?? e.action)}</Badge><span className="text-xs text-muted">{time(e.ts ?? e.created_at ?? e.timestamp)}</span></div><p className="mt-1 text-sm">{text(e.message ?? e.summary ?? e.action)}</p></li>)}</ol></div>
-}
-
-function LegacyDevHarness() {
-  const toast = useToastStore((s) => s.add)
-  const qc = useQueryClient()
-
-  const [expandedHarness, setExpandedHarness] = useState<string | null>(null)
-  const [newSessionOpen, setNewSessionOpen] = useState(false)
-  const [sessionMode, setSessionMode] = useState('agent')
-  const [sessionsOpen, setSessionsOpen] = useState(false)
-  const [deleteSessionTarget, setDeleteSessionTarget] = useState<string | null>(null)
-  const [deleteHarnessTarget, setDeleteHarnessTarget] = useState<string | null>(null)
-  const [harnessFind, setHarnessFind] = useState('')
-
-  const { data: agents, isLoading } = useQuery<any[]>({
-    queryKey: ['agents'],
-    queryFn: () => api.get<any>('/agents').then(d => d.agents ?? d),
-  })
-
-  const { data: harnesses } = useQuery<string[]>({
-    queryKey: ['harnesses'],
-    queryFn: () => fetch('/harness/list', { credentials: 'same-origin' }).then(r => r.json()).then(d => d.names ?? d),
-  })
-
-  const { data: sessions } = useQuery<any[]>({
-    queryKey: ['agent-sessions'],
-    queryFn: () => api.get('/agents/sessions'),
-  })
-
-  const { data: harnessDetail } = useQuery<any>({
-    queryKey: ['harness-detail', expandedHarness],
-    queryFn: () => fetch(`/harness/def?name=${expandedHarness}`, { credentials: 'same-origin' }).then(r => r.json()),
-    enabled: !!expandedHarness,
-  })
-
-  const { data: storeHarnesses } = useQuery<any[]>({
-    queryKey: ['harness-store'],
-    queryFn: () => fetch('/harness/store', { credentials: 'same-origin' }).then(r => r.json()).then(d => d.published ?? d),
-  })
-
-  const runMut = useMutation({
-    mutationFn: (data: any) => api.post('/agents/run', data),
-    onSuccess: () => toast({ type: 'success', message: 'Agent 运行中' }),
-    onError: (e: any) => toast({ type: 'error', message: e?.message || '运行失败' }),
-  })
-
-  const stopMut = useMutation({
-    mutationFn: (run_id: string) => api.post('/agents/stop', { run_id }),
-    onSuccess: () => { toast({ type: 'success', message: '已停止' }); qc.invalidateQueries({ queryKey: ['agents'] }) },
-    onError: () => toast({ type: 'error', message: '停止失败' }),
-  })
-
-  const newSessionMut = useMutation({
-    mutationFn: (mode: string) => api.post('/agents/session/new', { mode }),
-    onSuccess: () => { toast({ type: 'success', message: '会话已创建' }); qc.invalidateQueries({ queryKey: ['agent-sessions'] }); setNewSessionOpen(false) },
-    onError: () => toast({ type: 'error', message: '创建失败' }),
-  })
-
-  const loadSessionMut = useMutation({
-    mutationFn: (id: string) => api.get(`/agents/session/load?id=${id}`),
-    onSuccess: () => toast({ type: 'success', message: '会话已加载' }),
-    onError: () => toast({ type: 'error', message: '加载失败' }),
-  })
-
-  const deleteSessionMut = useMutation({
-    mutationFn: (id: string) => api.post('/agents/session/delete', { id }),
-    onSuccess: () => { toast({ type: 'success', message: '会话已删除' }); setDeleteSessionTarget(null); qc.invalidateQueries({ queryKey: ['agent-sessions'] }) },
-    onError: () => toast({ type: 'error', message: '删除失败' }),
-  })
-
-  const runHarnessMut = useMutation({
-    mutationFn: (name: string) => api.post(`/harnesses/${name}/run`),
-    onSuccess: () => toast({ type: 'success', message: '编排已启动' }),
-    onError: () => toast({ type: 'error', message: '启动失败' }),
-  })
-
-  const deleteHarnessMut = useMutation({
-    mutationFn: (name: string) => fetch(`/harness/delete?name=${name}`, { credentials: 'same-origin', method: 'POST' }).then(r => r.json()),
-    onSuccess: () => { toast({ type: 'success', message: '编排已删除' }); setDeleteHarnessTarget(null); qc.invalidateQueries({ queryKey: ['harnesses'] }); setExpandedHarness(null) },
-    onError: () => toast({ type: 'error', message: '删除失败' }),
-  })
-
-  const harnessQuery = harnessFind.trim().toLowerCase()
-  const nameHit = (name: unknown) => String(name ?? '').toLowerCase().includes(harnessQuery)
-  const shownHarnessNames = (harnesses ?? []).filter((name: string) => !harnessQuery || nameHit(name))
-  const storeSource = storeHarnesses ?? []
-  const shownStore = storeSource.filter((item: any) => !harnessQuery || nameHit(typeof item === 'string' ? item : item?.name))
-
-  const importStoreMut = useMutation({
-    mutationFn: (name: string) => api.post('/harnesses/import', { name }),
-    onSuccess: () => { toast({ type: 'success', message: '已导入' }); qc.invalidateQueries({ queryKey: ['harnesses'] }) },
-    onError: () => toast({ type: 'error', message: '导入失败' }),
-  })
-
-  return (
-    <PageShell
-      archetype="detail"
-      header={
-        <PageHeader title="Agent 编排" description="多 Agent 工作流编排与调试" doc={{ section: 'dev', item: 1, label: '编排文档' }}>
-          <PageAiAssistant page="harness" context={`Agent 编排: ${agents?.length ?? 0} 个 Agent, ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.run_id ? '运行中' : '空闲'}]`).join('\n')}`} />
-        </PageHeader>
-      }
-      rail={
-        <div className="flex min-w-0 flex-col gap-6">
-          {/* AI Insight */}
-          {!isLoading && (
-            <div data-onboarding-target="harness-insight" className="min-w-0">
-            <AiInsightPanel
-              page="harness"
-              title="编排洞察"
-              context={`Agent 编排: ${agents?.length ?? 0} 个 Agent (${(agents ?? []).filter((a: any) => a.run_id).length} 运行中), ${harnesses?.length ?? 0} 个编排, ${sessions?.length ?? 0} 个会话, 商店 ${storeHarnesses?.length ?? 0} 个\nAgents:\n${(agents ?? []).slice(0, 10).map((a: any) => `  ${a.name ?? a.id} [${a.runner ?? 'host'}] ${a.run_id ? '运行中' : '空闲'}`).join('\n')}\n编排:\n${(harnesses ?? []).slice(0, 10).map((h: any) => `  ${typeof h === 'string' ? h : h.name}`).join('\n')}`}
-            />
-            </div>
-          )}
-
-          {/* 筛选 + 新建会话 —— 右栏快速操作 */}
-          <Card padding="sm">
-            <div className="flex flex-col gap-3">
-              <input
-                data-ux="ux-harness-find"
-                value={harnessFind}
-                onChange={(e) => setHarnessFind(e.target.value)}
-                placeholder="筛选编排名称"
-                aria-label="筛选编排"
-                className="h-9 w-full rounded-xs border border-line-strong bg-transparent px-2.5 text-sm"
-              />
-              <Button data-onboarding-target="harness-session" size="sm" variant="outline" onClick={() => setNewSessionOpen(true)}>
-                <Plus size={14} /> 新建会话
-              </Button>
-            </div>
-          </Card>
-        </div>
-      }
-      main={
-        <>
-      {/* Agents + Sessions */}
-      <SectionHeader title="Agent 列表" onboardingTarget="harness-agents" meta={`${agents?.length ?? 0} 个`}>
-        {isLoading ? <Skeleton height={100} /> : (
-          <DataTable
-            columns={[
-              { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
-                <div className="flex items-center gap-2">
-                  <span className="text-lg">{r.icon || '🤖'}</span>
-                  <div>
-                    <span className="font-medium">{r.label || r.name || r.id}</span>
-                    <span className="text-xs text-muted ml-2">{r.id}</span>
-                  </div>
-                </div>
-              )},
-              { key: 'runner', title: '环境', minWidth: 100, priority: 'secondary', render: (r: any) => <Badge variant={r.runner === 'pod' ? 'accent' : 'muted'}>{r.runner === 'pod' ? 'Pod 内' : '主机'}</Badge> },
-              { key: 'action', title: '', width: '120px', minWidth: 120, render: (r: any) => (
-                <div className="flex items-center gap-1">
-                  <Button variant="ghost" size="sm" onClick={() => runMut.mutate({ agent: r.id })}>
-                    <Play size={13} /> 运行
-                  </Button>
-                  {r.run_id && (
-                    <Button variant="ghost" size="sm" onClick={() => stopMut.mutate(r.run_id)}>
-                      <Square size={14} />
-                    </Button>
-                  )}
-                </div>
-              )},
-            ]}
-            data={agents ?? []}
-            keyFn={(r: any) => r.id || r.name}
-            empty={
-              <div className="flex flex-col items-center gap-2 py-8">
-                <Bot size={28} className="text-muted/40" />
-                <p className="text-sm text-muted">暂无 Agent</p>
-              </div>
-            }
-          />
-        )}
-
-        {/* Sessions — collapsible section */}
-        <div className="border-t border-line mt-4 pt-4">
-          <div className="flex items-center justify-between mb-4">
-            <button
-              className="flex items-center gap-2 text-sm font-semibold rounded-xs px-2 py-1 hover:bg-surface-2 transition-colors"
-              data-onboarding-target="harness-sessions"
-              onClick={() => setSessionsOpen(!sessionsOpen)}
-            >
-              {sessionsOpen ? <ChevronDown size={16} className="text-muted" /> : <ChevronRight size={16} className="text-muted" />}
-              Agent 会话
-              <Badge variant="muted">{sessions?.length ?? 0} 个</Badge>
-            </button>
-          </div>
-          {sessionsOpen && (
-            sessions && sessions.length > 0 ? (
-              <DataTable
-                columns={[
-                  { key: 'session_id', title: '会话', minWidth: 160, priority: 'secondary', render: (r: any) => <span className="font-mono text-xs max-w-[200px] truncate inline-block" title={r.session_id || r.id}>{r.session_id || r.id}</span> },
-                  { key: 'mode', title: '模式', minWidth: 90, priority: 'secondary', render: (r: any) => <Badge variant="muted">{r.mode || 'agent'}</Badge> },
-                  { key: 'created', title: '时间', minWidth: 140, priority: 'secondary', render: (r: any) => <span className="text-xs text-muted">{r.created_at || r.created || '-'}</span> },
-                  { key: 'actions', title: '', width: '120px', minWidth: 120, render: (r: any) => (
-                    <div className="flex items-center gap-1">
-                      <Button variant="ghost" size="sm" onClick={() => loadSessionMut.mutate(r.session_id || r.id)}>加载</Button>
-                      <Button variant="ghost" size="sm" aria-label="删除会话" onClick={() => setDeleteSessionTarget(r.session_id || r.id)}><Trash2 size={14} /></Button>
-                    </div>
-                  )},
-                ]}
-                data={sessions}
-                keyFn={(r: any) => r.session_id || r.id}
-                empty={
-                  <div className="flex flex-col items-center gap-2 py-8">
-                    <Bot size={28} className="text-muted/40" />
-                    <p className="text-sm text-muted">暂无会话</p>
-                  </div>
-                }
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-2 py-8">
-                <Bot size={28} className="text-muted/40" />
-                <p className="text-sm text-muted">暂无会话</p>
-              </div>
-            )
-          )}
-        </div>
-      </SectionHeader>
-
-      {/* Harnesses */}
-      <SectionHeader title="编排流程" onboardingTarget="harness-list" meta={`${shownHarnessNames.length}/${harnesses?.length ?? 0} 个`}>
-        <DataTable
-          columns={[
-            { key: 'name', title: '名称', sortable: true, minWidth: 200, priority: 'primary', render: (r: any) => (
-              <button
-                className="flex items-center gap-2 font-medium text-sm text-muted hover:opacity-80 underline-offset-2 hover:underline transition-colors"
-                onClick={() => setExpandedHarness(expandedHarness === r ? null : r)}
-              >
-                {expandedHarness === r ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                {r}
-              </button>
-            )},
-            { key: 'status', title: '状态', minWidth: 80, priority: 'primary', mobileLabel: null, render: (r: any) => <Badge variant="muted">{(typeof r === 'string' ? undefined : r?.status) ?? '-'}</Badge> },
-            { key: 'actions', title: '', width: '100px', minWidth: 100, render: (r: any) => (
-              <div className="flex items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={() => runHarnessMut.mutate(r)}>
-                  <Play size={14} /> 运行
-                </Button>
-              </div>
-            )},
-          ]}
-          data={shownHarnessNames}
-          keyFn={(r: any) => r}
-          empty={
-            <div className="flex flex-col items-center gap-2 py-8">
-              <Settings size={28} className="text-muted/40" />
-              <p className="text-sm text-muted">{harnessQuery ? '无匹配编排' : '暂无编排'}</p>
-            </div>
-          }
-        />
-
-        {/* Harness Detail */}
-        {expandedHarness && (
-          <div data-onboarding-target="harness-detail" className="mt-4 border-t border-line pt-4">
-            <div className="flex items-center justify-between mb-2">
-              <h4 className="text-title font-semibold">{expandedHarness}</h4>
-              <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={() => runHarnessMut.mutate(expandedHarness)}>
-                  <Play size={14} /> 运行
-                </Button>
-                <Button variant="ghost" size="sm" aria-label="删除编排" onClick={() => setDeleteHarnessTarget(expandedHarness)}>
-                  <Trash2 size={14} />
-                </Button>
-              </div>
-            </div>
-            {harnessDetail ? (
-              <>
-                <h5 className="text-xs font-semibold text-muted mb-2">定义</h5>
-                <HarnessTopology doc={harnessDetail} />
-                <pre className="text-xs font-mono bg-[#1d1d1f] text-[#f5f5f7] rounded-md p-4 overflow-auto max-h-64">
-                  {typeof harnessDetail === 'string' ? harnessDetail : JSON.stringify(harnessDetail, null, 2)}
-                </pre>
-              </>
-            ) : (
-              <Skeleton height={80} />
-            )}
-          </div>
-        )}
-      </SectionHeader>
-
-      {/* Harness Store */}
-      <SectionHeader title="编排商店" onboardingTarget="harness-store" meta={`${shownStore.length} 个`}>
-        {shownStore.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {shownStore.map((item: any) => (
-              <Card key={item.name} padding="md">
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2">
-                    <Package size={14} className="text-muted" />
-                    <span className="font-medium text-sm">{item.name}</span>
-                  </div>
-                  {item.description && <p className="text-xs text-muted">{item.description}</p>}
-                  <Button data-onboarding-target="harness-import" size="sm" variant="secondary" onClick={() => importStoreMut.mutate(item.name)}>
-                    <Plus size={14} /> 导入
-                  </Button>
-                </div>
-              </Card>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-col items-center gap-2 py-8">
-            <Package size={28} className="text-muted/40" />
-            <p className="text-sm text-muted">{storeSource.length ? '无匹配编排' : '暂无可用编排'}</p>
-          </div>
-        )}
-      </SectionHeader>
-
-      {/* Delete session confirm */}
-      <ConfirmDialog
-        open={!!deleteSessionTarget}
-        onClose={() => setDeleteSessionTarget(null)}
-        onConfirm={() => deleteSessionTarget && deleteSessionMut.mutate(deleteSessionTarget)}
-        loading={deleteSessionMut.isPending}
-        title="删除 Agent 会话"
-        description="会话历史将永久丢失，该操作不可撤销。"
-      />
-
-      {/* Delete harness confirm */}
-      <ConfirmDialog
-        open={!!deleteHarnessTarget}
-        onClose={() => setDeleteHarnessTarget(null)}
-        onConfirm={() => deleteHarnessTarget && deleteHarnessMut.mutate(deleteHarnessTarget)}
-        loading={deleteHarnessMut.isPending}
-        title={`删除编排 ${deleteHarnessTarget ?? ''}`}
-        description="编排定义将被永久删除，该操作不可撤销。"
-      />
-
-      {/* New Session Dialog */}
-      <Dialog open={newSessionOpen} onClose={() => setNewSessionOpen(false)} title="新建会话">
-        <div className="space-y-4">
-          <Select
-            label="模式"
-            value={sessionMode}
-            onChange={setSessionMode}
-            options={[
-              { value: 'agent', label: 'Agent' },
-              { value: 'harness', label: 'Harness' },
-            ]}
-          />
-          <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" onClick={() => setNewSessionOpen(false)}>取消</Button>
-            <Button onClick={() => newSessionMut.mutate(sessionMode)}>确认</Button>
-          </div>
-        </div>
-      </Dialog>
-        </>
-      }
-    />
-  )
+  return <div className="mt-5"><h4 className="mb-3 text-sm font-semibold">处理时间线</h4><ol className="space-y-3 border-l border-line pl-4">{timeline.map((e: MaintenanceRecord, i: number) => <li key={i}><div className="flex flex-wrap items-center gap-2"><Badge variant={tone(e.status ?? e.type)}>{text(e.status ?? e.type ?? e.kind)}</Badge><span className="text-xs text-muted">{time(e.ts ?? e.created_at)}</span></div><p className="mt-1 text-sm">{text(e.message ?? e.summary ?? e.action ?? e.kind)}</p></li>)}</ol></div>
 }

@@ -43,7 +43,7 @@ export default function DevOverview() {
   const aiContext = `开发概览: Agent ${agents.length} 个, MCP ${mcpServers.length} 个, LLM ${llmProviders.length} 个, Harness ${harnesses?.length ?? 0} 个`
 
   const links = [
-    { to: '/dev/harness', perm: 'dev.harness', icon: <Workflow size={18} className="text-ok" />, label: 'Agent 编排', sub: `${agents.length} 个 · ${agents.filter((a: any) => a.run_id).length} 运行中` },
+    { to: '/dev/harness', perm: 'dev.harness', icon: <Workflow size={18} className="text-ok" />, label: 'OPS', sub: 'AI 自动维护与事件闭环' },
     { to: '/dev/mcp', perm: 'dev.mcp', icon: <Plug size={18} className="text-warn" />, label: 'MCP 服务器', sub: `${mcpServers.length} 个 · ${mcpServers.filter((m: any) => m.enabled !== false).length} 启用` },
     { to: '/dev/llm', perm: 'dev.llm', icon: <Bot size={18} className="text-muted" />, label: 'LLM 服务', sub: `${llmProviders.length} 个 provider` },
   ].filter((l) => hasPerm(l.perm))

@@ -125,6 +125,31 @@ class LoopTests(unittest.TestCase):
         execute.assert_not_called()
         self.assertEqual(self.store._conn().execute("SELECT status FROM maintenance_runs WHERE id=?", (rid,)).fetchone()[0], "running")
 
+    @patch("maintenance_loop.execute_plan")
+    @patch("maintenance_loop.investigate")
+    def test_observe_auto_investigates_open_service_once(self, investigate, execute):
+        self.store.set_control("mode", "observe")
+        def plan_and_persist(store, iid, run_id=None):
+            store.update_incident(iid, store.get_incident(iid)["version"], plan={"actions": []}, status="planned")
+            return run_id, {"actions": []}
+        investigate.side_effect = plan_and_persist
+        with patch("maintenance_loop.collect", return_value={}), patch("maintenance_loop.log"):
+            maintenance_loop.tick(self.store)
+            maintenance_loop.tick(self.store)
+        investigate.assert_called_once()
+        execute.assert_not_called()
+        self.assertEqual(self.store.get_incident(self.iid)["status"], "planned")
+
+    @patch("maintenance_loop.execute_plan")
+    @patch("maintenance_loop.investigate")
+    def test_observe_skips_security_and_disabled(self, investigate, execute):
+        self.store.set_control("mode", "observe")
+        self.store.ingest(source="test", source_key="sec", fingerprint="s", category="security", resource="g", summary="finding")
+        with patch("maintenance_loop.collect", return_value={}), patch("maintenance_loop.log"), patch.dict(os.environ, {"YATTERRA_MAINTENANCE_ENABLED": "0"}):
+            maintenance_loop.tick(self.store)
+        investigate.assert_not_called()
+        execute.assert_not_called()
+
     @patch("maintenance_loop.execute_plan", return_value={"status": "resolved", "run_id": None})
     @patch("maintenance_loop.investigate", return_value=("r", {"diagnosis": "x", "actions": []}))
     def test_queued_survives_recovery_and_is_not_replayed(self, _investigate, _execute):
