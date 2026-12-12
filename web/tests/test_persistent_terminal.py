@@ -32,9 +32,8 @@ class RegistryTests(unittest.TestCase):
         shared = self.row("shared")
         self.assertRegex(personal["id"], r"^t_[0-9a-f]{32}$")
         self.assertEqual(personal["tmux_name"], "yt_" + personal["id"])
-        self.assertEqual(shared["socket_key"], "shared.sock")
-        self.assertEqual(socket_key("personal", "alice"), socket_key("personal", "alice"))
-        self.assertNotEqual(socket_key("personal", "alice"), socket_key("personal", "bob"))
+        self.assertEqual(personal["socket_key"], "shared.sock")
+        self.assertEqual(socket_key("personal", "alice"), socket_key("shared", "alice"))
         self.assertEqual([r["id"] for r in self.reg.visible("g", "alice", "personal")], [personal["id"]])
         self.assertEqual(len(self.reg.visible("g", "bob", "shared")), 1)
 
@@ -371,6 +370,46 @@ class RestTests(unittest.TestCase):
         self.assertEqual(self.reg.get(tid)["display_name"], "new")
         self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/kill", json={}).status_code, 200)
         self.assertTrue(self.reg.get(tid)["archived_at"])
+
+    def test_transfer_changes_only_scope_and_preserves_live_socket(self):
+        r = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"})
+        tid = r.json["id"]
+        before = self.reg.get(tid)
+        with self.reg.connect() as db:
+            db.execute("UPDATE terminals SET socket_key=? WHERE id=?", ("u-legacy.sock", tid))
+        with patch.object(self.backend, "create") as create, patch.object(self.backend, "kill") as kill:
+            r = self.client.post(f"/api/pods/g/terminals/{tid}/transfer", json={"scope": "shared"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json["scope"], "shared")
+            self.assertNotIn("socket_key", r.json)
+            create.assert_not_called()
+            kill.assert_not_called()
+        after = self.reg.get(tid)
+        self.assertEqual(after["socket_key"], "u-legacy.sock")
+        self.assertEqual(after["tmux_name"], before["tmux_name"])
+        self.assertEqual(len(self.reg.visible("g", "bob", "shared")), 1)
+        r = self.client.post(f"/api/pods/g/terminals/{tid}/transfer", json={"scope": "personal"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.reg.visible("g", "bob", "shared"), [])
+
+    def test_transfer_rejects_same_scope_and_non_manager(self):
+        r = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"})
+        tid = r.json["id"]
+        self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/transfer", json={"scope": "personal"}).status_code, 400)
+        self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/transfer", json={"scope": "other"}).status_code, 400)
+        with patch("terminal_registry.current_user_obj", return_value={"username": "bob", "role": "user"}):
+            self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/transfer", json={"scope": "shared"}).status_code, 403)
+
+    def test_kill_invokes_tmux_kill_and_archives(self):
+        r = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"})
+        tid = r.json["id"]
+        with patch.object(self.backend, "kill") as kill:
+            self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/kill", json={}).status_code, 200)
+            kill.assert_called_once()
+        row = self.reg.get(tid)
+        self.assertTrue(row["archived_at"])
+        self.assertIsNone(row["writer"])
+        self.assertIsNone(row["connection_id"])
 
     def test_bad_name_and_scope(self):
         self.assertEqual(self.client.post("/api/pods/g/terminals", json={"name": "x\n"}).status_code, 400)

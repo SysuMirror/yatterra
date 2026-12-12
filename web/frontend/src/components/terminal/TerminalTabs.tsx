@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { MoreHorizontal, Pencil, Plus, Power, Users, X } from 'lucide-react'
+import { ArrowRightLeft, MoreHorizontal, Pencil, Power, UserRound, Users, X } from 'lucide-react'
 import type { TerminalSession } from './terminalClient'
 import { cn } from '@/lib/cn'
 
@@ -10,14 +10,16 @@ interface TerminalTabsProps {
   onSelect: (id: string) => void
   onClose: (id: string) => void
   onCreate: (scope?: 'personal' | 'shared') => void
+  onTransfer: (id: string, scope: 'personal' | 'shared') => void
   onRename: (id: string, name: string) => void
   onKill: (id: string) => void
 }
-export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, onCreate, onRename, onKill }: TerminalTabsProps) {
+export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, onCreate, onTransfer, onRename, onKill }: TerminalTabsProps) {
   const [menu, setMenu] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [killId, setKillId] = useState<string | null>(null)
+  const [transferId, setTransferId] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const byId = new Map(sessions.map((s) => [s.id, s]))
@@ -65,6 +67,7 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
               className={cn('rounded p-0.5 hover:bg-white/15', active ? 'text-white/50' : 'opacity-0 group-hover:opacity-100')}><MoreHorizontal size={13} /></button>
             {menu === id && <div className="absolute right-0 top-6 z-30 w-36 rounded-md border border-white/10 bg-[#2c2c2e] py-1 text-xs shadow-xl">
               <button onClick={() => { setMenu(null); setRenaming(id) }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-white/10"><Pencil size={13} />重命名</button>
+              <button onClick={() => { setMenu(null); setTransferId(id) }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-white/10"><ArrowRightLeft size={13} />{s.scope === 'personal' ? '转为共享会话' : '转为个人会话'}</button>
               <button onClick={() => { setMenu(null); setKillId(id) }} className="flex w-full items-center gap-2 px-3 py-2 text-red-400 hover:bg-red-500/10"><Power size={13} />结束会话</button>
             </div>}
           </div>}
@@ -72,10 +75,20 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
       </div>
       </Fragment>
     })}
-    <button onClick={() => onCreate('personal')} title="新建个人终端" aria-label="新建个人终端"
-      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><Plus size={16} /></button>
+    <button onClick={() => onCreate('personal')} title="新建个人会话（仅自己可见）" aria-label="新建个人会话"
+      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><UserRound size={16} /></button>
     <button onClick={() => onCreate('shared')} title="新建共享会话（Pod 成员可见）" aria-label="新建共享会话"
-      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><Users size={15} /></button>
+      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><Users size={16} /></button>
+    {transferId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setTransferId(null)}>
+      <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">
+        <h3 className="text-sm font-semibold">转移终端会话？</h3>
+        <p className="mt-2 text-xs leading-5 text-white/60">“{byId.get(transferId)?.name}” 将转为{byId.get(transferId)?.scope === 'personal' ? '共享，Pod 成员可见' : '个人，仅自己可见'}。正在运行的进程不会中断。</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button onClick={() => setTransferId(null)} className="rounded px-3 py-1.5 text-xs text-white/70 hover:bg-white/10">取消</button>
+          <button onClick={() => { const s = byId.get(transferId)!; setTransferId(null); onTransfer(s.id, s.scope === 'personal' ? 'shared' : 'personal') }} className="rounded bg-blue-600 px-3 py-1.5 text-xs hover:bg-blue-500">确认转移</button>
+        </div>
+      </div>
+    </div>}
     {killId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setKillId(null)}>
       <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">
         <h3 className="text-sm font-semibold">结束终端会话？</h3>

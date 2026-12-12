@@ -12,6 +12,7 @@ interface TerminalSessionsState {
   busy: BusyInfo | null
   load: (pod: string, force?: boolean) => Promise<void>
   create: (pod: string, scope: TerminalScope, name: string) => Promise<TerminalSession>
+  transfer: (pod: string, id: string, scope: TerminalScope) => Promise<void>
   rename: (pod: string, id: string, name: string) => Promise<void>
   kill: (pod: string, id: string) => Promise<void>
   select: (pod: string, id: string | null) => void
@@ -52,6 +53,10 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
     set((s) => ({ pod, sessions: [...s.sessions.filter((x) => x.id !== session.id), session],
       activeId: session.id, openIds: [...s.openIds.filter((id) => id !== session.id), session.id], error: '' }))
     return session
+  },
+  transfer: async (pod, id, scope) => {
+    const session = await terminalClient.transfer(pod, id, scope)
+    set((s) => ({ sessions: s.sessions.map((x) => x.id === id ? session : x) }))
   },
   rename: async (pod, id, name) => {
     await terminalClient.rename(pod, id, name)

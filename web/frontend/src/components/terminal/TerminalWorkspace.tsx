@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { Loader2, Plus, RefreshCw, ShieldCheck, TerminalSquare } from 'lucide-react'
+import { Loader2, RefreshCw, ShieldCheck, TerminalSquare, UserRound, Users } from 'lucide-react'
 import { PersistentTerminal, type PersistentTerminalHandle } from './PersistentTerminal'
 import { TerminalTabs } from './TerminalTabs'
 import type { BusyInfo } from './terminalClient'
@@ -59,6 +59,12 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       try { await store.rename(pod, id, name); toast({ type: 'success', message: '已重命名' }) }
       catch (e: any) { toast({ type: 'error', message: e?.message || '重命名失败' }) }
     }
+    const transfer = async (id: string, scope: 'personal' | 'shared') => {
+      try {
+        await store.transfer(pod, id, scope)
+        toast({ type: 'success', message: scope === 'shared' ? '已转为共享会话' : '已转为个人会话' })
+      } catch (e: any) { toast({ type: 'error', message: e?.message || '转移失败' }) }
+    }
     const kill = async (id: string) => {
       try { await store.kill(pod, id); toast({ type: 'success', message: '会话已结束' }) }
       catch (e: any) { toast({ type: 'error', message: e?.message || '结束失败' }) }
@@ -74,6 +80,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
         onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
         onClose={(id) => store.closeView(id)} onCreate={create}
         onRename={rename}
+        onTransfer={transfer}
         onKill={kill} />}
       <div className="relative min-h-0 flex-1">
         {active ? <PersistentTerminal key={active.id} ref={termRef} pod={pod} terminalId={active.id} active
@@ -83,10 +90,16 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             {store.capabilities && !store.capabilities.tmuxInstalled ?
               <div className="max-w-sm space-y-2"><p>此 Pod 未安装 tmux，无法创建持久终端。</p><p className="text-xs text-white/35">{store.capabilities.installHint || '请在镜像中安装 tmux 后重试。'}</p></div> :
               <p>新建终端开始工作，关闭页面不会中断任务。</p>}
-            <button onClick={() => void create()} disabled={creating || !store.capabilities?.tmuxInstalled}
-              className="flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-xs text-white hover:bg-blue-500 disabled:opacity-40">
-              {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}新建个人终端
-            </button>
+            <div className="flex items-center gap-2">
+              <button onClick={() => void create('personal')} disabled={creating || !store.capabilities?.tmuxInstalled}
+                className="flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-xs text-white hover:bg-blue-500 disabled:opacity-40">
+                {creating ? <Loader2 size={14} className="animate-spin" /> : <UserRound size={14} />}新建个人终端
+              </button>
+              <button onClick={() => void create('shared')} disabled={creating || !store.capabilities?.tmuxInstalled}
+                className="flex items-center gap-2 rounded border border-white/15 px-4 py-2 text-xs text-white/75 hover:bg-white/10 disabled:opacity-40">
+                {creating ? <Loader2 size={14} className="animate-spin" /> : <Users size={14} />}新建共享终端
+              </button>
+            </div>
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
           </div>}
         {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-[#302a1e]/95 px-4 py-3 text-xs text-amber-100">

@@ -3,7 +3,6 @@
 tmux is the source of liveness; SQLite only stores ownership and attachment
 leases.  One Gunicorn worker owns the in-process lease lock (documented plan).
 """
-import hashlib
 import os
 import re
 import secrets
@@ -39,9 +38,9 @@ def db_path():
 
 
 def socket_key(scope, owner):
-    # Never expose the username hash through the API.
-    digest = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:24]
-    return "shared.sock" if scope == "shared" else "u-" + digest + ".sock"
+    # Personal/shared isolation is enforced by the registry ACL. A single tmux
+    # socket lets scope changes preserve the live session and all its processes.
+    return "shared.sock"
 
 
 def valid_name(value):
@@ -105,7 +104,7 @@ class Registry:
                 and (scope is None or r["scope"] == scope)]
 
     def update(self, tid, **fields):
-        allowed = {"display_name", "last_attached_at", "archived_at", "lost",
+        allowed = {"display_name", "scope", "last_attached_at", "archived_at", "lost",
                    "writer", "connection_id", "lease_until"}
         if not fields or not set(fields) <= allowed:
             raise ValueError("invalid fields")
@@ -243,13 +242,31 @@ def terminal_bp(registry, backend):
         item["canManage"] = True
         return jsonify(item)
 
+    @bp.post("/<pod>/terminals/<tid>/transfer")
+    def transfer_terminal(pod, tid):
+        info = access(pod)
+        row = owned(pod, tid)
+        if not can_manage(row, g.api_user, info):
+            raise TerminalError("FORBIDDEN", "只有创建者或 Pod owner 可转移会话", 403)
+        scope = (request.get_json(silent=True) or {}).get("scope")
+        if scope not in _SCOPES or scope == row["scope"]:
+            raise TerminalError("BAD_SCOPE", "目标 scope 无效")
+        # tmux cannot move a live session between servers/sockets. Keep its
+        # existing socket (legacy personal sockets remain valid) and change only
+        # the registry ACL; the process tree is never interrupted.
+        registry.update(tid, scope=scope)
+        audit.record("terminal_transfer", detail=f"pod={pod} terminal_id={tid} from={row['scope']} to={scope}", actor=actor())
+        item = public_row(registry.get(tid), True)
+        item["canManage"] = True
+        return jsonify(item)
+
     @bp.post("/<pod>/terminals/<tid>/kill")
     def kill_terminal(pod, tid):
         info = access(pod)
         row = owned(pod, tid)
         if not can_manage(row, g.api_user, info):
             raise TerminalError("FORBIDDEN", "只有创建者或 Pod owner 可结束会话", 403)
-        backend.kill(pod, row)
+        backend.kill(pod, row)  # kill-session terminates the tmux session and its processes.
         registry.update(tid, archived_at=time.time(), writer=None, connection_id=None, lease_until=None)
         audit.record("terminal_kill", detail=f"pod={pod} terminal_id={tid}", actor=actor())
         return jsonify(ok=True)

@@ -33,6 +33,8 @@ export const terminalClient = {
     api.post<TerminalSession>(base(pod), { scope, name }),
   rename: (pod: string, id: string, name: string) =>
     api.post(`${base(pod)}/${encodeURIComponent(id)}/rename`, { name }),
+  transfer: (pod: string, id: string, scope: TerminalScope) =>
+    api.post<TerminalSession>(`${base(pod)}/${encodeURIComponent(id)}/transfer`, { scope }),
   kill: (pod: string, id: string) =>
     api.post(`${base(pod)}/${encodeURIComponent(id)}/kill`),
   attach: (socket: TerminalSocket, options: AttachOptions) =>
