@@ -124,3 +124,57 @@ as-is while the probe is down (by design).
 a stale lock from a crashed run clears on the next cycle. If the DB itself is
 corrupt, stop the sampler, `.backup` what's readable, remove and let it
 recreate.
+
+## Runtime SQLite → shared MySQL migration
+
+The seven runtime stores (`terminal`, `fleet`, `scan`, `pwa_alerts`,
+`maintenance`, `usage`, `feature`) can use the existing `platform-infra/mysql`
+service. SQLite remains the default until a store is explicitly cut over;
+Redis remains cache/messaging infrastructure, not durable relational storage.
+
+Use `YATTERRA_DB_BACKEND=mysql` for all stores, or override one store with
+`YATTERRA_<STORE>_BACKEND=sqlite|mysql`. `YATTERRA_MYSQL_DATABASE` optionally
+selects a database (default: the platform `yatterra` database). Credentials
+come from the existing `db.conf`/service discovery; never put them in unit
+files or logs. Runtime tables use the `rt_` prefix.
+
+**Cut over one store at a time.** Pre-copy large stores while they still run,
+then stop every writer for that store (including web background threads).
+Run the dry-run, then apply the import:
+
+```sh
+set -a; . /opt/yatterra/.env; set +a
+cd /opt/yatterra/web
+python3 scripts/migrate_runtime_sqlite.py fleet
+python3 scripts/migrate_runtime_sqlite.py fleet --apply
+python3 scripts/smoke_runtime_mysql.py   # isolated DB only; see script header
+```
+
+The importer uses SQLite's backup API (including committed WAL data), stores
+a mode-0600 backup plus SHA-256 under `/opt/yatterra/backups/runtime-sqlite`,
+and validates source primary keys. It is idempotent but does not delete
+destination-only rows. Set the selected backend in the service environment,
+restart readers before the single writer, and verify business state before
+moving to the next store. Restart `yatterra-web` after all backend changes so
+its in-process alert/scan/maintenance threads also reload configuration.
+
+**Rollback:** before MySQL accepts writes, restore the SQLite backend and
+restart. After MySQL accepts writes, do not simply flip back: stop writers,
+export/replay all intervening inserts, updates and deletes, validate, then
+restore. Keep the SQLite backups throughout the observation window.
+
+## Shared MySQL performance baseline
+
+- `platform-infra/mysql` uses a 512 MiB InnoDB buffer pool (requests 512 MiB,
+  limit 1 GiB) and a Recreate rollout because the data directory is a
+  single-Pod hostPath. Apply configuration changes through the Deployment args.
+- Slow queries are recorded in `mysql.slow_log` for statements over 1 second.
+  Review with `SELECT sql_text, COUNT(*), AVG(query_time), SUM(query_time),
+  SUM(rows_examined), SUM(rows_sent) FROM mysql.slow_log GROUP BY sql_text
+  ORDER BY SUM(query_time) DESC LIMIT 20;`. Rotate the table periodically.
+- Online index additions use `ALGORITHM=INPLACE, LOCK=NONE` during normal
+  operation. Runtime stores must keep corresponding indexes in their DDL so
+  newly provisioned databases have the same query plans.
+- Alert retention runs at most hourly by default
+  (`YATTERRA_ALERT_CLEANUP_INTERVAL=3600`), independently of the 15-second
+  monitoring loop. Tune retention and scan limits together.

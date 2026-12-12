@@ -1,7 +1,7 @@
 """Persistent terminal metadata and REST API.
 
-tmux is the source of liveness; SQLite only stores ownership and attachment
-leases.  One Gunicorn worker owns the in-process lease lock (documented plan).
+tmux is the source of liveness; the registry stores ownership and attachment
+leases. SQLite remains the default; MySQL enables cross-process lease claims.
 """
 import os
 import re
@@ -25,6 +25,38 @@ except Exception:
 
 ID_RE = re.compile(r"^t_[0-9a-f]{32}$")
 _SCOPES = {"personal", "shared"}
+
+# Migration tooling consumes these exports; runtime_db owns connection config.
+MYSQL_TABLES = ("terminals",)
+MYSQL_DDL = ("""CREATE TABLE IF NOT EXISTS rt_terminals (
+    id VARCHAR(34) PRIMARY KEY, pod VARCHAR(255) NOT NULL,
+    pod_uid TEXT NOT NULL, scope VARCHAR(16) NOT NULL,
+    owner VARCHAR(255) NOT NULL, tmux_name VARCHAR(64) NOT NULL UNIQUE,
+    socket_key VARCHAR(255) NOT NULL, display_name VARCHAR(255) NOT NULL,
+    created_at DOUBLE NOT NULL, last_attached_at DOUBLE NULL,
+    archived_at DOUBLE NULL, lost INT NOT NULL DEFAULT 0,
+    pinned INT NOT NULL DEFAULT 0, locked INT NOT NULL DEFAULT 0,
+    writer TEXT NULL, connection_id VARCHAR(255) NULL,
+    lease_until DOUBLE NULL,
+    INDEX idx_terminals_pod (pod, archived_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",)
+
+
+
+class _CursorDB:
+    """Expose the small cursor surface used by the registry."""
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def execute(self, sql, params=()):
+        self._cursor.execute(sql, params)
+        return self
+
+    def fetchone(self):
+        return self._cursor.fetchone()
+
+    def fetchall(self):
+        return self._cursor.fetchall()
 
 
 class TerminalError(Exception):
@@ -50,11 +82,22 @@ def valid_name(value):
 
 
 class Registry:
-    def __init__(self, path=None, now=time.time):
+    def __init__(self, path=None, now=time.time, backend=None):
         self.path = path or db_path()
         self.now = now
+        self.backend = backend or os.environ.get("YATTERRA_TERMINAL_BACKEND") or os.environ.get("YATTERRA_DB_BACKEND") or "sqlite"
+        if self.backend not in ("sqlite", "mysql"):
+            raise ValueError("unsupported terminal backend")
         self.lock = threading.RLock()
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        if self.backend == "sqlite":
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        self._schema()
+
+    def _schema(self):
+        if self.backend == "mysql":
+            import runtime_db
+            runtime_db.execute_ddl("terminal", MYSQL_DDL)
+            return
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("""CREATE TABLE IF NOT EXISTS terminals (
@@ -63,10 +106,24 @@ class Registry:
                 socket_key TEXT NOT NULL, display_name TEXT NOT NULL,
                 created_at REAL NOT NULL, last_attached_at REAL,
                 archived_at REAL, lost INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
                 writer TEXT, connection_id TEXT, lease_until REAL)""")
+            # Existing installations gain the same columns without rebuilding metadata.
+            columns = {r[1] for r in db.execute("PRAGMA table_info(terminals)")}
+            if "pinned" not in columns:
+                db.execute("ALTER TABLE terminals ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            if "locked" not in columns:
+                db.execute("ALTER TABLE terminals ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
+        if self.backend == "mysql":
+            import runtime_db
+            with runtime_db.connect("terminal") as cn:
+                cn.autocommit(True)
+                with cn.cursor() as db:
+                    yield _CursorDB(db)
+            return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -74,6 +131,13 @@ class Registry:
                 yield db
         finally:
             db.close()
+
+    def _sql(self, sql):
+        if self.backend == "mysql":
+            import runtime_db
+            sql = sql.replace("terminals", runtime_db.table("terminals"))
+            return runtime_db.params(sql)
+        return sql
 
     def create(self, pod, uid, scope, owner, name):
         if scope not in _SCOPES or not valid_name(name):
@@ -83,52 +147,73 @@ class Registry:
                    tmux_name="yt_" + tid, socket_key=socket_key(scope, owner),
                    display_name=name.strip(), created_at=self.now())
         with self.lock, self.connect() as db:
-            db.execute("""INSERT INTO terminals
+            db.execute(self._sql("""INSERT INTO terminals
                 (id,pod,pod_uid,scope,owner,tmux_name,socket_key,display_name,created_at)
-                VALUES (:id,:pod,:pod_uid,:scope,:owner,:tmux_name,:socket_key,:display_name,:created_at)""", row)
+                VALUES (?,?,?,?,?,?,?,?,?)"""),
+                tuple(row[k] for k in ("id", "pod", "pod_uid", "scope", "owner", "tmux_name",
+                                       "socket_key", "display_name", "created_at")))
         return self.get(tid)
 
     def get(self, tid):
         if not isinstance(tid, str) or not ID_RE.fullmatch(tid):
             raise TerminalError("BAD_TERMINAL", "终端 ID 无效", 404)
         with self.connect() as db:
-            row = db.execute("SELECT * FROM terminals WHERE id=?", (tid,)).fetchone()
+            row = db.execute(self._sql("SELECT * FROM terminals WHERE id=?"), (tid,)).fetchone()
         if not row:
             raise TerminalError("NOT_FOUND", "终端不存在", 404)
         return dict(row)
 
     def visible(self, pod, actor, scope=None):
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM terminals WHERE pod=? AND archived_at IS NULL", (pod,)).fetchall()
-        return [dict(r) for r in rows if (r["scope"] == "shared" or r["owner"] == actor)
-                and (scope is None or r["scope"] == scope)]
+            rows = db.execute(self._sql("SELECT * FROM terminals WHERE pod=? AND archived_at IS NULL"), (pod,)).fetchall()
+        return sorted([dict(r) for r in rows if (r["scope"] == "shared" or r["owner"] == actor)
+                and (scope is None or r["scope"] == scope)],
+                key=lambda r: (-bool(r.get("pinned")), -(r.get("created_at") or 0)))
 
     def update(self, tid, **fields):
         allowed = {"display_name", "scope", "last_attached_at", "archived_at", "lost",
-                   "writer", "connection_id", "lease_until"}
+                   "writer", "connection_id", "lease_until", "pinned", "locked"}
         if not fields or not set(fields) <= allowed:
             raise ValueError("invalid fields")
         with self.lock, self.connect() as db:
-            db.execute("UPDATE terminals SET " + ",".join(k + "=?" for k in fields)
-                       + " WHERE id=?", (*fields.values(), tid))
+            db.execute(self._sql("UPDATE terminals SET " + ",".join(k + "=?" for k in fields)
+                       + " WHERE id=?"), (*fields.values(), tid))
 
     def claim(self, tid, connection_id, take_over=False, lease=30):
-        with self.lock, self.connect() as db:
-            row = db.execute("SELECT * FROM terminals WHERE id=?", (tid,)).fetchone()
+        if not isinstance(connection_id, str) or not ID_RE.fullmatch(tid):
+            raise TerminalError("BAD_TERMINAL", "终端 ID 无效", 404)
+        now = self.now()
+        # A dedicated connection holds the row lock through the decision and
+        # update, so concurrent processes cannot both become the writer.
+        with self.lock, self._transaction() as db:
+            query = "SELECT * FROM terminals WHERE id=?"
+            if self.backend == "mysql":
+                query += " FOR UPDATE"
+            row = db.execute(self._sql(query), (tid,)).fetchone()
             if not row:
                 raise TerminalError("NOT_FOUND", "终端不存在", 404)
-            now = self.now()
             old = row["connection_id"]
             if old and old != connection_id and (row["lease_until"] or 0) > now and not take_over:
                 raise TerminalError("BUSY", "终端正被其他连接使用", 409)
-            db.execute("UPDATE terminals SET writer=?,connection_id=?,lease_until=? WHERE id=?",
+            db.execute(self._sql("UPDATE terminals SET writer=?,connection_id=?,lease_until=? WHERE id=?"),
                        (connection_id, connection_id, now + lease, tid))
+            row = db.execute(self._sql("SELECT * FROM terminals WHERE id=?"), (tid,)).fetchone()
         return dict(row)
 
+    @contextmanager
+    def _transaction(self):
+        if self.backend == "mysql":
+            import runtime_db
+            with runtime_db.tx("terminal") as (cn, cur):
+                yield _CursorDB(cur)
+            return
+        with self.connect() as db:
+            yield db
+
     def release(self, tid, connection_id):
-        with self.lock, self.connect() as db:
-            db.execute("""UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL
-                          WHERE id=? AND connection_id=?""", (tid, connection_id))
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("""UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL
+                          WHERE id=? AND connection_id=?"""), (tid, connection_id))
 
     def is_writer(self, tid, connection_id):
         row = self.get(tid)
@@ -157,6 +242,7 @@ def public_row(row, installed=False):
     """API projection: never leak socket paths, Pod UID or lease internals."""
     out = {k: row.get(k) for k in ("id", "scope", "owner", "created_at", "state", "lost")}
     out.update(name=row.get("display_name"), tmuxInstalled=installed,
+               pinned=bool(row.get("pinned")), locked=bool(row.get("locked")),
                attached=bool(row.get("writer") and (row.get("lease_until") or 0) > time.time()),
                canWrite=True, canManage=False)
     return out
@@ -260,12 +346,35 @@ def terminal_bp(registry, backend):
         item["canManage"] = True
         return jsonify(item)
 
+    @bp.post("/<pod>/terminals/<tid>/flags")
+    def set_terminal_flags(pod, tid):
+        info = access(pod)
+        row = owned(pod, tid)
+        if not can_manage(row, g.api_user, info):
+            raise TerminalError("FORBIDDEN", "只有创建者或 Pod owner 可修改会话设置", 403)
+        body = request.get_json(silent=True) or {}
+        fields = {}
+        for key in ("pinned", "locked"):
+            if key in body:
+                if not isinstance(body[key], bool):
+                    raise TerminalError("BAD_FLAGS", f"{key} 必须为布尔值")
+                fields[key] = int(body[key])
+        if not fields:
+            raise TerminalError("BAD_FLAGS", "没有需要更新的设置")
+        registry.update(tid, **fields)
+        audit.record("terminal_flags", detail=f"pod={pod} terminal_id={tid} fields={','.join(fields)}", actor=actor())
+        item = public_row(registry.get(tid), True)
+        item["canManage"] = True
+        return jsonify(item)
+
     @bp.post("/<pod>/terminals/<tid>/kill")
     def kill_terminal(pod, tid):
         info = access(pod)
         row = owned(pod, tid)
         if not can_manage(row, g.api_user, info):
             raise TerminalError("FORBIDDEN", "只有创建者或 Pod owner 可结束会话", 403)
+        if row.get("locked"):
+            raise TerminalError("LOCKED", "会话已锁定，请先解锁再结束", 409)
         backend.kill(pod, row)  # kill-session terminates the tmux session and its processes.
         registry.update(tid, archived_at=time.time(), writer=None, connection_id=None, lease_until=None)
         audit.record("terminal_kill", detail=f"pod={pod} terminal_id={tid}", actor=actor())

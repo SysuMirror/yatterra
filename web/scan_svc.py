@@ -28,6 +28,7 @@ import threading
 import time
 
 import siteconf
+import runtime_db
 
 log = logging.getLogger(__name__)
 
@@ -1027,13 +1028,67 @@ SCANS = {"code": scan_code, "files": scan_files, "k8s": scan_k8s, "host": scan_h
 
 
 # ── 存储 ────────────────────────────────────────────────────────────────────
+MYSQL_TABLES = ("scan_run", "scan_finding")
+MYSQL_DDL = (
+    """CREATE TABLE IF NOT EXISTS rt_scan_run (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, ts DOUBLE NOT NULL,
+      `trigger` TEXT, n_total INTEGER, n_new INTEGER,
+      n_crit INTEGER, n_high INTEGER, n_med INTEGER, n_low INTEGER,
+      duration_s REAL, error TEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS rt_scan_finding (
+      fingerprint VARCHAR(16) NOT NULL PRIMARY KEY, check_id TEXT,
+      severity VARCHAR(16), title TEXT, file TEXT, line INTEGER,
+      snippet TEXT, detail TEXT, first_seen DOUBLE, last_seen DOUBLE,
+      status VARCHAR(16) DEFAULT 'open', scope TEXT, category VARCHAR(32),
+      confidence VARCHAR(32), source VARCHAR(32) DEFAULT 'static',
+      KEY rt_scan_scope (scope(32)), KEY rt_scan_cat (category))
+      ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+)
+
+_MYSQL_SCHEMA = MYSQL_DDL
+
+
+def _mysql():
+    return runtime_db.backend("scan") == "mysql"
+
+
 def _db():
+    """Legacy SQLite connection API; MySQL callers use the contexts below."""
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
 
+def _table(name):
+    return runtime_db.table("scan_" + name) if _mysql() else "scan_" + name
+
+
+def _read(sql, args=()):
+    """Run a read and return a list of dictionaries on either backend."""
+    if not _mysql():
+        with _db() as db:
+            return [dict(r) for r in db.execute(sql, args).fetchall()]
+    with runtime_db.connect("scan") as cn, cn.cursor() as cur:
+        cur.execute(runtime_db.params(sql), args)
+        return list(cur.fetchall())
+
+
+def _write(sql, args=(), many=False):
+    """Execute one mutation in an explicit transaction; return lastrowid."""
+    if not _mysql():
+        with _db() as db:
+            cur = db.executemany(sql, args) if many else db.execute(sql, args)
+            return cur.lastrowid
+    with runtime_db.tx("scan") as (cn, cur):
+        cur.executemany(runtime_db.params(sql), args) if many else cur.execute(
+            runtime_db.params(sql), args)
+        return cur.lastrowid
+
+
 def init_db():
+    if _mysql():
+        runtime_db.execute_ddl("scan", _MYSQL_SCHEMA)
+        return
     try:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     except OSError:
@@ -1042,7 +1097,7 @@ def init_db():
         db.executescript("""
         CREATE TABLE IF NOT EXISTS scan_run (
           id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
-          trigger TEXT, n_total INTEGER, n_new INTEGER,
+          `trigger` TEXT, n_total INTEGER, n_new INTEGER,
           n_crit INTEGER, n_high INTEGER, n_med INTEGER, n_low INTEGER,
           duration_s REAL, error TEXT);
         CREATE TABLE IF NOT EXISTS scan_finding (
@@ -1057,23 +1112,56 @@ def init_db():
                 db.execute(f"ALTER TABLE scan_finding ADD COLUMN {col} {ddl}")
         db.execute("CREATE INDEX IF NOT EXISTS ix_scan_scope ON scan_finding(scope)")
         db.execute("CREATE INDEX IF NOT EXISTS ix_scan_cat ON scan_finding(category)")
-    return
 
 
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
 def _persist(all_f, now):
-    """写入/更新 findings，返回 (n_new, new_high_critical)。按 fingerprint 去重。"""
-    n_new = 0
-    new_hi = []
-    seen = set()
-    with _db() as db:
-        for f in all_f:
-            fp = f["fingerprint"]
-            if fp in seen:
-                continue
+    """Write findings atomically; MySQL upsert preserves first_seen and ignored state."""
+    n_new, new_hi, seen = 0, [], set()
+    unique = []
+    for f in all_f:
+        fp = f["fingerprint"]
+        if fp not in seen:
             seen.add(fp)
+            unique.append(f)
+    if _mysql():
+        insert = ("INSERT IGNORE INTO rt_scan_finding(fingerprint,check_id,severity,title,file,line,"
+                  "snippet,detail,first_seen,last_seen,status,scope,category,confidence,source) "
+                  "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'open',%s,%s,%s,%s) ")
+        with runtime_db.tx("scan") as (cn, cur):
+            for f in unique:
+                cur.execute(insert, (f["fingerprint"], f["check"], f["severity"], f["title"],
+                                     f["file"], f["line"], f["snippet"], f["detail"], now, now,
+                                     f.get("scope"), f.get("category"), f.get("confidence", "rule"),
+                                     f.get("source", "static")))
+                # INSERT IGNORE reports one only for an actual insert. A changed
+                # ON DUPLICATE KEY UPDATE can also report one and must not count
+                # as a new finding.
+                if cur.rowcount == 1:
+                    n_new += 1
+                    if f["severity"] in ("critical", "high"):
+                        new_hi.append(f)
+                else:
+                    cur.execute("SELECT status FROM rt_scan_finding WHERE fingerprint=%s",
+                                (f["fingerprint"],))
+                    status = cur.fetchone()["status"]
+                    if status == "ignored":
+                        cur.execute("UPDATE rt_scan_finding SET last_seen=%s WHERE fingerprint=%s",
+                                    (now, f["fingerprint"]))
+                    else:
+                        cur.execute("UPDATE rt_scan_finding SET last_seen=%s,severity=%s,snippet=%s,"
+                                    "detail=%s,scope=%s,category=%s,confidence=%s,source=%s "
+                                    "WHERE fingerprint=%s",
+                                    (now, f["severity"], f["snippet"], f["detail"], f.get("scope"),
+                                     f.get("category"), f.get("confidence", "rule"),
+                                     f.get("source", "static"), f["fingerprint"]))
+        return n_new, new_hi
+    # SQLite: preserve the historical read-then-write behavior and transaction.
+    with _db() as db:
+        for f in unique:
+            fp = f["fingerprint"]
             row = db.execute("SELECT status FROM scan_finding WHERE fingerprint=?", (fp,)).fetchone()
             if row is None:
                 n_new += 1
@@ -1098,20 +1186,27 @@ def _persist(all_f, now):
 
 
 def _auto_resolve(all_f):
-    """把本轮没再被命中的 static finding 置 resolved（LLM 结论/已忽略的保持不动）。"""
+    """Resolve stale static findings only; never touch LLM conclusions or ignored rows."""
     seen = {f["fingerprint"] for f in all_f}
-    with _db() as db:
-        rows = db.execute(
-            "SELECT fingerprint FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(source,'static') NOT LIKE '%llm%' "
-            "AND check_id NOT LIKE 'llm/%'").fetchall()
+    if _mysql():
+        if not seen:
+            return
+        _write("UPDATE rt_scan_finding SET status='resolved' WHERE COALESCE(status,'open')='open' "
+               "AND COALESCE(source,'static') NOT LIKE '%%llm%%' AND check_id NOT LIKE 'llm/%%' "
+               "AND fingerprint NOT IN (%s)" % ",".join(["%s"] * len(seen)), tuple(seen))
+    else:
+        rows = _read("SELECT fingerprint FROM scan_finding WHERE COALESCE(status,'open')='open' "
+                     "AND COALESCE(source,'static') NOT LIKE '%llm%' "
+                     "AND check_id NOT LIKE 'llm/%'")
         stale = [r["fingerprint"] for r in rows if r["fingerprint"] not in seen]
         for i in range(0, len(stale), 400):
             chunk = stale[i:i + 400]
-            db.execute("UPDATE scan_finding SET status='resolved' WHERE fingerprint IN (%s)"
-                       % ",".join("?" * len(chunk)), chunk)
-    if stale:
-        log.info("scan auto-resolved %d stale findings", len(stale))
+            _write("UPDATE scan_finding SET status='resolved' WHERE fingerprint IN (%s)"
+                   % ",".join("?" * len(chunk)), chunk)
+        if stale:
+            log.info("scan auto-resolved %d stale findings", len(stale))
+            return
+        return
 
 
 def run_scan(kinds=None, trigger="manual"):
@@ -1120,8 +1215,6 @@ def run_scan(kinds=None, trigger="manual"):
     kinds = [k for k in (kinds or list(SCANS.keys())) if SCANS.get(k)]
     t0 = time.time()
     all_f, err = [], None
-    # 四层相互独立，并行跑：code 是 CPU 密集（正则/GIL），files 以 stat I/O 为主，
-    # k8s 走子进程（释放 GIL）——线程并行能把总耗时压到 ≈ 最慢一层的耗时。
     results = {}
     if len(kinds) > 1:
         from concurrent.futures import ThreadPoolExecutor
@@ -1135,7 +1228,7 @@ def run_scan(kinds=None, trigger="manual"):
                     except Exception as e:
                         err = f"{k}: {e}"
                         log.exception("scan %s failed", k)
-        except Exception as e:  # 兜底：线程池不可用则退回串行
+        except Exception:
             log.exception("parallel scan failed, fallback serial")
             results = {}
     if not results:
@@ -1153,16 +1246,11 @@ def run_scan(kinds=None, trigger="manual"):
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
     try:
         n_new, new_hi = _persist(all_f, now)
-        with _db() as db:
-            cur = db.execute(
-                "INSERT INTO scan_run(ts,trigger,n_total,n_new,n_crit,n_high,n_med,"
-                "n_low,duration_s,error) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (now, trigger, len(all_f), n_new, counts["critical"], counts["high"],
-                 counts["medium"], counts["low"], round(now - t0, 2), err))
-            run_id = cur.lastrowid
-        # 自动收敛：本轮**全量**（四类都跑到、且无错）后，把没再被命中的 static
-        # finding 置 resolved——规则收紧 / 加了排除 / 文件已删除之后，旧行不该永远
-        # 挂在 open 里（否则面板只增不减，「误报太多」）。
+        run_id = _write(
+            "INSERT INTO %s(ts,`trigger`,n_total,n_new,n_crit,n_high,n_med,"
+            "n_low,duration_s,error) VALUES(?,?,?,?,?,?,?,?,?,?)" % _table("run"),
+            (now, trigger, len(all_f), n_new, counts["critical"], counts["high"],
+             counts["medium"], counts["low"], round(now - t0, 2), err))
         if set(kinds) >= {"code", "files", "k8s", "host"} and not err:
             _auto_resolve(all_f)
     except Exception as e:
@@ -1203,25 +1291,17 @@ def candidates_for_scope(scope, limit=30):
     """取某 Pod 的 L1 候选（未忽略、非 llm 来源），供 LLM 复核。"""
     limit = max(1, min(100, int(limit)))
     init_db()
-    with _db() as db:
-        rows = db.execute(
-            "SELECT fingerprint,check_id,severity,title,file,line,snippet,detail "
-            "FROM scan_finding WHERE scope=? AND status='open' AND "
-            "COALESCE(source,'static')!='llm' "
-            "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
-            "WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ?",
-            (scope, limit)).fetchall()
-    return [dict(r) for r in rows]
+    return _read(
+        "SELECT fingerprint,check_id,severity,title,file,line,snippet,detail "
+        "FROM %s WHERE scope=? AND status='open' AND "
+        "COALESCE(source,'static')!='llm' "
+        "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+        "WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ?" % _table("finding"),
+        (scope, limit))
 
 
 def apply_llm_verdict(fingerprint, verdict, severity=None, reason=None, model=""):
-    """把 LLM 对某条 L1 候选的判定写回。
-
-    verdict: true_positive | false_positive | uncertain
-      false_positive → 直接置 ignored（并记原因）
-      severity 覆盖 → 校准等级
-    所有被 LLM 处理过的行标记 confidence='llm'。
-    """
+    """把 LLM 对某条 L1 候选的判定写回。"""
     v = str(verdict or "").lower()
     if v not in ("true_positive", "false_positive", "uncertain"):
         return False
@@ -1229,21 +1309,20 @@ def apply_llm_verdict(fingerprint, verdict, severity=None, reason=None, model=""
     note = (f"[LLM复核:{model or '?'}] {v}"
             + (f" 等级→{severity}" if severity else "")
             + (f" {reason}" if reason else ""))[:300]
-    with _db() as db:
-        row = db.execute("SELECT detail FROM scan_finding WHERE fingerprint=?", (fingerprint,)).fetchone()
-        if row is None:
-            return False
-        detail = (str(row["detail"] or "") + " | " + note)[:600]
-        if v == "false_positive":
-            db.execute("UPDATE scan_finding SET status='ignored', confidence='llm', "
-                       "source='static+llm', detail=?, last_seen=? WHERE fingerprint=?",
-                       (detail, time.time(), fingerprint))
-        else:
-            sets, args = ["confidence='llm'", "source='static+llm'", "detail=?", "last_seen=?"], [detail, time.time()]
-            if severity in ("critical", "high", "medium", "low"):
-                sets.append("severity=?"); args.append(severity)
-            args.append(fingerprint)
-            db.execute(f"UPDATE scan_finding SET {', '.join(sets)} WHERE fingerprint=?", args)
+    rows = _read("SELECT detail FROM %s WHERE fingerprint=?" % _table("finding"), (fingerprint,))
+    if not rows:
+        return False
+    detail = (str(rows[0]["detail"] or "") + " | " + note)[:600]
+    if v == "false_positive":
+        _write("UPDATE %s SET status='ignored', confidence='llm', source='static+llm', "
+               "detail=?, last_seen=? WHERE fingerprint=?" % _table("finding"),
+               (detail, time.time(), fingerprint))
+    else:
+        sets, args = ["confidence='llm'", "source='static+llm'", "detail=?", "last_seen=?"], [detail, time.time()]
+        if severity in ("critical", "high", "medium", "low"):
+            sets.append("severity=?"); args.append(severity)
+        args.append(fingerprint)
+        _write(f"UPDATE {_table('finding')} SET {', '.join(sets)} WHERE fingerprint=?", args)
     return True
 
 
@@ -1282,7 +1361,6 @@ def ingest_llm_findings(scope, items, model=""):
         return 0
     init_db()
     n_new, _ = _persist(findings, now)
-    # LLM 新发现里若含高危，顺带提醒
     _alert_new([f for f in findings if f["severity"] in ("critical", "high")])
     return len(findings)
 
@@ -1290,16 +1368,13 @@ def ingest_llm_findings(scope, items, model=""):
 # ── 查询 ────────────────────────────────────────────────────────────────────
 def latest_run():
     init_db()
-    with _db() as db:
-        r = db.execute("SELECT * FROM scan_run ORDER BY ts DESC LIMIT 1").fetchone()
-    return dict(r) if r else None
+    rows = _read("SELECT * FROM %s ORDER BY id DESC LIMIT 1" % _table("run"))
+    return rows[0] if rows else None
 
 
 def history(limit=30):
     init_db()
-    with _db() as db:
-        rows = db.execute("SELECT * FROM scan_run ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
-    return [dict(r) for r in rows]
+    return _read("SELECT * FROM %s ORDER BY id DESC LIMIT ?" % _table("run"), (int(limit),))
 
 
 def list_findings(severity=None, check=None, q=None, status=None, scope=None,
@@ -1316,15 +1391,11 @@ def list_findings(severity=None, check=None, q=None, status=None, scope=None,
         where.append("scope=?"); args.append(scope)
     if category:
         where.append("category=?"); args.append(category)
-    # 备忘口径统一:confidence=memo 捞 secret-file(密钥在合规位置) + ctx-ok(语境降级);
-    # confidence=rule = 真告警(排除两类备忘)。
     if confidence in ("secret-file", "memo"):
         where.append("COALESCE(confidence,'rule') IN ('secret-file','ctx-ok')")
     elif confidence == "rule":
         where.append("COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok')")
     if source == "llm":
-        # 被 LLM 处理过的行 source 为 'llm'（L3 新增）或 'static+llm'（L2 复核过），
-        # 两种都要能被「LLM 审查」这个筛选项捞出来。
         where.append("COALESCE(source,'static') LIKE '%llm%'")
     elif source:
         where.append("COALESCE(source,'static')=?"); args.append(source)
@@ -1332,26 +1403,26 @@ def list_findings(severity=None, check=None, q=None, status=None, scope=None,
         where.append("(title LIKE ? OR file LIKE ? OR snippet LIKE ? OR scope LIKE ?)")
         args += [f"%{q}%"] * 4
     clause = ("WHERE " + " AND ".join(where)) if where else ""
-    with _db() as db:
-        total = db.execute(f"SELECT COUNT(*) c FROM scan_finding {clause}", args).fetchone()["c"]
-        rows = db.execute(
-            f"SELECT * FROM scan_finding {clause} "
-            f"ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
-            f"WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ? OFFSET ?",
-            args + [int(limit), int(offset)]).fetchall()
-    return {"items": [dict(r) for r in rows], "total": total}
+    table = _table("finding")
+    total = _read(f"SELECT COUNT(*) c FROM {table} {clause}", args)[0]["c"]
+    rows = _read(
+        f"SELECT * FROM {table} {clause} "
+        f"ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+        f"WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ? OFFSET ?",
+        args + [int(limit), int(offset)])
+    return {"items": rows, "total": total}
 
 
 def scope_summary():
     """按 scope（Pod / platform / host）聚合，供前端"按 Pod 筛选"下拉。"""
     init_db()
-    with _db() as db:
-        rows = db.execute(
-            "SELECT COALESCE(scope,'platform') scope, severity, COUNT(*) c "
-            "FROM scan_finding WHERE COALESCE(status,'open')='open' GROUP BY scope, severity").fetchall()
-        llm = db.execute(
-            "SELECT COALESCE(scope,'platform') scope, COUNT(*) c FROM scan_finding "
-            "WHERE COALESCE(status,'open')='open' AND COALESCE(source,'static')='llm' GROUP BY scope").fetchall()
+    table = _table("finding")
+    rows = _read(
+        "SELECT COALESCE(scope,'platform') scope, severity, COUNT(*) c "
+        f"FROM {table} WHERE COALESCE(status,'open')='open' GROUP BY scope, severity")
+    llm = _read(
+        "SELECT COALESCE(scope,'platform') scope, COUNT(*) c FROM %s "
+        "WHERE COALESCE(status,'open')='open' AND COALESCE(source,'static')='llm' GROUP BY scope" % table)
     llm_map = {r["scope"]: r["c"] for r in llm}
     agg = {}
     for r in rows:
@@ -1365,13 +1436,17 @@ def scope_summary():
 
 def category_summary():
     init_db()
-    with _db() as db:
-        rows = db.execute(
+    if _mysql():
+        # MySQL has no concat operator/instr(); SUBSTRING_INDEX is explicit.
+        rows = _read(
+            "SELECT COALESCE(category,SUBSTRING_INDEX(check_id,'/',1)) category, "
+            "COUNT(*) c FROM rt_scan_finding WHERE COALESCE(status,'open')='open' "
+            "GROUP BY COALESCE(category,SUBSTRING_INDEX(check_id,'/',1)) ORDER BY c DESC")
+    else:
+        rows = _read(
             "SELECT COALESCE(category, substr(check_id,1,instr(check_id||'/', '/')-1)) category, "
             "COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' GROUP BY category "
-            "ORDER BY c DESC").fetchall()
-    # 库里 category 可能有 NULL（老行）与别名（k8s/perm）；这里按「归一化后的类目」
-    # 在 Python 侧再合并一次，避免出现两行同名类目。
+            "ORDER BY c DESC")
     agg = {}
     for r in rows:
         cat = _CAT_ALIAS.get(r["category"], r["category"])
@@ -1382,30 +1457,22 @@ def category_summary():
 
 def summary():
     init_db()
-    with _db() as db:
-        rows = db.execute(
-            "SELECT severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok') "
-            "GROUP BY severity").fetchall()
-        per_check = db.execute(
-            "SELECT check_id, severity, COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok') "
-            "GROUP BY check_id, severity ORDER BY c DESC LIMIT 40").fetchall()
-        files = db.execute(
-            "SELECT COUNT(DISTINCT file) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok')").fetchone()["c"]
+    table = _table("finding")
+    where = ("COALESCE(status,'open')='open' "
+             "AND COALESCE(confidence,'rule') NOT IN ('secret-file','ctx-ok')")
+    rows = _read(f"SELECT severity, COUNT(*) c FROM {table} WHERE {where} GROUP BY severity")
+    per_check = _read(
+        f"SELECT check_id, severity, COUNT(*) c FROM {table} WHERE {where} "
+        "GROUP BY check_id, severity ORDER BY c DESC LIMIT 40")
+    files = _read(f"SELECT COUNT(DISTINCT file) c FROM {table} WHERE {where}")[0]["c"]
+    secret_file_n = _read(
+        f"SELECT COUNT(*) c FROM {table} WHERE COALESCE(status,'open')='open' "
+        "AND COALESCE(confidence,'rule') IN ('secret-file','ctx-ok')")[0]["c"]
     by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for r in rows:
         by_sev[r["severity"]] = r["c"]
-    secret_file_n = 0
-    with _db() as db:
-        r = db.execute(
-            "SELECT COUNT(*) c FROM scan_finding WHERE COALESCE(status,'open')='open' "
-            "AND COALESCE(confidence,'rule') IN ('secret-file','ctx-ok')").fetchone()
-        secret_file_n = r["c"]
     return {"by_severity": by_sev, "total": sum(by_sev.values()),
-            "secret_file_n": secret_file_n,  # 现为备忘总数(密钥合规位置+语境降级)
-            "files": files, "by_check": [dict(r) for r in per_check],
+            "secret_file_n": secret_file_n, "files": files, "by_check": per_check,
             "by_category": category_summary(), "by_scope": scope_summary(),
             "last_run": latest_run()}
 
@@ -1414,8 +1481,7 @@ def set_status(fingerprint, status):
     if status not in ("open", "ignored", "resolved"):
         raise ValueError("bad status")
     init_db()
-    with _db() as db:
-        db.execute("UPDATE scan_finding SET status=? WHERE fingerprint=?", (status, fingerprint))
+    _write("UPDATE %s SET status=? WHERE fingerprint=?" % _table("finding"), (status, fingerprint))
     return True
 
 

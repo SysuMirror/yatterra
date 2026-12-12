@@ -1,18 +1,20 @@
 import os, tempfile, unittest
+from contextlib import contextmanager
 from unittest.mock import patch
-import sys
+import re, sqlite3, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pwa_alerts
 
 class Alerts(unittest.TestCase):
  def setUp(self):
+  self.env=patch.dict(os.environ,{'YATTERRA_PWA_ALERTS_BACKEND':'sqlite'}); self.env.start()
   self.t=tempfile.TemporaryDirectory(); self.db=os.path.join(self.t.name,'a.db')
   self.old=pwa_alerts.DB_PATH; pwa_alerts.DB_PATH=self.db; pwa_alerts.BAD_CONFIRMATIONS=2; pwa_alerts.init_db()
   self.sent=[]
   self.patch=patch.object(pwa_alerts,'_send',side_effect=lambda *a,**k:self.sent.append(a) or {'sent':1}); self.patch.start()
   self.state={'ok':True,'replicas':1,'readyReplicas':1,'phase':'Running'}
- def tearDown(self): self.patch.stop(); pwa_alerts.DB_PATH=self.old; self.t.cleanup()
+ def tearDown(self): self.patch.stop(); self.env.stop(); pwa_alerts.DB_PATH=self.old; self.t.cleanup()
  def test_startup_bad_quiet_then_edge_and_recovery(self):
   # 冻结时钟: pod-down event_key 含 int(updated) 秒级时间戳, 同秒内重复告警会
   # 命中同一 key 而被去重。不冻结时跨秒会额外触发一次, 测试随机变红。
@@ -87,4 +89,66 @@ class Alerts(unittest.TestCase):
   self.assertEqual([e['event_key'] for e in evs], ['pod-down:g:5'])
   self.assertEqual(total, 1)      # kind 过滤后的可见条数
   self.assertEqual(unread, 2)     # 未读角标不看 kind
+class _DictCursor:
+ """Execute emitted MySQL against SQLite after reversing the dialect adapter."""
+ def __init__(self, cn): self.cur=cn.cursor(); self.rowcount=0
+ def execute(self, sql, values):
+  sql=sql.replace('%s','?')
+  for name in pwa_alerts.MYSQL_TABLES:
+   sql=re.sub(r'\brt_%s\b'%name,name,sql,flags=re.I)
+  sql=re.sub(r'INSERT\s+IGNORE\s+INTO','INSERT OR IGNORE INTO',sql,flags=re.I)
+  conflict={'pod_alert_state':'group_name','probe_state':'target','pod_restart_state':'pod_key'}
+  for logical,key in conflict.items():
+   if re.search(r'\b%s\b'%logical,sql):
+    sql=sql.replace('ON DUPLICATE KEY UPDATE','ON CONFLICT(%s) DO UPDATE SET'%key)
+  sql=re.sub(r'VALUES\((\w+)\)',r'excluded.\1',sql)
+  self.cur.execute(sql,values); self.rowcount=self.cur.rowcount
+ def executemany(self, sql, values):
+  for value in values: self.execute(sql, value)
+ def fetchall(self): return [dict(r) for r in self.cur.fetchall()]
+ def fetchone(self):
+  r=self.cur.fetchone(); return dict(r) if r is not None else None
+
+class _Conn:
+ def __init__(self,path): self.cn=sqlite3.connect(path); self.cn.row_factory=sqlite3.Row
+ def cursor(self): return _DictCursor(self.cn)
+
+class MySQLAlerts(Alerts):
+ """Run the same behavioral contract against the MySQL SQL/transaction path."""
+ def setUp(self):
+  super().setUp()
+  self.env=patch.dict(os.environ,{'YATTERRA_PWA_ALERTS_BACKEND':'mysql'}); self.env.start()
+  @contextmanager
+  def tx(name):
+   cn=_Conn(self.db)
+   try: yield cn,cn.cursor(); cn.cn.commit()
+   except BaseException: cn.cn.rollback(); raise
+   finally: cn.cn.close()
+  self.tx=patch.object(pwa_alerts.runtime_db,'tx',side_effect=tx); self.tx.start()
+  self.ddl=patch.object(pwa_alerts.runtime_db,'execute_ddl'); self.ddl_mock=self.ddl.start()
+ def tearDown(self):
+  self.ddl.stop(); self.tx.stop(); self.env.stop(); super().tearDown()
+ def test_init_uses_mysql_schema_without_sqlite_file(self):
+  pwa_alerts.init_db(); self.ddl_mock.assert_called_with('pwa_alerts',pwa_alerts.MYSQL_DDL)
+  self.assertEqual(pwa_alerts.MYSQL_TABLES,('pod_alert_state','alert_event','webhook_queue','probe_state','pod_restart_state','alert_read'))
+  for ddl in pwa_alerts.MYSQL_DDL: self.assertIn('ENGINE=InnoDB',ddl)
+ def test_failed_webhook_send_retains_claimed_row(self):
+  payload={'_delivery_id':'failed'}
+  self.assertTrue(pwa_alerts.enqueue_webhook('g',{'name':'d'},'r','main',payload))
+  with patch.object(pwa_alerts,'_send',side_effect=RuntimeError('send failed')):
+   self.assertEqual(pwa_alerts.process_webhook_queue_once(),0)
+  with pwa_alerts._db() as db:
+   row=db.execute('SELECT * FROM webhook_queue').fetchone()
+  self.assertIsNotNone(row); self.assertIsNotNone(row['claimed'])
+  self.assertEqual(pwa_alerts.process_webhook_queue_once(),0)
+
+class BackendSelection(unittest.TestCase):
+ def test_default_and_override(self):
+  with patch.dict(os.environ,{},clear=True):
+   self.assertEqual(pwa_alerts.runtime_db.backend('pwa_alerts'),'sqlite')
+   os.environ['YATTERRA_DB_BACKEND']='mysql'
+   self.assertTrue(pwa_alerts._mysql())
+   os.environ['YATTERRA_PWA_ALERTS_BACKEND']='sqlite'
+   self.assertFalse(pwa_alerts._mysql())
+
 if __name__=='__main__': unittest.main()

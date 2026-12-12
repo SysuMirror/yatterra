@@ -66,6 +66,8 @@ class Initialize(StoreCase):
         idx = {r["name"] for r in self.rows("sqlite_master", "WHERE type='index'")}
         self.assertIn("feat_samples_ts", idx)
         self.assertIn("feat_hourly_hour", idx)
+        self.assertIn("feat_daily_day_group", idx)
+        self.assertIn("feat_pressure_daily_day", idx)
 
 
 class RollupIdempotent(StoreCase):

@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Durable state for the autonomous maintenance control plane.
 
-SQLite/WAL is the source of truth. Every state transition and its event commit
-in the same transaction. No action is ever replayed just because a process
-restarted: execution effects must be reconciled explicitly by the caller.
+SQLite/WAL remains the explicit default; MySQL is opt-in. Every state transition
+and its event commit in the same transaction. No action is ever replayed just
+because a process restarted: execution effects must be reconciled explicitly by
+the caller.
 """
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
 
+import runtime_db
 import siteconf
 
 DB_PATH = os.environ.get("YATTERRA_MAINTENANCE_DB", siteconf.path("maintenance.db"))
@@ -31,19 +34,256 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+MYSQL_TABLES = tuple("maintenance_" + name for name in (
+    "incidents", "observations", "events", "runs", "artifacts", "harnesses",
+    "active_harnesses", "budgets", "cooldowns", "breakers", "learning", "control"))
+
+# Explicit InnoDB schema. JSON documents stay TEXT to match SQLite's public
+# representation; timestamps are seconds and budgets are decimal, not floats.
+MYSQL_DDL = (
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_incidents (
+ id VARCHAR(32) PRIMARY KEY, fingerprint VARCHAR(255) UNIQUE NOT NULL,
+ correlation_key TEXT NOT NULL, source VARCHAR(255) NOT NULL,
+ source_key TEXT NOT NULL, category VARCHAR(255) NOT NULL, resource TEXT NOT NULL,
+ severity VARCHAR(32) NOT NULL DEFAULT 'warning', status VARCHAR(32) NOT NULL DEFAULT 'open',
+ summary TEXT NOT NULL, evidence LONGTEXT NOT NULL, diagnosis LONGTEXT, plan LONGTEXT,
+ lease_until DOUBLE NOT NULL DEFAULT 0, attempts INT NOT NULL DEFAULT 0,
+ created_at DOUBLE NOT NULL, updated_at DOUBLE NOT NULL, resolved_at DOUBLE,
+ version INT NOT NULL DEFAULT 1, KEY idx_mi_status(status,updated_at),
+ KEY idx_mi_resource(resource(191))) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_observations (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, incident_id VARCHAR(32) NOT NULL,
+ source VARCHAR(255) NOT NULL, source_key TEXT NOT NULL, fingerprint VARCHAR(255) NOT NULL,
+ kind VARCHAR(64) NOT NULL, severity VARCHAR(32) NOT NULL, resource TEXT NOT NULL,
+ data LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
+ UNIQUE KEY uq_observation(source(191),source_key(191),fingerprint(191)))
+ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_events (
+ seq BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, incident_id VARCHAR(32), run_id VARCHAR(32),
+ kind VARCHAR(64) NOT NULL, data LONGTEXT NOT NULL,
+ actor VARCHAR(255) NOT NULL DEFAULT 'system', created_at DOUBLE NOT NULL,
+ KEY idx_me_incident(incident_id,seq)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_runs (
+ id VARCHAR(32) PRIMARY KEY, incident_id VARCHAR(32) NOT NULL, kind VARCHAR(64) NOT NULL,
+ status VARCHAR(32) NOT NULL, stage TEXT, model TEXT, cost DOUBLE NOT NULL DEFAULT 0,
+ request LONGTEXT NOT NULL, result LONGTEXT, error TEXT,
+ lease_until DOUBLE NOT NULL DEFAULT 0, created_at DOUBLE NOT NULL,
+ updated_at DOUBLE NOT NULL, finished_at DOUBLE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_artifacts (
+ id VARCHAR(32) PRIMARY KEY, incident_id VARCHAR(32), run_id VARCHAR(32), kind VARCHAR(64) NOT NULL,
+ path TEXT, content LONGTEXT, content_hash VARCHAR(64), data LONGTEXT NOT NULL,
+ created_at DOUBLE NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_harnesses (
+ name VARCHAR(255) NOT NULL, revision INT NOT NULL, status VARCHAR(32) NOT NULL,
+ content LONGTEXT NOT NULL, content_hash VARCHAR(64) NOT NULL,
+ base_revision INT, base_hash VARCHAR(64), success_count INT NOT NULL DEFAULT 0,
+ failure_count INT NOT NULL DEFAULT 0, created_at DOUBLE NOT NULL, updated_at DOUBLE NOT NULL,
+ PRIMARY KEY(name,revision)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_active_harnesses (
+ name VARCHAR(255) PRIMARY KEY, revision INT NOT NULL,
+ updated_at DOUBLE NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_budgets (
+ scope VARCHAR(255) NOT NULL, period VARCHAR(32) NOT NULL, metric VARCHAR(32) NOT NULL,
+ used DOUBLE NOT NULL DEFAULT 0, PRIMARY KEY(scope,period,metric))
+ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_cooldowns (
+ scope VARCHAR(255) PRIMARY KEY, until_ts DOUBLE NOT NULL, reason TEXT)
+ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_breakers (
+ scope VARCHAR(255) PRIMARY KEY, until_ts DOUBLE NOT NULL, reason TEXT NOT NULL,
+ created_at DOUBLE NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_learning (
+ id VARCHAR(32) PRIMARY KEY, fingerprint VARCHAR(255) NOT NULL, category VARCHAR(255) NOT NULL,
+ outcome VARCHAR(32) NOT NULL, action TEXT NOT NULL, score DOUBLE NOT NULL,
+ created_at DOUBLE NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_maintenance_control (
+ `key` VARCHAR(255) PRIMARY KEY, value LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+)
+
+
+def T(name):
+    return runtime_db.table(name) if name in MYSQL_TABLES else name
+
+
+def _mysql_sql(sql):
+    """Translate the store's small SQLite statement vocabulary to MySQL."""
+    sql = re.sub(r"\bmaintenance_[a-z_]+\b", lambda m: T(m.group()), sql)
+    sql = sql.replace("date(resolved_at,'unixepoch','localtime')", "DATE(FROM_UNIXTIME(resolved_at))")
+    sql = re.sub(r"INSERT OR IGNORE", "INSERT IGNORE", sql, flags=re.I)
+    # KEY is reserved in MySQL, both in column lists and predicates.
+    sql = re.sub(r"\bkey\b", "`key`", sql, flags=re.I)
+    # The upsert assignments never contain commas inside expressions.
+    match = re.search(r"ON CONFLICT\s*\([^)]*\)\s*DO UPDATE SET (.*)$", sql, re.I | re.S)
+    if match:
+        assignments = match.group(1)
+        sql = sql[:match.start()] + "ON DUPLICATE KEY UPDATE " + assignments
+        sql = re.sub(r"\bexcluded\.([a-z_]+)", r"VALUES(\1)", sql, flags=re.I)
+    else:
+        sql = re.sub(r"ON CONFLICT\s*\([^)]*\)\s*DO NOTHING", "", sql, flags=re.I)
+    return runtime_db.params(sql)
+
+
+MYSQL_INDEXES = (
+    ("maintenance_observations", "idx_mo_incident_id", "incident_id,id"),
+    ("maintenance_runs", "idx_mr_incident_created", "incident_id,created_at"),
+    ("maintenance_artifacts", "idx_ma_incident_created", "incident_id,created_at"),
+    ("maintenance_artifacts", "idx_ma_run", "run_id"),
+    ("maintenance_events", "idx_me_run_seq", "run_id,seq"),
+    ("maintenance_incidents", "idx_mi_correlation", "status,correlation_key(191),created_at"),
+)
+
+
+def _mysql_indexes(cur):
+    """Add missing indexes on every startup; CREATE IF NOT EXISTS is not MySQL DDL."""
+    for table, name, columns in MYSQL_INDEXES:
+        cur.execute("""SELECT 1 FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name=%s AND index_name=%s LIMIT 1""",
+                    (T(table), name))
+        if not cur.fetchone():
+            cur.execute("ALTER TABLE %s ADD INDEX %s (%s)" % (T(table), name, columns))
+
+
+class _Row(dict):
+    """DictCursor row with SQLite's numeric indexing for aggregate results."""
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+class _MySQLCursor:
+    def __init__(self, owner, cur):
+        self.owner, self.cur = owner, cur
+
+    def execute(self, sql, args=()):
+        try:
+            self.cur.execute(_mysql_sql(sql), args)
+        except Exception:
+            if not self.owner.transaction:
+                self.owner.close()
+            raise
+        self.owner._result = self
+        return self
+
+    def fetchone(self):
+        try:
+            row = self.cur.fetchone()
+            return _Row(row) if row is not None else None
+        finally:
+            if not self.owner.transaction:
+                self.owner.close()
+
+    def fetchall(self):
+        try:
+            return [_Row(row) for row in self.cur.fetchall()]
+        finally:
+            if not self.owner.transaction:
+                self.owner.close()
+
+    def __iter__(self):
+        while True:
+            row = self.cur.fetchone()
+            if row is None:
+                if not self.owner.transaction:
+                    self.owner.close()
+                return
+            yield _Row(row)
+
+    @property
+    def rowcount(self):
+        return self.cur.rowcount
+
+
+class _MySQLConnection:
+    """Borrow one pooled connection for a statement/result, or one per tx."""
+    def __init__(self, context, transaction=False):
+        self.context = context
+        self.transaction = transaction
+        self.cn = None
+        self.cur = None
+        self._context_cm = None
+        self._transaction_cm = None
+        self._closed = False
+        if transaction:
+            self.__enter__()
+
+    def __enter__(self):
+        if self._transaction_cm is not None and not self._closed:
+            return self
+        self._transaction_cm = self.context if hasattr(self.context, "__enter__") else self.context()
+        entered = self._transaction_cm.__enter__()
+        self._context_cm = self._transaction_cm
+        if self.transaction:
+            self.cn, self.cur = entered
+        else:
+            self.cn = entered
+            self.cur = self.cn.cursor()
+        return self
+
+    def execute(self, sql, args=()):
+        if not self.transaction and self.cur is None:
+            self._closed = False
+            self._transaction_cm = None
+            self.__enter__()
+        return _MySQLCursor(self, self.cur).execute(sql, args)
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.transaction:
+                self._context_cm.__exit__(None, None, None)
+            else:
+                try:
+                    self.cur.close()
+                finally:
+                    self._context_cm.__exit__(None, None, None)
+        finally:
+            self.cn = self.cur = None
+
+    def __exit__(self, typ, value, tb):
+        self._closed = True
+        try:
+            if not self.transaction:
+                self.cur.close()
+        finally:
+            return self._context_cm.__exit__(typ, value, tb)
+
+
+def maintenance_enabled():
+    """The daemon owns the flag; accept a fresh heartbeat in other processes."""
+    if os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1":
+        return True
+    try:
+        with open(siteconf.path("maintenance.status")) as f:
+            status = json.load(f)
+        return status.get("enabled") is True and now() - float(status.get("ts", 0)) < 180
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 class MaintenanceStore:
-    def __init__(self, path=None):
+    def __init__(self, path=None, backend=None):
+        self.backend = backend or runtime_db.backend("maintenance")
+        if self.backend not in ("sqlite", "mysql"):
+            raise ValueError("unsupported maintenance database backend")
         self.path = path or DB_PATH
-        if self.path != ":memory:":
+        if self.backend == "sqlite" and self.path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         self._local = threading.local()
         self._init_lock = threading.Lock()
         c = self._conn()
-        if self.path != ":memory:":
+        if self.backend == "sqlite" and self.path != ":memory:":
             c.execute("PRAGMA journal_mode=WAL")
+        elif self.backend == "mysql":
+            c.close()
         self._init()
 
     def _conn(self):
+        if self.backend == "mysql":
+            conn = _MySQLConnection(lambda: runtime_db.connect("maintenance"))
+            return conn.__enter__()
         c = getattr(self._local, "conn", None)
         if c is None:
             c = sqlite3.connect(self.path if self.path != ":memory:" else "file:maintenance_test?mode=memory&cache=shared", uri=self.path == ":memory:", timeout=15, isolation_level=None)
@@ -70,9 +310,22 @@ class MaintenanceStore:
             return False
 
     def tx(self):
+        if self.backend == "mysql":
+            return _MySQLConnection(runtime_db.tx("maintenance"), transaction=True)
         return self._Tx(self._conn())
 
     def _init(self):
+        if self.backend == "mysql":
+            runtime_db.execute_ddl("maintenance", MYSQL_DDL)
+            with runtime_db.connect("maintenance") as cn, cn.cursor() as cur:
+                _mysql_indexes(cur)
+                cur.execute("SELECT value FROM " + T("maintenance_control") + " WHERE `key`=%s", ("schema_version",))
+                if not cur.fetchone():
+                    for key, value in (("schema_version", SCHEMA_VERSION),
+                                       ("mode", os.environ.get("YATTERRA_MAINTENANCE_MODE", "observe")),
+                                       ("budgets", DEFAULT_BUDGETS)):
+                        cur.execute("INSERT IGNORE INTO " + T("maintenance_control") + "(`key`,value) VALUES(%s,%s)", (key, _json(value)))
+            return
         with self._init_lock:
             c = self._conn()
             c.executescript("""
@@ -206,14 +459,23 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
             args.append(status)
         q += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
         rows = self._conn().execute(q, (*args, limit, offset)).fetchall()
-        return [self._decorate_incident(r) for r in rows]
+        if self.backend != "mysql" or not rows:
+            return [self._decorate_incident(r) for r in rows]
+        ids = [r["id"] for r in rows]
+        placeholders = ",".join("?" for _ in ids)
+        counts = {r["incident_id"]: r["n"] for r in self._conn().execute(
+            "SELECT incident_id,count(*) n FROM maintenance_observations "
+            "WHERE incident_id IN (" + placeholders + ") GROUP BY incident_id", ids)}
+        return [self._decorate_incident(r, counts.get(r["id"], 0)) for r in rows]
 
-    def _decorate_incident(self, row):
+    def _decorate_incident(self, row, observation_count=None):
         d = dict(row)
         d["evidence"] = json.loads(d["evidence"])
         d["diagnosis"] = json.loads(d["diagnosis"]) if d.get("diagnosis") else None
         d["plan"] = json.loads(d["plan"]) if d.get("plan") else None
-        d["observation_count"] = self._conn().execute("SELECT count(*) FROM maintenance_observations WHERE incident_id=?", (d["id"],)).fetchone()[0]
+        if observation_count is None:
+            observation_count = self._conn().execute("SELECT count(*) FROM maintenance_observations WHERE incident_id=?", (d["id"],)).fetchone()[0]
+        d["observation_count"] = observation_count
         return d
 
     def detail(self, iid):
@@ -241,6 +503,16 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
         return rows
 
     def claim(self, iid, lease_s=300, expected_status=None):
+        if self.backend == "mysql":
+            with self.tx() as c:
+                # Row lock serializes competing claims across processes.
+                row = c.execute("SELECT status,lease_until FROM maintenance_incidents WHERE id=? FOR UPDATE", (iid,)).fetchone()
+                if not row:
+                    return False
+                if row["lease_until"] > now() or (expected_status and row["status"] != expected_status):
+                    return False
+                c.execute("UPDATE maintenance_incidents SET lease_until=?,updated_at=?,version=version+1 WHERE id=?", (now()+lease_s, now(), iid))
+                return True
         with self.tx() as c:
             row = c.execute("SELECT status,lease_until FROM maintenance_incidents WHERE id=?", (iid,)).fetchone()
             if not row:
@@ -319,7 +591,8 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
         cfg = dict(DEFAULT_BUDGETS)
         cfg.update(self.control("budgets", {}))
         with self.tx() as c:
-            if c.execute("SELECT 1 FROM maintenance_breakers WHERE scope='global' AND until_ts>?", (now(),)).fetchone():
+            lock = " FOR UPDATE" if self.backend == "mysql" else ""
+            if c.execute("SELECT 1 FROM maintenance_breakers WHERE scope='global' AND until_ts>?" + lock, (now(),)).fetchone():
                 return False, "global circuit breaker open"
             inc_cost = c.execute("SELECT coalesce(sum(cost),0) FROM maintenance_runs WHERE incident_id=?", (incident_id,)).fetchone()[0]
             if inc_cost + cost > float(cfg["max_incident_cost"]):
@@ -329,7 +602,7 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
                     if not amount:
                         continue
                     limit = self._metric_limit(cfg, metric) if scope == "global" else (float(cfg["max_incident_cost"]) if metric == "cost" else float(cfg["max_actions_per_incident"]))
-                    row = c.execute("SELECT used FROM maintenance_budgets WHERE scope=? AND period=? AND metric=?", (scope, day, metric)).fetchone()
+                    row = c.execute("SELECT used FROM maintenance_budgets WHERE scope=? AND period=? AND metric=?" + lock, (scope, day, metric)).fetchone()
                     current = row[0] if row else 0
                     if current + amount > limit + 1e-9:
                         return False, f"{scope} {metric} budget exhausted"
@@ -417,13 +690,7 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
         c = self._conn()
         counts = {r["status"]: r["n"] for r in c.execute("SELECT status,count(*) n FROM maintenance_incidents GROUP BY status")}
         day = time.strftime("%Y-%m-%d", time.localtime())
-        enabled = os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1"
-        try:
-            with open(siteconf.path("maintenance.status")) as f:
-                status = json.load(f)
-            enabled = enabled or (status.get("enabled") is True and now() - float(status.get("ts", 0)) < 180)
-        except (OSError, ValueError, TypeError):
-            pass
+        enabled = maintenance_enabled()
         return {"enabled": enabled,
                 "mode": self.control("mode", "observe"), "incidents": counts,
                 "resolved_today": c.execute("SELECT count(*) FROM maintenance_incidents WHERE status='resolved' AND date(resolved_at,'unixepoch','localtime')=?", (day,)).fetchone()[0],

@@ -3,11 +3,23 @@
 import json
 import os
 import re
-import sqlite3
 import time
+from contextlib import contextmanager
 
 import scan_svc
+import runtime_db
 
+
+
+def _open_incidents(store, source, limit):
+    from maintenance_store import _mysql_sql
+    sql = "SELECT id,source_key,fingerprint,resource,severity FROM maintenance_incidents WHERE source=? AND status!='resolved' LIMIT ?"
+    if store.backend == "mysql":
+        with runtime_db.connect("maintenance") as conn:
+            with conn.cursor() as cur:
+                cur.execute(_mysql_sql(sql), (source, limit))
+                return cur.fetchall()
+    return store._conn().execute(sql, (source, limit)).fetchall()
 
 def _fingerprint(source, key):
     import hashlib
@@ -17,19 +29,11 @@ def _fingerprint(source, key):
 def ingest_scan(store, path=None):
     """Import unresolved scan findings; a resolved finding closes its incident."""
     path = path or scan_svc.DB_PATH
-    if not os.path.exists(path):
+    if runtime_db.backend("scan") == "sqlite" and not os.path.exists(path):
         return 0
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
-    conn.row_factory = sqlite3.Row
     count = 0
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "scan_finding" not in tables:
-            return 0
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(scan_finding)")}
-        if not {"fingerprint", "title", "severity", "status"} <= cols:
-            return 0
-        for row in conn.execute("SELECT * FROM scan_finding ORDER BY last_seen DESC LIMIT 1000"):
+    with _source_rows("scan", "scan_finding", path) as (rows, cols):
+        for row in rows:
             key = str(row["fingerprint"])
             resource = str(row["file"] if "file" in cols else row["scope"] if "scope" in cols else "platform")
             resolved = str(row["status"]).lower() in ("resolved", "fixed", "gone", "false_positive")
@@ -39,8 +43,6 @@ def ingest_scan(store, path=None):
                          evidence={k: row[k] for k in cols if k not in ("snippet", "detail", "raw", "content", "patch")}, resolved=resolved,
                          correlation_key=f"security|{key}")
             count += 1
-    finally:
-        conn.close()
     return count
 
 
@@ -59,13 +61,11 @@ def ingest_pwa(store, path=None):
     """Import confirmed unhealthy groups and their recovery from PWA alert state."""
     import pwa_alerts
     path = path or pwa_alerts.DB_PATH
-    if not os.path.exists(path):
+    if runtime_db.backend("pwa_alerts") == "sqlite" and not os.path.exists(path):
         return 0
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
-    conn.row_factory = sqlite3.Row
     count = 0
-    try:
-        for row in conn.execute("SELECT * FROM pod_alert_state LIMIT 1000"):
+    with _source_rows("pwa_alerts", "pod_alert_state", path) as (rows, _cols):
+        for row in rows:
             group = str(row["group_name"])
             healthy = bool(row["healthy"]) and not bool(row["intentional_zero"])
             store.ingest(source="pwa", source_key=f"health:{group}", fingerprint=_fingerprint("pwa", f"health:{group}"),
@@ -75,9 +75,38 @@ def ingest_pwa(store, path=None):
                          evidence={"bad_streak": row["bad_streak"], "intentional_zero": row["intentional_zero"], "updated": row["updated"]},
                          resolved=healthy, correlation_key=f"service|{group}")
             count += 1
+    return count
+
+
+@contextmanager
+def _source_rows(name, table, path):
+    """Read source-store rows without assuming SQLite or creating its database."""
+    import sqlite3
+    if runtime_db.backend(name) == "mysql":
+        with runtime_db.connect(name) as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT * FROM {runtime_db.table(table)} LIMIT 1000")
+                rows = cur.fetchall()
+        yield rows, {key for row in rows for key in row}
+        return
+    if not os.path.exists(path):
+        yield [], set()
+        return
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if table not in tables:
+            yield [], set()
+            return
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if name == "scan" and not {"fingerprint", "title", "severity", "status"} <= cols:
+            yield [], cols
+            return
+        order = " ORDER BY last_seen DESC" if name == "scan" else ""
+        yield conn.execute(f"SELECT * FROM {table}{order} LIMIT 1000"), cols
     finally:
         conn.close()
-    return count
 
 
 
@@ -244,8 +273,7 @@ def ingest_podwatch(store, root=None):
         _podwatch_degraded(store, "profile_scan_incomplete", {"profiles": len(names),
                                                               "reasons": degraded})
         return count
-    conn = store._conn()
-    for row in conn.execute("SELECT id,source_key,fingerprint,resource,severity FROM maintenance_incidents WHERE source='podwatch' AND status!='resolved' LIMIT ?", (PODWATCH_MAX_ITEMS,)):
+    for row in _open_incidents(store, "podwatch", PODWATCH_MAX_ITEMS):
         key = str(row["source_key"])
         if key in seen:
             continue

@@ -1,4 +1,4 @@
-"""Fleet inventory, bounded SSH collection, and SQLite history. No import threads."""
+"""Fleet inventory, bounded SSH collection, and retained metric history."""
 import json
 import math
 import re
@@ -15,10 +15,19 @@ from contextlib import closing
 import fleet_probe
 
 import siteconf
+import runtime_db
 
 DB_PATH = os.environ.get('YATTERRA_FLEET_DB', siteconf.web_path('fleet_metrics.db'))
 CONFIG_PATH = os.environ.get('YATTERRA_FLEET_CONFIG', siteconf.path('remote_hosts.json'))
 RETENTION = 7 * 86400
+MYSQL_TABLES = ('fleet_samples',)
+MYSQL_DDL = ('''CREATE TABLE IF NOT EXISTS rt_fleet_samples (
+    host VARCHAR(255) NOT NULL,
+    ts DOUBLE NOT NULL,
+    payload LONGTEXT NOT NULL,
+    PRIMARY KEY (host, ts),
+    KEY fleet_samples_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4''',)
 
 
 def _check_mounts(mounts):
@@ -160,6 +169,11 @@ def collect_host(cfg):
         else:
             command = ['ssh', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5',
                        '-o', 'ServerAliveCountMax=2', '-o', 'StrictHostKeyChecking=accept-new',
+                       # Reuse one master connection per host: remote PAM
+                       # session setup can take tens of seconds on loaded
+                       # hosts, which made ~half the samples time out.
+                       '-o', 'ControlMaster=auto', '-o', 'ControlPersist=10m',
+                       '-o', 'ControlPath=~/.ssh/ctl-fleet-%C',
                        '-p', str(int(cfg.get('port', 22)))]
             env = os.environ.copy()
             if cfg.get('password'):
@@ -192,33 +206,60 @@ def collect_host(cfg):
 
 
 class Store:
-    def __init__(self, path=None):
+    def __init__(self, path=None, backend=None):
         self.path = str(path or DB_PATH)
+        self.backend = backend or runtime_db.backend('fleet')
+        if self.backend not in ('sqlite', 'mysql'):
+            raise ValueError('Unsupported fleet backend')
 
     def initialize(self):
+        if self.backend == 'mysql':
+            self._initialize_mysql()
+        else:
+            self._initialize_sqlite()
+
+    def _initialize_sqlite(self):
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS fleet_samples (host TEXT NOT NULL, ts REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(host, ts))')
             db.execute('CREATE INDEX IF NOT EXISTS fleet_samples_ts ON fleet_samples(ts)')
 
+    def _initialize_mysql(self):
+        runtime_db.execute_ddl('fleet', MYSQL_DDL)
+
     def append(self, sample):
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.execute('INSERT OR REPLACE INTO fleet_samples VALUES(?,?,?)',
-                       (sample['id'], sample['timestamp'], json.dumps(sample, allow_nan=False)))
+        values = (sample['id'], sample['timestamp'], json.dumps(sample, allow_nan=False))
+        if self.backend == 'mysql':
+            with runtime_db.tx('fleet') as (_cn, cur):
+                cur.execute(
+                    f'INSERT INTO {runtime_db.table("fleet_samples")} (host, ts, payload) VALUES (%s, %s, %s) '
+                    'ON DUPLICATE KEY UPDATE payload=VALUES(payload)', values)
+        else:
+            with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+                db.execute('INSERT OR REPLACE INTO fleet_samples VALUES(?,?,?)', values)
 
     def prune(self, now=None):
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.execute('DELETE FROM fleet_samples WHERE ts < ?', ((time.time() if now is None else now) - RETENTION,))
+        cutoff = (time.time() if now is None else now) - RETENTION
+        if self.backend == 'mysql':
+            with runtime_db.tx('fleet') as (_cn, cur):
+                cur.execute(f'DELETE FROM {runtime_db.table("fleet_samples")} WHERE ts < %s', (cutoff,))
+        else:
+            with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+                db.execute('DELETE FROM fleet_samples WHERE ts < ?', (cutoff,))
 
     def _read(self, query, args):
+        if self.backend == 'mysql':
+            with runtime_db.connect('fleet') as cn, cn.cursor() as cur:
+                cur.execute(runtime_db.params(query), args)
+                return [json.loads(row['payload']) for row in cur.fetchall()]
         if not Path(self.path).exists():
             return []
         with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             return [json.loads(row[0]) for row in db.execute(query, args)]
 
     def latest(self, host):
-        rows = self._read('SELECT payload FROM fleet_samples WHERE host=? ORDER BY ts DESC LIMIT 1', (host,))
+        rows = self._read(f'SELECT payload FROM {runtime_db.table("fleet_samples") if self.backend == "mysql" else "fleet_samples"} WHERE host=? ORDER BY ts DESC LIMIT 1', (host,))
         return rows[0] if rows else None
 
     def history(self, host, since, until, limit=240):
@@ -226,13 +267,21 @@ class Store:
             raise ValueError('limit must be between 2 and 2000')
         if not all(math.isfinite(x) for x in (since, until)) or since > until or until - since > RETENTION:
             raise ValueError('Invalid history window')
-        # Select bounded, evenly spaced observations spanning the whole window.
-        return self._read('''WITH ranked AS (
+        table = runtime_db.table('fleet_samples') if self.backend == 'mysql' else 'fleet_samples'
+        # Keep identical endpoints and evenly spaced buckets on both backends.
+        bucket = 'FLOOR' if self.backend == 'mysql' else 'CAST'
+        bucket1 = f'{bucket}((rn-1)*(?-1)*1.0/(n-1))'
+        bucket2 = f'{bucket}((rn-2)*(?-1)*1.0/(n-1))'
+        if self.backend == 'sqlite':
+            bucket1 = bucket1[:-1] + ' AS INTEGER)'
+            bucket2 = bucket2[:-1] + ' AS INTEGER)'
+        query = f'''WITH ranked AS (
             SELECT payload, ROW_NUMBER() OVER (ORDER BY ts) AS rn,
-                   COUNT(*) OVER () AS n FROM fleet_samples WHERE host=? AND ts>=? AND ts<=?
+                   COUNT(*) OVER () AS n FROM {table} WHERE host=? AND ts>=? AND ts<=?
         ) SELECT payload FROM ranked WHERE n<=? OR rn=1 OR rn=n OR
-            CAST((rn-1)*(?-1)*1.0/(n-1) AS INTEGER) > CAST((rn-2)*(?-1)*1.0/(n-1) AS INTEGER)
-            ORDER BY rn''', (host, since, until, limit, limit, limit))
+            {bucket1} > {bucket2}
+            ORDER BY rn'''
+        return self._read(query, (host, since, until, limit, limit, limit))
 
 
 def annotate_hardware(row):

@@ -29,7 +29,9 @@ import json
 import os
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
+
+import runtime_db
 from pathlib import Path
 
 try:
@@ -188,15 +190,145 @@ def _sum_level_seconds(rows):
     return {dim: {k: round(v, 3) for k, v in lv.items()} for dim, lv in out.items()}
 
 
+MYSQL_TABLES = ("feat_samples", "feat_hourly", "feat_daily",
+                "feat_pressure_samples", "feat_pressure_hourly",
+                "feat_pressure_daily")
+
+# JSON columns preserve the on-disk representation while allowing JSON queries.
+MYSQL_DDL = tuple(
+    "CREATE TABLE IF NOT EXISTS " + runtime_db.table(name) + " (" + body.replace(
+        "TEXT NOT NULL DEFAULT '{}'", "JSON NOT NULL"
+    ).replace("group_name TEXT", "group_name VARCHAR(255)") + ") ENGINE=InnoDB"
+    for name, body in (
+        ("feat_samples", """group_name VARCHAR(255) NOT NULL,
+    ts DOUBLE NOT NULL, dt DOUBLE NOT NULL DEFAULT 0,
+    cpu_cores DOUBLE NOT NULL DEFAULT 0, cpu_req_cores DOUBLE NOT NULL DEFAULT 0,
+    mem_gib DOUBLE NOT NULL DEFAULT 0, gpu_util DOUBLE NOT NULL DEFAULT 0,
+    gpu_mem_mib DOUBLE NOT NULL DEFAULT 0, meta JSON NOT NULL,
+    PRIMARY KEY (group_name, ts), INDEX feat_samples_ts (ts)"""),
+        ("feat_hourly", """group_name VARCHAR(255) NOT NULL,
+    hour_start BIGINT NOT NULL,
+    cpu_core_seconds DOUBLE NOT NULL DEFAULT 0,
+    cpu_req_core_seconds DOUBLE NOT NULL DEFAULT 0,
+    mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+    gpu_mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+    gpu_compute_card_seconds DOUBLE NOT NULL DEFAULT 0,
+    cpu_cores_min DOUBLE, cpu_cores_avg DOUBLE, cpu_cores_max DOUBLE,
+    gpu_util_max DOUBLE, gpu_mem_mib_max DOUBLE, mem_gib_max DOUBLE,
+    cpu_utilization DOUBLE, gap_core_hours DOUBLE, meta JSON NOT NULL,
+    n_samples INT NOT NULL DEFAULT 0, updated_at DOUBLE NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_name, hour_start), INDEX feat_hourly_hour (hour_start)"""),
+        ("feat_daily", """group_name VARCHAR(255) NOT NULL,
+    day_start BIGINT NOT NULL,
+    cpu_core_seconds DOUBLE NOT NULL DEFAULT 0,
+    cpu_req_core_seconds DOUBLE NOT NULL DEFAULT 0,
+    mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+    gpu_mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+    gpu_compute_card_seconds DOUBLE NOT NULL DEFAULT 0,
+    cpu_cores_min DOUBLE, cpu_cores_avg DOUBLE, cpu_cores_max DOUBLE,
+    gpu_util_max DOUBLE, gpu_mem_mib_max DOUBLE, mem_gib_max DOUBLE,
+    cpu_utilization DOUBLE, gap_core_hours DOUBLE,
+    n_samples INT NOT NULL DEFAULT 0, updated_at DOUBLE NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_name, day_start), INDEX feat_daily_day_group (day_start, group_name)"""),
+        ("feat_pressure_samples", """ts DOUBLE NOT NULL PRIMARY KEY,
+    dt DOUBLE NOT NULL DEFAULT 0,
+    cpu_avg DOUBLE, cpu_max DOUBLE, gpu_avg DOUBLE, gpu_max DOUBLE,
+    gpu_mem_avg DOUBLE, gpu_mem_max DOUBLE, mem_avg DOUBLE, mem_max DOUBLE,
+    psi_max DOUBLE, psi_cpu_max DOUBLE, psi_mem_max DOUBLE, psi_io_max DOUBLE,
+    bw_avg DOUBLE, bw_max DOUBLE, disk_max DOUBLE, level_json JSON NOT NULL,
+    INDEX feat_pressure_samples_ts (ts)"""),
+        ("feat_pressure_hourly", """hour_start BIGINT NOT NULL PRIMARY KEY,
+    cpu_avg DOUBLE, cpu_max DOUBLE, gpu_avg DOUBLE, gpu_max DOUBLE,
+    gpu_mem_avg DOUBLE, gpu_mem_max DOUBLE, mem_avg DOUBLE, mem_max DOUBLE,
+    psi_max DOUBLE, bw_avg DOUBLE, bw_max DOUBLE, disk_max DOUBLE,
+    level_seconds JSON NOT NULL, n_samples INT NOT NULL DEFAULT 0,
+    updated_at DOUBLE NOT NULL DEFAULT 0"""),
+        ("feat_pressure_daily", """day_start BIGINT NOT NULL PRIMARY KEY,
+    cpu_avg DOUBLE, cpu_max DOUBLE, gpu_avg DOUBLE, gpu_max DOUBLE,
+    gpu_mem_avg DOUBLE, gpu_mem_max DOUBLE, mem_avg DOUBLE, mem_max DOUBLE,
+    psi_max DOUBLE, bw_avg DOUBLE, bw_max DOUBLE, disk_max DOUBLE,
+    level_seconds JSON NOT NULL, n_samples INT NOT NULL DEFAULT 0,
+    updated_at DOUBLE NOT NULL DEFAULT 0"""),
+    )
+)
+MYSQL_INDEXES = (
+    ("feat_daily", "feat_daily_day_group", "day_start,group_name"),
+    ("feat_pressure_daily", "feat_pressure_daily_day", "day_start"),
+)
+
+
+def _mysql_indexes(cur):
+    """Add missing indexes on every startup; MySQL has no CREATE INDEX IF NOT EXISTS."""
+    for table, name, columns in MYSQL_INDEXES:
+        cur.execute("""SELECT 1 FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name=%s AND index_name=%s LIMIT 1""",
+                    (runtime_db.table(table), name))
+        if not cur.fetchone():
+            cur.execute("ALTER TABLE %s ADD INDEX %s (%s)" % (
+                runtime_db.table(table), name, columns))
+
+
+class _MySQLDB:
+    """Small sqlite-style facade over the runtime_db transaction cursor."""
+    def __init__(self, cur):
+        self.cur = cur
+
+    def _prepare(self, sql, args):
+        # Keep the rollup definitions shared without changing their semantics.
+        sql = sql.replace("INSERT OR REPLACE INTO", "INSERT INTO")
+        for name in MYSQL_TABLES:
+            sql = sql.replace(name, runtime_db.table(name))
+        if "ON CONFLICT" in sql:
+            head, update = sql.split("ON CONFLICT", 1)
+            target = update.split("DO UPDATE SET", 1)[0].strip()
+            assignments = update.split("DO UPDATE SET", 1)[1]
+            assignments = __import__("re").sub(r"excluded\.(\w+)", r"\1", assignments)
+            sql = head + "ON DUPLICATE KEY UPDATE" + assignments
+        if isinstance(args, dict):
+            args = {k: v for k, v in args.items()}
+            sql = __import__("re").sub(r":(\w+)", r"%(\1)s", sql)
+        else:
+            sql = runtime_db.params(sql)
+        return sql, args
+
+    def execute(self, sql, args=()):
+        sql, args = self._prepare(sql, args)
+        self.cur.execute(sql, args)
+        return self
+
+    def executemany(self, sql, rows):
+        sql, _ = self._prepare(sql, ())
+        self.cur.executemany(sql, rows)
+        return self
+
+    def fetchall(self):
+        return self.cur.fetchall()
+
+
 class FeatureStore:
     def __init__(self, path=None):
         self.path = str(path or db_path())
+        self.backend = runtime_db.backend("feature")
+
+    @contextmanager
+    def _writing(self):
+        if self.backend == "mysql":
+            with runtime_db.tx("feature") as (_cn, cur):
+                yield _MySQLDB(cur)
+        else:
+            with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+                db.execute("PRAGMA busy_timeout=15000")
+                yield db
 
     def initialize(self):
+        if self.backend == "mysql":
+            runtime_db.execute_ddl("feature", MYSQL_DDL)
+            with runtime_db.connect("feature") as cn, cn.cursor() as cur:
+                _mysql_indexes(cur)
+            return
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+        with self._writing() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA busy_timeout=15000")
             for ddl in (_DDL_GROUP_SAMPLES, _DDL_GROUP_HOURLY, _DDL_GROUP_DAILY,
                         _DDL_PRESSURE_SAMPLES, _DDL_PRESSURE_HOURLY,
                         _DDL_PRESSURE_DAILY):
@@ -204,6 +336,8 @@ class FeatureStore:
             db.execute("CREATE INDEX IF NOT EXISTS feat_samples_ts ON feat_samples(ts)")
             db.execute("CREATE INDEX IF NOT EXISTS feat_hourly_hour ON feat_hourly(hour_start)")
             db.execute("CREATE INDEX IF NOT EXISTS feat_pressure_samples_ts ON feat_pressure_samples(ts)")
+            db.execute("CREATE INDEX IF NOT EXISTS feat_daily_day_group ON feat_daily(day_start, group_name)")
+            db.execute("CREATE INDEX IF NOT EXISTS feat_pressure_daily_day ON feat_pressure_daily(day_start)")
 
     # ── write path (single writer) ───────────────────────────────
     def write_tick(self, group_rows, platform_row, now, prev_ts=None):
@@ -214,29 +348,50 @@ class FeatureStore:
         None).  Hourly buckets for ``now``/``prev_ts`` are recomputed from source;
         daily buckets are recomputed from the hourly tables.  Idempotent.
         """
-        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
-            db.execute("PRAGMA busy_timeout=15000")
+        with self._writing() as db:
             if group_rows:
                 rows = [dict({"meta": "{}"}, **r) for r in group_rows]
-                db.executemany(
-                    """INSERT OR REPLACE INTO feat_samples
-                       (group_name, ts, dt, cpu_cores, cpu_req_cores, mem_gib,
-                        gpu_util, gpu_mem_mib, meta)
-                       VALUES (:group_name, :ts, :dt, :cpu_cores, :cpu_req_cores,
-                               :mem_gib, :gpu_util, :gpu_mem_mib, :meta)""",
-                    rows)
+                if self.backend == "mysql":
+                    columns = ("group_name", "ts", "dt", "cpu_cores", "cpu_req_cores",
+                               "mem_gib", "gpu_util", "gpu_mem_mib", "meta")
+                    db.cur.executemany(
+                        "INSERT INTO rt_feat_samples (%s) VALUES (%s) "
+                        "ON DUPLICATE KEY UPDATE %s" % (
+                            ",".join(columns), ",".join(["%s"] * len(columns)),
+                            ",".join("%s=VALUES(%s)" % (c, c) for c in columns[1:])),
+                        [tuple(r.get(c) for c in columns) for r in rows])
+                else:
+                    db.executemany(
+                        """INSERT OR REPLACE INTO feat_samples
+                           (group_name, ts, dt, cpu_cores, cpu_req_cores, mem_gib,
+                            gpu_util, gpu_mem_mib, meta)
+                           VALUES (:group_name, :ts, :dt, :cpu_cores, :cpu_req_cores,
+                                   :mem_gib, :gpu_util, :gpu_mem_mib, :meta)""",
+                        rows)
             if platform_row:
-                db.execute(
-                    """INSERT OR REPLACE INTO feat_pressure_samples
-                       (ts, dt, cpu_avg, cpu_max, gpu_avg, gpu_max, gpu_mem_avg,
-                        gpu_mem_max, mem_avg, mem_max, psi_max, psi_cpu_max,
-                        psi_mem_max, psi_io_max, bw_avg, bw_max, disk_max,
-                        level_json)
-                       VALUES (:ts, :dt, :cpu_avg, :cpu_max, :gpu_avg, :gpu_max,
-                               :gpu_mem_avg, :gpu_mem_max, :mem_avg, :mem_max,
-                               :psi_max, :psi_cpu_max, :psi_mem_max, :psi_io_max,
-                               :bw_avg, :bw_max, :disk_max, :level_json)""",
-                    platform_row)
+                if self.backend == "mysql":
+                    columns = ("ts", "dt", "cpu_avg", "cpu_max", "gpu_avg", "gpu_max",
+                               "gpu_mem_avg", "gpu_mem_max", "mem_avg", "mem_max",
+                               "psi_max", "psi_cpu_max", "psi_mem_max", "psi_io_max",
+                               "bw_avg", "bw_max", "disk_max", "level_json")
+                    db.cur.execute(
+                        "INSERT INTO rt_feat_pressure_samples (%s) VALUES (%s) "
+                        "ON DUPLICATE KEY UPDATE %s" % (
+                            ",".join(columns), ",".join(["%s"] * len(columns)),
+                            ",".join("%s=VALUES(%s)" % (c, c) for c in columns[1:])),
+                        tuple(platform_row.get(c) for c in columns))
+                else:
+                    db.execute(
+                        """INSERT OR REPLACE INTO feat_pressure_samples
+                           (ts, dt, cpu_avg, cpu_max, gpu_avg, gpu_max, gpu_mem_avg,
+                            gpu_mem_max, mem_avg, mem_max, psi_max, psi_cpu_max,
+                            psi_mem_max, psi_io_max, bw_avg, bw_max, disk_max,
+                            level_json)
+                           VALUES (:ts, :dt, :cpu_avg, :cpu_max, :gpu_avg, :gpu_max,
+                                   :gpu_mem_avg, :gpu_mem_max, :mem_avg, :mem_max,
+                                   :psi_max, :psi_cpu_max, :psi_mem_max, :psi_io_max,
+                                   :bw_avg, :bw_max, :disk_max, :level_json)""",
+                        platform_row)
 
             hours = {hour_of(now)} | ({hour_of(prev_ts)} if prev_ts else set())
             for h in hours:
@@ -407,6 +562,12 @@ class FeatureStore:
 
     # ── read path (read-only connections) ────────────────────────
     def _read(self, query, args):
+        if self.backend == "mysql":
+            for name in MYSQL_TABLES:
+                query = query.replace(name, runtime_db.table(name))
+            with runtime_db.connect("feature") as cn, cn.cursor() as cur:
+                cur.execute(runtime_db.params(query), args)
+                return list(cur.fetchall())
         if not Path(self.path).exists():
             return []
         uri = Path(self.path).resolve().as_uri() + "?mode=ro"

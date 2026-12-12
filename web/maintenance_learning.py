@@ -9,6 +9,8 @@ import re
 import uuid
 
 import maintenance_planner
+import runtime_db
+from maintenance_store import MaintenanceStore
 
 MAX_ROWS = 2000
 MAX_TEXT = 1000
@@ -17,6 +19,27 @@ _SECRET = re.compile(
     r"\s*[:=]\s*[^\s,;]+"
 )
 
+
+
+def _rows(store, sql, args=()):
+    if store.backend == "mysql":
+        from maintenance_store import _mysql_sql
+        with runtime_db.connect("maintenance") as conn:
+            with conn.cursor() as cur:
+                cur.execute(_mysql_sql(sql), args)
+                return cur.fetchall()
+    return store._conn().execute(sql, args).fetchall()
+
+
+def _record_learning(store, record_id, fingerprint, category, outcome, action, score):
+    with store.tx() as c:
+        c.execute("INSERT OR IGNORE INTO maintenance_learning(id,fingerprint,category,outcome,action,score,created_at) VALUES(?,?,?,?,?,?,?)",
+                  (record_id, fingerprint, category, outcome, action, score, __import__("time").time()))
+        if store.backend == "mysql":
+            # MySQL forbids LIMIT directly in an IN subquery; derive it first.
+            c.execute("DELETE FROM maintenance_learning WHERE id NOT IN (SELECT id FROM (SELECT id FROM maintenance_learning ORDER BY created_at DESC,id DESC LIMIT ?) AS recent)", (MAX_ROWS,))
+        else:
+            c.execute("DELETE FROM maintenance_learning WHERE id NOT IN (SELECT id FROM maintenance_learning ORDER BY created_at DESC,id DESC LIMIT ?)", (MAX_ROWS,))
 
 def clean_text(value, limit=MAX_TEXT):
     if value is None:
@@ -39,10 +62,7 @@ def record_outcome(store, incident, action, *, outcome, score=0.0):
     action = _clean_key(action)
     record_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{incident['id']}:{action}:{fingerprint}").hex
     score = max(0.0, min(1.0, float(score)))
-    with store.tx() as c:
-        c.execute("INSERT OR IGNORE INTO maintenance_learning(id,fingerprint,category,outcome,action,score,created_at) VALUES(?,?,?,?,?,?,?)",
-                  (record_id, fingerprint, category, outcome, action, score, __import__("time").time()))
-        c.execute("DELETE FROM maintenance_learning WHERE id NOT IN (SELECT id FROM maintenance_learning ORDER BY created_at DESC,id DESC LIMIT ?)", (MAX_ROWS,))
+    _record_learning(store, record_id, fingerprint, category, outcome, action, score)
 
 
 def record_incident_outcome(store, incident_id, *, outcome, run_id=None):
@@ -56,7 +76,8 @@ def record_incident_outcome(store, incident_id, *, outcome, run_id=None):
     if run_id:
         # Retries share an incident but have independent outcomes. Learn the
         # plan and identity belonging to this terminal run, not a later retry.
-        run = store._conn().execute("SELECT request FROM maintenance_runs WHERE id=?", (run_id,)).fetchone()
+        runs = _rows(store, "SELECT request FROM maintenance_runs WHERE id=?", (run_id,))
+        run = runs[0] if runs else None
         if run:
             request = json.loads(run["request"] or "{}")
             if request.get("actions"):
@@ -76,17 +97,13 @@ def record_incident_outcome(store, incident_id, *, outcome, run_id=None):
 def summary(store, fingerprint, category=None, limit=10):
     """Recent per-action success rates for exact or related history."""
     fingerprint = _clean_key(fingerprint)
-    if category is not None:
-        category = _clean_key(category)
-        where = "WHERE fingerprint=? AND category=?"
-        args = (fingerprint, category)
+    fingerprint_arg = fingerprint
+    category_arg = _clean_key(category) if category is not None else None
+    if category_arg is not None:
+        sql, args = "SELECT fingerprint,category,outcome,action,score,created_at FROM maintenance_learning WHERE fingerprint=? AND category=? ORDER BY created_at DESC,id DESC LIMIT ?", (fingerprint_arg, category_arg)
     else:
-        # Same category can be useful when fingerprints vary across incidents.
-        where = "WHERE fingerprint=? OR category=?"
-        args = (fingerprint, fingerprint)
-    rows = list(store._conn().execute(
-        f"SELECT fingerprint,category,outcome,action,score,created_at FROM maintenance_learning {where} "
-        "ORDER BY created_at DESC,id DESC LIMIT ?", (*args, min(MAX_ROWS, max(1, limit) * 50))))
+        sql, args = "SELECT fingerprint,category,outcome,action,score,created_at FROM maintenance_learning WHERE fingerprint=? OR category=? ORDER BY created_at DESC,id DESC LIMIT ?", (fingerprint_arg, fingerprint_arg)
+    rows = _rows(store, sql, (*args, min(MAX_ROWS, max(1, limit) * 50)))
     grouped = {}
     for row in rows:
         key = (row["fingerprint"], row["category"], row["action"])
@@ -127,7 +144,8 @@ def learn_terminal(store, incident_id, *, outcome, run_id=None):
     if flagged:
         suggestion = {"incident_id": incident_id, "actions": [h["action"] for h in flagged],
                       "reason": "three consecutive failures; quarantine suggestion only"}
-        store._event(store._conn(), "quarantine_suggested", suggestion, incident_id=incident_id)
+        with store.tx() as c:
+            MaintenanceStore._event(c, "quarantine_suggested", suggestion, incident_id=incident_id)
     return {"outcome": outcome, "history": similar_history(store, incident), "quarantine_suggested": bool(flagged)}
 
 

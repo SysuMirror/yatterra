@@ -8,13 +8,23 @@ from flask import Blueprint, Response, g, jsonify, request
 
 import agent_conf
 import audit
+import runtime_db
 from api._auth import require_auth
 from maintenance_planner import request_investigation
-from maintenance_store import MaintenanceStore
+from maintenance_store import MaintenanceStore, _mysql_sql, maintenance_enabled
 
 maintenance_bp = Blueprint("maintenance", __name__, url_prefix="/api/maintenance")
 _STORE = None
 
+
+
+def _rows(s, sql, args=()):
+    if s.backend == "mysql":
+        with runtime_db.connect("maintenance") as conn:
+            with conn.cursor() as cur:
+                cur.execute(_mysql_sql(sql), args)
+                return cur.fetchall()
+    return s._conn().execute(sql, args).fetchall()
 
 def store():
     global _STORE
@@ -129,7 +139,11 @@ def investigate(iid):
         return jsonify({"error": "maintenance paused"}), 409
     if store().claim(iid, expected_status=incident["status"]) is False:
         return jsonify({"error": "version conflict"}), 409
-    rid = request_investigation(store(), iid)
+    try:
+        rid = request_investigation(store(), iid)
+    except Exception:
+        store()._conn().execute("UPDATE maintenance_incidents SET lease_until=0 WHERE id=?", (iid,))
+        raise
     audited("maintenance_investigate", f"incident={iid} run={rid}")
     return jsonify({"ok": True, "run_id": rid, "status": "queued"}), 202
 
@@ -200,7 +214,7 @@ def runs():
         limit = integer_arg("limit", 100, 1, 500)
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
-    rows = store()._conn().execute("SELECT * FROM maintenance_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    rows = _rows(store(), "SELECT * FROM maintenance_runs ORDER BY created_at DESC LIMIT ?", (limit,))
     result = []
     for row in rows:
         d = dict(row)
@@ -218,7 +232,8 @@ def harnesses():
 
 def _active(name):
     s = store()
-    row = s._conn().execute("SELECT revision FROM maintenance_active_harnesses WHERE name=?", (name,)).fetchone()
+    rows = _rows(s, "SELECT revision FROM maintenance_active_harnesses WHERE name=?", (name,))
+    row = rows[0] if rows else None
     if not row:
         return None
     for item in s.list_harnesses():
@@ -347,8 +362,8 @@ def prepare_patch():
 @require_auth("ops.maintenance")
 def policy():
     s = store()
-    return jsonify({"budgets": s.budgets(), "breakers": [dict(r) for r in s._conn().execute("SELECT * FROM maintenance_breakers WHERE until_ts>?", (time.time(),))],
-                    "enabled": os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1",
+    return jsonify({"budgets": s.budgets(), "breakers": [dict(r) for r in _rows(s, "SELECT * FROM maintenance_breakers WHERE until_ts>?", (time.time(),))],
+                    "enabled": maintenance_enabled(),
                     "catalog": ["pod.restart", "pod.recreate", "supervisor.restart", "health.verify", "harness.create", "harness.revise", "harness.retire"]})
 
 
@@ -358,7 +373,7 @@ def control():
     mode = body().get("mode")
     if mode not in ("pause", "observe", "auto"):
         return jsonify({"error": "invalid mode"}), 400
-    if mode == "auto" and os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") != "1":
+    if mode == "auto" and not maintenance_enabled():
         return jsonify({"error": "automation disabled by environment"}), 409
     store().set_control("mode", mode, actor=actor())
     audited("maintenance_mode", mode)

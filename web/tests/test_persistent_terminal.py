@@ -411,6 +411,44 @@ class RestTests(unittest.TestCase):
         self.assertIsNone(row["writer"])
         self.assertIsNone(row["connection_id"])
 
+    def test_flags_persist_and_sort_pinned_first(self):
+        first = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "first"}).json
+        second = self.client.post("/api/pods/g/terminals", json={"scope": "shared", "name": "second"}).json
+        self.assertFalse(first["pinned"])
+        self.assertFalse(first["locked"])
+        r = self.client.post(f"/api/pods/g/terminals/{second['id']}/flags", json={"pinned": True, "locked": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json["pinned"])
+        self.assertTrue(r.json["locked"])
+        self.assertEqual([s["id"] for s in self.client.get("/api/pods/g/terminals?scope=shared").json], [second["id"]])
+        self.assertEqual([s["id"] for s in self.client.get("/api/pods/g/terminals?scope=personal").json], [first["id"]])
+        rows = self.reg.visible("g", "alice", None)
+        self.assertEqual([s["id"] for s in rows], [second["id"], first["id"]])
+        r = self.client.post(f"/api/pods/g/terminals/{second['id']}/flags", json={"pinned": False, "locked": False})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json["pinned"])
+        self.assertFalse(r.json["locked"])
+
+    def test_flags_validate_booleans_and_manager(self):
+        tid = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"}).json["id"]
+        url = f"/api/pods/g/terminals/{tid}/flags"
+        self.assertEqual(self.client.post(url, json={}).status_code, 400)
+        self.assertEqual(self.client.post(url, json={"pinned": "yes"}).status_code, 400)
+        with patch("terminal_registry.current_user_obj", return_value={"username": "bob", "role": "user"}):
+            self.assertEqual(self.client.post(url, json={"locked": True}).status_code, 403)
+
+    def test_locked_session_cannot_be_killed_until_unlocked(self):
+        tid = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"}).json["id"]
+        self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/flags", json={"locked": True}).status_code, 200)
+        with patch.object(self.backend, "kill") as kill:
+            r = self.client.post(f"/api/pods/g/terminals/{tid}/kill", json={})
+            self.assertEqual(r.status_code, 409)
+            kill.assert_not_called()
+            self.assertIsNone(self.reg.get(tid)["archived_at"])
+            self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/flags", json={"locked": False}).status_code, 200)
+            self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/kill", json={}).status_code, 200)
+            kill.assert_called_once()
+
     def test_bad_name_and_scope(self):
         self.assertEqual(self.client.post("/api/pods/g/terminals", json={"name": "x\n"}).status_code, 400)
         self.assertEqual(self.client.get("/api/pods/g/terminals?scope=other").status_code, 400)

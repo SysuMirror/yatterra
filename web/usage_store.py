@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SQLite store for YatTerra usage metering (核时 / 卡时).
+"""SQLite/MySQL store for YatTerra usage metering (核时 / 卡时).
 
 One writer (the ``usage_meter`` daemon) + read-only readers (the web API).
 Mirrors ``fleet_monitor.Store``: WAL, lazy ``CREATE TABLE IF NOT EXISTS``,
@@ -108,6 +108,48 @@ _DDL_DAILY = """CREATE TABLE IF NOT EXISTS usage_daily (
     PRIMARY KEY (group_name, day_start))"""
 
 
+_MYSQL_INT_DDL = ",\n    ".join(
+    "    %s DOUBLE NOT NULL DEFAULT 0" % col
+    for col in (("cpu_core_seconds", "cpu_req_core_seconds", "mem_gib_seconds",
+                 "gpu_mem_gib_seconds", "gpu_compute_card_seconds",
+                 "storage_home_gib_seconds", "storage_minio_gib_seconds",
+                 "storage_quota_gib_seconds"))
+)
+
+# Migration tooling consumes these logical names; runtime_db owns connections.
+MYSQL_TABLES = ("usage_samples", "usage_hourly", "usage_daily")
+MYSQL_DDL = (
+    """CREATE TABLE IF NOT EXISTS rt_usage_samples (
+        group_name VARCHAR(255) NOT NULL, ts DOUBLE NOT NULL,
+        dt DOUBLE NOT NULL DEFAULT 0,
+        cpu_core_seconds DOUBLE NOT NULL DEFAULT 0,
+        cpu_req_core_seconds DOUBLE NOT NULL DEFAULT 0,
+        mem_gib DOUBLE NOT NULL DEFAULT 0,
+        mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+        gpu_mem_mib DOUBLE NOT NULL DEFAULT 0,
+        gpu_util_sum DOUBLE NOT NULL DEFAULT 0,
+        gpu_mem_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+        gpu_compute_card_seconds DOUBLE NOT NULL DEFAULT 0,
+        storage_home_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+        storage_minio_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+        storage_quota_gib_seconds DOUBLE NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_name, ts), INDEX idx_usage_samples_ts (ts)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS rt_usage_hourly (
+        group_name VARCHAR(255) NOT NULL, hour_start BIGINT NOT NULL,
+%s,
+        n_samples BIGINT NOT NULL DEFAULT 0, updated_at DOUBLE NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_name, hour_start), INDEX idx_usage_hourly_hour (hour_start)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""" % _MYSQL_INT_DDL,
+    """CREATE TABLE IF NOT EXISTS rt_usage_daily (
+        group_name VARCHAR(255) NOT NULL, day_start BIGINT NOT NULL,
+%s,
+        n_samples BIGINT NOT NULL DEFAULT 0, updated_at DOUBLE NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_name, day_start)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""" % _MYSQL_INT_DDL,
+)
+
+
 def db_path():
     """Resolve the DB path (env override wins)."""
     return os.environ.get("YATTERRA_USAGE_DB") or _DEFAULT_DB
@@ -147,10 +189,17 @@ def day_of(ts):
 
 
 class UsageStore:
-    def __init__(self, path=None):
+    def __init__(self, path=None, backend=None):
         self.path = str(path or db_path())
+        self.backend = backend or os.environ.get("YATTERRA_USAGE_BACKEND") or os.environ.get("YATTERRA_DB_BACKEND") or "sqlite"
+        if self.backend not in ("sqlite", "mysql"):
+            raise ValueError("unsupported usage store backend: %s" % self.backend)
 
     def initialize(self):
+        if self.backend == "mysql":
+            import runtime_db
+            runtime_db.execute_ddl("usage", MYSQL_DDL)
+            return
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -188,6 +237,8 @@ class UsageStore:
         """
         if not rows:
             return
+        if self.backend == "mysql":
+            return self._write_tick_mysql(rows, now, prev_ts)
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("PRAGMA busy_timeout=15000")
             db.executemany(
@@ -212,6 +263,48 @@ class UsageStore:
             for d in days:
                 self._rollup_day(db, d, now)
             self._prune(db, now)
+
+    def _write_tick_mysql(self, rows, now, prev_ts):
+        import runtime_db
+        columns = ("group_name", "ts", "dt", "cpu_core_seconds",
+                   "cpu_req_core_seconds", "mem_gib", "mem_gib_seconds",
+                   "gpu_mem_mib", "gpu_util_sum", "gpu_mem_gib_seconds",
+                   "gpu_compute_card_seconds", "storage_home_gib_seconds",
+                   "storage_minio_gib_seconds", "storage_quota_gib_seconds")
+        sql = """INSERT INTO rt_usage_samples (%s) VALUES (%s)
+                 ON DUPLICATE KEY UPDATE %s""" % (
+            ", ".join(columns), ", ".join(["%s"] * len(columns)),
+            ", ".join("%s=VALUES(%s)" % (c, c) for c in columns[1:]))
+        values = [tuple(float(r.get(c, 0) or 0) if c not in ("group_name", "ts")
+                        else r.get(c) for c in columns) for r in rows]
+        with runtime_db.tx("usage") as (cn, cur):
+            cur.executemany(sql, values)
+            buckets = {hour_of(now)} | ({hour_of(prev_ts)} if prev_ts else set())
+            for h in buckets:
+                self._rollup_hour_mysql(cur, h, now)
+            days = {day_of(now)} | ({day_of(prev_ts)} if prev_ts else set())
+            for d in days:
+                self._rollup_day_mysql(cur, d, now)
+            cur.execute("DELETE FROM rt_usage_samples WHERE ts < %s", (now - RETENTION_RAW,))
+            cur.execute("DELETE FROM rt_usage_hourly WHERE hour_start < %s", (now - RETENTION_HOURLY,))
+            cur.execute("DELETE FROM rt_usage_daily WHERE day_start < %s", (now - RETENTION_DAILY,))
+
+    @staticmethod
+    def _rollup_mysql(cur, table, tcol, start, span, now, source, source_col, count):
+        cols = ("group_name", tcol) + _INT_COLS + ("n_samples", "updated_at")
+        select = ["group_name", "%s"] + ["SUM(%s)" % c for c in _INT_COLS] + [count, "%s"]
+        sql = "INSERT INTO rt_%s (%s) SELECT %s FROM rt_%s WHERE %s >= %%s AND %s < %%s GROUP BY group_name ON DUPLICATE KEY UPDATE %s" % (
+            table, ", ".join(cols), ", ".join(select), source, source_col, source_col,
+            ", ".join("%s=VALUES(%s)" % (c, c) for c in _INT_COLS + ("n_samples", "updated_at")))
+        cur.execute(sql, (start, now, start, start + span))
+
+    def _rollup_hour_mysql(self, cur, hour_start, now):
+        self._rollup_mysql(cur, "usage_hourly", "hour_start", hour_start,
+                           HOUR, now, "usage_samples", "ts", "COUNT(*)")
+
+    def _rollup_day_mysql(self, cur, day_start, now):
+        self._rollup_mysql(cur, "usage_daily", "day_start", day_start,
+                           DAY, now, "usage_hourly", "hour_start", "SUM(n_samples)")
 
     def _rollup_hour(self, db, hour_start, now):
         db.execute(
@@ -274,6 +367,15 @@ class UsageStore:
 
     # ── read path (read-only connections) ────────────────────────
     def _read(self, query, args):
+        if self.backend == "mysql":
+            import runtime_db
+            from decimal import Decimal
+            query = query.replace("usage_hourly", "rt_usage_hourly").replace("usage_daily", "rt_usage_daily")
+            with runtime_db.connect("usage") as cn, cn.cursor() as cur:
+                cur.execute(runtime_db.params(query), args)
+                rows = cur.fetchall()
+            return [{k: float(v) if isinstance(v, Decimal) else v
+                     for k, v in row.items()} for row in rows]
         if not Path(self.path).exists():
             return []
         uri = Path(self.path).resolve().as_uri() + "?mode=ro"
