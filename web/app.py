@@ -28,6 +28,7 @@ import metrics, host_health, audit, lifecycle
 import insight
 import podwatch
 import group_guard
+import terminal_registry, tmux_terminal
 group_guard.start()
 import remote_hosts
 import proxy_map
@@ -443,8 +444,13 @@ socketio = SocketIO(app, async_mode='threading',
                     cors_allowed_origins=_socketio_origins(),
                     ping_interval=5, ping_timeout=10)
 
+# Persistent terminals: separate modules, legacy PTY protocol remains below.
+terminal_registry_store = terminal_registry.Registry()
+tmux_backend = tmux_terminal.TmuxBackend()
+
 # --- REST API (all API blueprints) ---
 register_all_blueprints(app)
+app.register_blueprint(terminal_registry.terminal_bp(terminal_registry_store, tmux_backend))
 
 # --- 审批蓝图(approvals.py,agent.py 已在顶部 import approvals) ---
 import approvals as _approvals
@@ -940,6 +946,10 @@ def _sio_connect():
             audit.record('term_resume', detail=f"token={resume} sid={request.sid}")
             return
         # token 失效(超宽限期/进程退出): 走正常新建流程,前端拿到新 token
+    # New persistent-terminal clients share this SocketIO namespace but attach
+    # only after terminal_attach; they have no legacy query name/resume token.
+    if not name and not resume:
+        return True
     state = groups.load_state()
     if name not in state["groups"]:
         return False
@@ -1048,6 +1058,12 @@ def _sio_disconnect():
         rec['cleanup_timer'] = timer
     timer.daemon = True
     timer.start()
+
+# Register new events after legacy handlers; disconnect invokes both.
+from terminal_socket import TerminalSocket
+persistent_terminal_socket = TerminalSocket(socketio, terminal_registry_store,
+    tmux_backend, _set_winsize, _term_child_setup)
+persistent_terminal_socket.register()
 
 # --- LLM Config + Usage ---
 import llm_conf

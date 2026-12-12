@@ -1,0 +1,306 @@
+"""Socket.IO control channel for persistent tmux terminals.
+
+Disconnect/detach closes only the kubectl attachment; tmux keeps running.
+Leases and attachments are guarded per-terminal so takeover is atomic in this
+single-worker deployment.  Every input checks the current writer lease.
+"""
+import logging
+import os
+import re
+import threading
+import time
+
+import audit
+from flask import request
+from terminal_registry import TerminalError, authorize, ID_RE
+
+log = logging.getLogger("terminal")
+INPUT_MAX = 64 * 1024
+CONNECTION_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def dimension(value, low, high, default):
+    try:
+        return max(low, min(high, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+class TerminalSocket:
+    def __init__(self, socketio, registry, backend, winsize, child_setup,
+                 rate_limit=200):
+        self.socketio = socketio
+        self.registry = registry
+        self.backend = backend
+        self.winsize = winsize
+        self.child_setup = child_setup
+        self.rate_limit = rate_limit
+        self.attachments = {}  # terminal id -> attachment (single writer)
+        self.sid_terminals = {}  # sid -> set(ids)
+        self.lock = threading.RLock()
+        self.rates = {}  # (sid,event) -> [second,count]
+
+    def register(self):
+        self.socketio.on_event("terminal_attach", self.attach)
+        self.socketio.on_event("terminal_input", self.input)
+        self.socketio.on_event("terminal_resize", self.resize)
+        self.socketio.on_event("terminal_detach", self.detach)
+        self.socketio.on_event("disconnect", self.disconnect)
+
+    def _throttle(self, event):
+        now = time.monotonic()
+        key = (request.sid, event)
+        with self.lock:
+            bucket = self.rates.get(key)
+            if not bucket or now - bucket[0] >= 1:
+                self.rates[key] = [now, 1]
+                return True
+            bucket[1] += 1
+            return bucket[1] <= self.rate_limit
+
+    def _send(self, sid, event, payload):
+        # Never let a dead browser tear down the reader/session.
+        self.socketio.emit(event, payload, to=sid, namespace="/")
+
+    def _safe_send(self, sid, event, payload):
+        try:
+            self._send(sid, event, payload)
+            return True
+        except Exception:
+            log.warning("terminal emit failed for sid=%s event=%s", sid, event, exc_info=True)
+            return False
+
+    def _error(self, exc, tid="", cid=""):
+        self._safe_send(request.sid, "terminal_error",
+                        {"code": exc.code, "error": exc.message, "terminal_id": tid, "connection_id": cid})
+        audit.record("terminal_error", detail=self._detail("error", tid, cid, exc.code))
+
+    @staticmethod
+    def _detail(action, tid, cid, result="ok", row=None):
+        text = f"terminal_id={tid} connection_id={cid} result={result}"
+        if row:
+            text += f" pod={row['pod']} scope={row['scope']} owner={row['owner']}"
+        return text
+
+    def _validate(self, data):
+        data = data if isinstance(data, dict) else {}
+        tid, cid = data.get("terminal_id"), data.get("connection_id")
+        if not isinstance(tid, str) or not ID_RE.fullmatch(tid):
+            raise TerminalError("BAD_TERMINAL", "终端 ID 无效")
+        if not isinstance(cid, str) or not CONNECTION_RE.fullmatch(cid):
+            raise TerminalError("BAD_CONNECTION", "connection_id 无效")
+        return tid, cid
+
+    def _authorize_terminal(self, row):
+        actor, info = authorize(row["pod"])
+        if row["scope"] != "shared" and row["owner"] != actor["username"]:
+            raise TerminalError("FORBIDDEN", "无权访问个人终端", 403)
+        return actor, info
+
+    def attach(self, data):
+        tid = cid = ""
+        rec = None
+        try:
+            if not self._throttle("attach"):
+                raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
+            tid, cid = self._validate(data)
+            row = self.registry.get(tid)
+            self._authorize_terminal(row)
+            if row["archived_at"]:
+                raise TerminalError("SESSION_GONE", "终端已结束", 409)
+            cols = dimension(data.get("cols"), 2, 500, 80)
+            rows = dimension(data.get("rows"), 2, 300, 24)
+            take_over = data.get("take_over") is True
+            with self.lock:
+                # Check before claiming: return terminal_busy instead of a
+                # generic error so the UI can offer explicit takeover.
+                live = self.attachments.get(tid)
+                if live and live["cid"] != cid:
+                    if not take_over:
+                        self._safe_send(request.sid, "terminal_busy",
+                                        {"terminal_id": tid, "writer": live["cid"], "code": "BUSY"})
+                        audit.record("terminal_busy", detail=self._detail("busy", tid, cid, row=row))
+                        return
+                    self._close_locked(live, notify=True)
+                self.registry.claim(tid, cid, take_over=take_over)
+                self.backend.ensure_capability(row["pod"])
+                uid = self.backend.pod_uid(row["pod"])
+                if uid != row["pod_uid"]:
+                    self.registry.update(tid, lost=1)
+                    raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
+                # Capture before starting the reader, then mark lease active.
+                snapshot = self.backend.snapshot(row["pod"], row)
+                master, proc = self.backend.attach(row["pod"], row, cols, rows, self.child_setup)
+                rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
+                       "master": master, "proc": proc, "seq": 0, "closed": False,
+                       "thread": None, "alive": True}
+                self.attachments[tid] = rec
+                self.sid_terminals.setdefault(request.sid, set()).add(tid)
+                self.registry.update(tid, last_attached_at=time.time())
+                thread = threading.Thread(target=self._reader, args=(rec,), daemon=True)
+                rec["thread"] = thread
+            self._safe_send(request.sid, "terminal_attached",
+                            {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,
+                             "snapshot": snapshot, "snapshot_seq": 0,
+                             "history_may_be_incomplete": True})
+            # Start the reader only after the snapshot event: clients can rely
+            # on seq=0 snapshot preceding every incremental output packet.
+            thread.start()
+            audit.record("terminal_takeover" if take_over else "terminal_attach",
+                         detail=self._detail("attach", tid, cid, row=row))
+        except TerminalError as exc:
+            if rec:
+                self._close(rec)
+            else:
+                self.registry.release(tid, cid)
+            if exc.code == "BUSY":
+                self._safe_send(request.sid, "terminal_busy", {"terminal_id": tid, "code": exc.code})
+            self._error(exc, tid, cid)
+        except Exception as exc:
+            log.exception("terminal attach failed")
+            if rec:
+                self._close(rec)
+            else:
+                self.registry.release(tid, cid)
+            self._error(TerminalError("ATTACH_FAILED", "附件连接失败", 502), tid, cid)
+
+    def _writer(self, data, cols_rows=False):
+        tid, cid = self._validate(data)
+        row = self.registry.get(tid)
+        self._authorize_terminal(row)
+        if not self.registry.is_writer(tid, cid):
+            raise TerminalError("TAKEOVER_REQUIRED", "当前连接只读", 409)
+        with self.lock:
+            rec = self.attachments.get(tid)
+            if not rec or rec["cid"] != cid or rec["closed"]:
+                raise TerminalError("SESSION_GONE", "附件已断开", 409)
+        if cols_rows:
+            return rec, (dimension(data.get("cols"), 2, 500, 80),
+                         dimension(data.get("rows"), 2, 300, 24))
+        return rec
+
+    def input(self, data):
+        tid = cid = ""
+        try:
+            if not self._throttle("input"):
+                raise TerminalError("RATE_LIMITED", "输入过于频繁", 429)
+            tid, cid = self._validate(data)
+            rec = self._writer(data)
+            value = data.get("data")
+            if not isinstance(value, str):
+                raise TerminalError("BAD_INPUT", "输入必须是字符串")
+            raw = value.encode("utf-8", "replace")
+            if len(raw) > INPUT_MAX:
+                raise TerminalError("BAD_INPUT", "输入包过大", 413)
+            if not self.registry.is_writer(tid, cid):
+                raise TerminalError("TAKEOVER_REQUIRED", "当前连接只读", 409)
+            with self.lock:
+                if rec["closed"]:
+                    raise TerminalError("SESSION_GONE", "附件已断开", 409)
+                fd = rec["master"]
+            # Nonblocking-ish bounded write; do not hold the registry lock on I/O.
+            view = memoryview(raw)
+            total = 0
+            while total < len(view) and self.registry.is_writer(tid, cid):
+                total += os.write(fd, view[total:])
+        except TerminalError as exc:
+            self._error(exc, tid, cid)
+        except (OSError, ValueError):
+            with self.lock:
+                rec = self.attachments.get(tid)
+            if rec:
+                self._close(rec)
+
+    def resize(self, data):
+        tid = cid = ""
+        try:
+            if not self._throttle("resize"):
+                raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
+            tid, cid = self._validate(data)
+            rec, (cols, rows) = self._writer(data, cols_rows=True)
+            self.backend.resize(rec["row"]["pod"], rec["row"], cols, rows)
+            self.winsize(rec["master"], cols, rows)
+        except TerminalError as exc:
+            self._error(exc, tid, cid)
+        except Exception:
+            self._error(TerminalError("ATTACH_FAILED", "调整尺寸失败", 502), tid, cid)
+
+    def detach(self, data):
+        tid = cid = ""
+        try:
+            tid, cid = self._validate(data)
+            with self.lock:
+                rec = self.attachments.get(tid)
+            if rec and rec["sid"] == request.sid and rec["cid"] == cid:
+                self._close(rec)
+                self.registry.release(tid, cid)
+                audit.record("terminal_detach", detail=self._detail("detach", tid, cid, row=rec["row"]))
+        except TerminalError as exc:
+            self._error(exc, tid, cid)
+
+    def disconnect(self, reason=None):
+        with self.lock:
+            for key in list(self.rates):
+                if key[0] == request.sid:
+                    self.rates.pop(key, None)
+            ids = list(self.sid_terminals.pop(request.sid, set()))
+            recs = [self.attachments[t] for t in ids if t in self.attachments
+                    and self.attachments[t]["sid"] == request.sid]
+        for rec in recs:
+            self._close(rec)
+            audit.record("terminal_detach", detail=self._detail("disconnect", rec["tid"], rec["cid"], row=rec["row"]))
+
+    def _reader(self, rec):
+        # Socket emit does not need Flask context when to=sid is supplied.
+        try:
+            while not rec["closed"]:
+                data = os.read(rec["master"], 4096)
+                if not data:
+                    break
+                rec["seq"] += 1
+                if not self._safe_send(rec["sid"], "terminal_output",
+                                       {"terminal_id": rec["tid"], "seq": rec["seq"],
+                                        "data": data.decode("utf-8", "replace")}):
+                    break
+        except OSError:
+            if not rec["closed"]:
+                log.debug("attachment reader OSError", exc_info=True)
+        except Exception:
+            log.warning("attachment reader failed", exc_info=True)
+        self._close(rec)
+
+    def _close(self, rec):
+        with self.lock:
+            if rec["closed"]:
+                return
+            self._close_locked(rec, notify=False)
+
+    def _close_locked(self, rec, notify):
+        rec["closed"] = True
+        rec["alive"] = False
+        try:
+            self.registry.release(rec["tid"], rec["cid"])
+        except Exception:
+            log.warning("failed to release terminal lease", exc_info=True)
+        if self.attachments.get(rec["tid"]) is rec:
+            self.attachments.pop(rec["tid"], None)
+        ids = self.sid_terminals.get(rec["sid"])
+        if ids:
+            ids.discard(rec["tid"])
+            if not ids:
+                self.sid_terminals.pop(rec["sid"], None)
+        try:
+            os.close(rec["master"])
+        except OSError:
+            pass
+        try:
+            rec["proc"].kill()  # kubectl attachment only; never kill tmux server
+        except Exception:
+            pass
+        if notify:
+            self._safe_send(rec["sid"], "terminal_status",
+                            {"terminal_id": rec["tid"], "status": "readonly",
+                             "reason": "takeover", "code": "TAKEOVER_REQUIRED"})
+        self._safe_send(rec["sid"], "terminal_status",
+                        {"terminal_id": rec["tid"], "status": "detached",
+                         "reason": "takeover" if notify else "disconnect"})

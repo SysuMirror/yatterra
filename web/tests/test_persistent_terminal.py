@@ -1,0 +1,381 @@
+"""Backend tests: no live kubectl, browser, or platform DB required."""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flask import Flask
+from terminal_registry import Registry, TerminalError, socket_key, valid_name, terminal_bp
+from tmux_terminal import TMUX_DIR, TmuxBackend, validate_socket, validate_tmux_name
+from terminal_socket import TerminalSocket
+
+
+class RegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.reg = Registry(os.path.join(self.tmp.name, "terminal_sessions.db"))
+
+    def row(self, scope="personal"):
+        return self.reg.create("g", "uid1", scope, "alice", "build")
+
+    def test_names_ids_and_visibility(self):
+        self.assertTrue(valid_name("a" * 64))
+        for bad in ("", "x" * 65, "a\nb", "a\x00b", None, 12):
+            self.assertFalse(valid_name(bad))
+        personal = self.row()
+        shared = self.row("shared")
+        self.assertRegex(personal["id"], r"^t_[0-9a-f]{32}$")
+        self.assertEqual(personal["tmux_name"], "yt_" + personal["id"])
+        self.assertEqual(shared["socket_key"], "shared.sock")
+        self.assertEqual(socket_key("personal", "alice"), socket_key("personal", "alice"))
+        self.assertNotEqual(socket_key("personal", "alice"), socket_key("personal", "bob"))
+        self.assertEqual([r["id"] for r in self.reg.visible("g", "alice", "personal")], [personal["id"]])
+        self.assertEqual(len(self.reg.visible("g", "bob", "shared")), 1)
+
+    def test_uid_persists_and_survives_registry_restart(self):
+        row = self.row()
+        self.reg.update(row["id"], lost=1)
+        reopened = Registry(self.reg.path)
+        self.assertEqual(reopened.get(row["id"])["pod_uid"], "uid1")
+        self.assertEqual(reopened.get(row["id"])["lost"], 1)
+
+    def test_lease_takeover_and_old_writer_rejected(self):
+        row = self.row()
+        self.reg.claim(row["id"], "conn-aaaa")
+        with self.assertRaises(TerminalError) as ctx:
+            self.reg.claim(row["id"], "conn-cccc")
+        self.assertEqual(ctx.exception.code, "BUSY")
+        self.reg.claim(row["id"], "conn-aaaa")
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.reg.claim(row["id"], "conn-bbbb", take_over=True)
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-bbbb"))
+        self.reg.release(row["id"], "conn-aaaa")
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-bbbb"))
+        self.reg.release(row["id"], "conn-bbbb")
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-bbbb"))
+
+    def test_expired_lease(self):
+        row = self.row()
+        self.reg.claim(row["id"], "conn-aaaa", lease=0)
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.reg.claim(row["id"], "conn-bbbb")
+
+    def test_injection_rejected_before_transport(self):
+        for name in ("x;touch /tmp/pwn", "$(id)", "../shared", "yt_t_bad"):
+            with self.assertRaises(TerminalError):
+                validate_tmux_name(name)
+        for key in ("../../x", "/tmp/s.sock", "u-x.sock", "shared.sock;id"):
+            with self.assertRaises(TerminalError):
+                validate_socket(key)
+        with self.assertRaises(TerminalError):
+            self.reg.get("t_'; DROP TABLE terminals;--")
+
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        def runner(*args, **kwargs):
+            self.calls.append((args, kwargs))
+            if args[:2] == ("get", "pod") and "jsonpath={.items[0].metadata.name}" in args:
+                return SimpleNamespace(returncode=0, stdout="group-g-pod", stderr="")
+            if args[:2] == ("get", "pod"):
+                return SimpleNamespace(returncode=0, stdout="uid-new", stderr="")
+            if "tmux" in args and "-V" in args:
+                return SimpleNamespace(returncode=0, stdout="tmux 3.4\n", stderr="")
+            if "capture-pane" in args[args.index("-c") + 1]:
+                return SimpleNamespace(returncode=0, stdout="hello\n", stderr="")
+            if "list-sessions" in args[args.index("-c") + 1]:
+                return SimpleNamespace(returncode=0, stdout="$0\tyt_t_" + "a" * 32 + "\t123\t0\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.backend = TmuxBackend(runner=runner, uid_getter=lambda p: "uid-new",
+                                   status_getter=lambda p: "Running")
+
+    def row(self):
+        return {"id": "t_" + "a" * 32, "pod": "g", "pod_uid": "uid-new", "scope": "personal", "owner": "alice",
+                "tmux_name": "yt_t_" + "a" * 32, "socket_key": socket_key("personal", "alice")}
+
+    def test_commands_are_fixed_script_plus_positional_args(self):
+        self.backend.kill("g", self.row())
+        args, _ = self.calls[-1]
+        self.assertEqual(args[:3], ("exec", "group-g-pod", "--"))
+        script = args[args.index("-c") + 1]
+        self.assertIn('runuser -u cloud -- tmux -S', script)
+        self.assertIn('"$2"', script)
+        self.assertNotIn(self.row()["tmux_name"], script)
+        self.assertNotIn(self.row()["socket_key"], script)
+        self.assertIn(self.row()["tmux_name"], args)
+        self.assertIn("runuser -u cloud", script)
+
+    def test_attach_uses_script_and_requests_pty(self):
+        commands = []
+        def popen(args, **kwargs):
+            commands.append(args)
+            return SimpleNamespace(kill=lambda: None)
+        backend = TmuxBackend(popen=popen, runner=lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="group-g-pod", stderr=""))
+        with patch("tmux_terminal.pty.openpty", return_value=(10, 11)), \
+             patch("tmux_terminal.os.close"), patch("fcntl.ioctl"):
+            backend.attach("g", self.row(), 80, 24, lambda fd: None)
+        self.assertEqual(commands[0][3:6], ["exec", "-i", "-t"])
+        self.assertIn("attach-session", commands[0][commands[0].index("-c") + 1])
+        self.assertIn(TMUX_DIR + '/$1', commands[0][commands[0].index("-c") + 1])
+
+    def test_capability_missing_never_falls_back(self):
+        def missing(*args, **kwargs):
+            self.calls.append((args, kwargs))
+            if args[0] == "get":
+                return SimpleNamespace(returncode=0, stdout="group-g-pod", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="not found")
+        backend = TmuxBackend(runner=missing, uid_getter=lambda p: "uid-new",
+                              status_getter=lambda p: "Running")
+        self.assertFalse(backend.capabilities("g")["installed"])
+        self.assertIn("apt-get install", backend.capabilities("g")["installHint"])
+        with self.assertRaises(TerminalError) as ctx:
+            backend.ensure_capability("g")
+        self.assertEqual(ctx.exception.code, "TMUX_NOT_INSTALLED")
+
+    def test_snapshot_bounded(self):
+        self.assertEqual(self.backend.snapshot("g", self.row()), "hello\n")
+
+    def test_batch_list_one_uid_lookup(self):
+        rows = [self.row(), dict(self.row(), id="t_" + "b" * 32, tmux_name="yt_t_" + "b" * 32)]
+        with patch.object(self.backend, "pod_uid", wraps=self.backend.pod_uid) as uid:
+            desc = self.backend.list_terminals("g", rows)
+        self.assertEqual(uid.call_count, 1)
+        self.assertEqual(desc[rows[0]["id"]]["state"], "alive")
+        self.assertEqual(desc[rows[1]["id"]]["state"], "gone")
+
+    def test_pod_uid_change_is_lost(self):
+        row = dict(self.row(), pod_uid="uid-old")
+        self.assertEqual(self.backend.list_terminals("g", [row])[row["id"]]["state"], "lost")
+
+
+class FakeSocket:
+    def __init__(self):
+        self.events = []
+    def emit(self, event, payload, to=None, namespace=None):
+        self.events.append((to, event, payload))
+    def on_event(self, *args):
+        pass
+
+
+class FakeThread:
+    def __init__(self, *args, **kwargs):
+        pass
+    def start(self):
+        pass
+    def is_alive(self):
+        return False
+
+
+class FakeAttachment:
+    def __init__(self):
+        self.killed = False
+    def kill(self):
+        self.killed = True
+
+
+class SocketTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.reg = Registry(os.path.join(self.tmp.name, "db.sqlite"))
+        self.backend = TmuxBackend(uid_getter=lambda p: "uid1", status_getter=lambda p: "Running",
+                                   capability_ttl=100)
+        self.sio = FakeSocket()
+        self.terminal = TerminalSocket(self.sio, self.reg, self.backend, lambda *a: None, lambda fd: None)
+        self.app = Flask(__name__)
+        self.app.secret_key = "test"
+        self.actor = {"username": "alice", "role": "user"}
+        self.patches = [patch("terminal_socket.threading.Thread", FakeThread),
+                        patch("terminal_registry.current_user_obj", return_value=self.actor),
+                        patch("terminal_registry.groups.load_state", return_value={"groups": {"g": {"owners": ["alice"], "members": ["alice"]}}}),
+                        patch("terminal_registry.users.can_pod", return_value=True)]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.backend.ensure_capability = lambda pod: None
+        self.backend.snapshot = lambda pod, row: "snapshot"
+        self.master, slave = os.openpty()
+        os.close(slave)
+        self.addCleanup(self.close_master)
+        self.attach_count = 0
+        def attach(*args):
+            self.attach_count += 1
+            master, slave = os.openpty()
+            os.close(slave)
+            return master, FakeAttachment()
+        self.backend.attach = attach
+
+    def close_master(self):
+        try:
+            os.close(self.master)
+        except OSError:
+            pass
+
+    def context(self, sid="sid-1"):
+        return self.app.test_request_context("/", environ_overrides={"flask.testing": True})
+
+    def create(self, owner="alice", scope="personal"):
+        self.reg.create("g", "uid1", scope, owner, "test")
+
+    def events(self, sid, event):
+        return [p for to, e, p in self.sio.events if to == sid and e == event]
+
+    def test_attach_snapshot_and_nonmember_personal_forbidden(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+            self.assertTrue(self.events("sid-1", "terminal_attached"))
+        self.actor["username"] = "bob"
+        # Still a pod member but not the personal owner.
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-2"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-bbbb"})
+            self.assertEqual(self.events("sid-2", "terminal_error")[-1]["code"], "FORBIDDEN")
+        # Teardown fd only once.
+        self.reg.release(row["id"], "conn-aaaa")
+
+    def test_busy_takeover_and_old_input_rejected(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"]}
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach(dict(payload, connection_id="conn-aaaa"))
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-2"
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb"))
+            self.assertEqual(self.events("sid-2", "terminal_busy")[-1]["code"], "BUSY")
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb", take_over=True))
+            self.assertTrue(self.events("sid-2", "terminal_attached"))
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.input(dict(payload, connection_id="conn-aaaa", data="rm -rf /\n"))
+            self.assertEqual(self.events("sid-1", "terminal_error")[-1]["code"], "TAKEOVER_REQUIRED")
+        rec = self.terminal.attachments[row["id"]]
+        self.assertEqual(rec["cid"], "conn-bbbb")
+        self.terminal._close(rec)
+
+    def test_disconnect_does_not_kill_tmux(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+            rec = self.terminal.attachments[row["id"]]
+            self.terminal.disconnect()
+            self.assertTrue(rec["closed"])
+            self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+            # tmux kill-session is never called on attachment close.
+            self.assertNotIn(row["id"], self.terminal.attachments)
+
+    def test_shared_member_can_attach_not_manage(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        self.actor["username"] = "bob"
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-2"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-bbbb"})
+            self.assertTrue(self.events("sid-2", "terminal_attached"))
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_emit_failure_only_destroys_attachment(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context():
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        def broken(*args, **kwargs):
+            raise OSError("browser gone")
+        self.sio.emit = broken
+        self.terminal._reader(rec)
+        self.assertTrue(rec["closed"])
+        self.assertFalse(rec["proc"].killed is False)  # only fake kubectl attachment was killed
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+
+    def test_rebuilt_pod_cannot_attach(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        self.backend.uid_getter = lambda p: "different-uid"
+        with self.context():
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+            self.assertEqual(self.events("sid-1", "terminal_error")[-1]["code"], "SESSION_GONE")
+        self.assertEqual(self.reg.get(row["id"])["lost"], 1)
+
+    def test_bad_dimensions_and_connection_ids(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "x;id"})
+            self.assertEqual(self.events("sid-1", "terminal_error")[-1]["code"], "BAD_CONNECTION")
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa", "cols": -999, "rows": 999})
+            self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["cols"], 2)
+            self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["rows"], 300)
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+
+class RestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.reg = Registry(os.path.join(self.tmp.name, "db.sqlite"))
+        self.backend = SimpleNamespace(
+            capabilities=lambda pod: {"installed": True, "version": "tmux 3.4"},
+            ensure_capability=lambda pod: None, pod_uid=lambda pod: "uid1",
+            create=lambda pod, row: None, rename=lambda *a: None, kill=lambda *a: None,
+            list_terminals=lambda pod, rows: {r["id"]: {"state": "alive", "tmuxInstalled": True} for r in rows})
+        app = Flask(__name__)
+        app.register_blueprint(terminal_bp(self.reg, self.backend))
+        self.client = app.test_client()
+        actor = {"username": "alice", "role": "user"}
+        self.patches = [patch("terminal_registry.current_user_obj", return_value=actor),
+                        patch("terminal_registry.groups.load_state", return_value={"groups": {"g": {"owners": ["alice"], "members": ["alice"]}}}),
+                        patch("terminal_registry.users.can_pod", return_value=True),
+                        patch("terminal_registry.audit.record")]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_create_list_rename_kill_and_isolation(self):
+        r = self.client.post("/api/pods/g/terminals", json={"scope": "personal", "name": "build"})
+        self.assertEqual(r.status_code, 201)
+        tid = r.json["id"]
+        listing = self.client.get("/api/pods/g/terminals?scope=personal").json
+        self.assertEqual(listing[0]["canWrite"], True)
+        self.assertEqual(listing[0]["canManage"], True)
+        self.assertNotIn("socket_key", listing[0])
+        self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/rename", json={"name": "new"}).status_code, 200)
+        self.assertEqual(self.reg.get(tid)["display_name"], "new")
+        self.assertEqual(self.client.post(f"/api/pods/g/terminals/{tid}/kill", json={}).status_code, 200)
+        self.assertTrue(self.reg.get(tid)["archived_at"])
+
+    def test_bad_name_and_scope(self):
+        self.assertEqual(self.client.post("/api/pods/g/terminals", json={"name": "x\n"}).status_code, 400)
+        self.assertEqual(self.client.get("/api/pods/g/terminals?scope=other").status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

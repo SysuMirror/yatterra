@@ -1,0 +1,79 @@
+import { create } from 'zustand'
+import { terminalClient, type BusyInfo, type TerminalCapabilities, type TerminalScope, type TerminalSession } from '@/components/terminal/terminalClient'
+
+interface TerminalSessionsState {
+  pod: string | null
+  sessions: TerminalSession[]
+  capabilities: TerminalCapabilities | null
+  activeId: string | null
+  openIds: string[]
+  loading: boolean
+  error: string
+  busy: BusyInfo | null
+  load: (pod: string, force?: boolean) => Promise<void>
+  create: (pod: string, scope: TerminalScope, name: string) => Promise<TerminalSession>
+  rename: (pod: string, id: string, name: string) => Promise<void>
+  kill: (pod: string, id: string) => Promise<void>
+  select: (pod: string, id: string | null) => void
+  closeView: (id: string) => void
+  setCapabilities: (caps: TerminalCapabilities | null) => void
+  setBusy: (busy: BusyInfo | null) => void
+  applyStatus: (id: string, state: string, writer: string | null) => void
+}
+
+export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get) => ({
+  pod: null, sessions: [], capabilities: null, activeId: null, openIds: [],
+  loading: false, error: '', busy: null,
+  load: async (pod, force = false) => {
+    if (!force && get().pod === pod && get().sessions.length) return
+    const previousPod = get().pod
+    const previousIds = get().openIds
+    const previousActive = get().activeId
+    if (previousPod !== pod) set({ pod })
+    set({ loading: true, error: '' })
+    try {
+      const [personal, shared, capabilities] = await Promise.all([
+        terminalClient.list(pod, 'personal'), terminalClient.list(pod, 'shared'), terminalClient.capabilities(pod),
+      ])
+      const sessions = [...personal, ...shared]
+      if (get().pod !== pod) return
+      const openIds = previousPod === pod
+        ? previousIds.filter((id) => sessions.some((s) => s.id === id))
+        : sessions.map((s) => s.id)
+      const activeId = openIds.includes(previousActive || '') ? previousActive : openIds[0] || null
+      set({ sessions, capabilities, openIds, activeId, loading: false })
+    } catch (e: any) {
+      set({ loading: false, error: e?.message || '终端列表加载失败' })
+      throw e
+    }
+  },
+  create: async (pod, scope, name) => {
+    const session = await terminalClient.create(pod, scope, name)
+    set((s) => ({ pod, sessions: [...s.sessions.filter((x) => x.id !== session.id), session],
+      activeId: session.id, openIds: [...s.openIds.filter((id) => id !== session.id), session.id], error: '' }))
+    return session
+  },
+  rename: async (pod, id, name) => {
+    await terminalClient.rename(pod, id, name)
+    set((s) => ({ sessions: s.sessions.map((x) => x.id === id ? { ...x, name } : x) }))
+  },
+  kill: async (pod, id) => {
+    await terminalClient.kill(pod, id)
+    const remaining = get().openIds.filter((x) => x !== id)
+    set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id), openIds: remaining,
+      activeId: s.activeId === id ? remaining[remaining.length - 1] || null : s.activeId }))
+  },
+  select: (pod, id) => {
+    set((s) => ({ pod, activeId: id, openIds: id && !s.openIds.includes(id) ? [...s.openIds, id] : s.openIds }))
+  },
+  closeView: (id) => {
+    const remaining = get().openIds.filter((x) => x !== id)
+    set((s) => ({ openIds: remaining, activeId: s.activeId === id ? remaining[remaining.length - 1] || null : s.activeId }))
+  },
+  setCapabilities: (capabilities) => set({ capabilities }),
+  setBusy: (busy) => set({ busy }),
+  applyStatus: (id, state, writer) => set((s) => ({
+    sessions: s.sessions.map((x) => x.id === id ? { ...x, writer, attached: state === 'attached' || state === 'running' } : x),
+    busy: state === 'gone' || state === 'lost' ? null : s.busy,
+  })),
+}))

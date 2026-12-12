@@ -1,0 +1,100 @@
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { Loader2, Plus, RefreshCw, ShieldCheck, TerminalSquare } from 'lucide-react'
+import { PersistentTerminal, type PersistentTerminalHandle } from './PersistentTerminal'
+import { TerminalTabs } from './TerminalTabs'
+import type { BusyInfo } from './terminalClient'
+import { useTerminalSessionsStore } from '@/stores/terminalSessions'
+import { useToastStore } from '@/stores/toast'
+import { cn } from '@/lib/cn'
+
+export interface TerminalWorkspaceProps {
+  pod: string
+  className?: string
+  headerless?: boolean
+  footer?: React.ReactNode
+}
+export interface TerminalWorkspaceHandle extends PersistentTerminalHandle {}
+
+/** Shared persistent-terminal UI for IDE and Pod detail hosts. */
+export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWorkspaceProps>(
+  function TerminalWorkspace({ pod, className, headerless = false, footer }, ref) {
+    const store = useTerminalSessionsStore()
+    const termRef = useRef<PersistentTerminalHandle>(null)
+    const [takeOver, setTakeOver] = useState(false)
+    const [busy, setBusy] = useState<BusyInfo | null>(null)
+    const [creating, setCreating] = useState(false)
+    const [loadError, setLoadError] = useState('')
+    const toast = useToastStore((s) => s.add)
+    const sessions = store.pod === pod ? store.sessions : []
+    const active = sessions.find((s) => s.id === store.activeId) || null
+    const openIds = store.pod === pod ? store.openIds : []
+
+    const load = useCallback((force = false) => {
+      setLoadError('')
+      store.load(pod, force).catch((e: any) => setLoadError(e?.message || '加载失败'))
+    }, [pod, store.load])
+    useEffect(() => { load() }, [load])
+    useEffect(() => {
+      if (!openIds.length) return
+      const timer = window.setInterval(() => { store.load(pod, true).catch(() => {}) }, 10_000)
+      return () => window.clearInterval(timer)
+    }, [pod, store.load, openIds.length])
+
+    useImperativeHandle(ref, () => ({
+      fit: () => termRef.current?.fit(),
+      getFontSize: () => termRef.current?.getFontSize() ?? 14,
+      setFontSize: (px) => termRef.current?.setFontSize(px),
+    }), [])
+
+    const create = async (scope: 'personal' | 'shared' = 'personal') => {
+      if (creating) return
+      setCreating(true)
+      try {
+        const s = await store.create(pod, scope, `${scope === 'shared' ? '共享' : '终端'} ${sessions.filter((x) => x.scope === scope).length + 1}`)
+        store.select(pod, s.id); setTakeOver(false); setBusy(null)
+      } catch (e: any) { toast({ type: 'error', message: e?.message || '创建失败' }) }
+      finally { setCreating(false) }
+    }
+    const rename = async (id: string, name: string) => {
+      try { await store.rename(pod, id, name); toast({ type: 'success', message: '已重命名' }) }
+      catch (e: any) { toast({ type: 'error', message: e?.message || '重命名失败' }) }
+    }
+    const kill = async (id: string) => {
+      try { await store.kill(pod, id); toast({ type: 'success', message: '会话已结束' }) }
+      catch (e: any) { toast({ type: 'error', message: e?.message || '结束失败' }) }
+    }
+    const status = useCallback((state: string, writer: string | null) => {
+      if (active) store.applyStatus(active.id, state, writer)
+      if (state === 'gone' || state === 'lost') store.load(pod, true).catch(() => {})
+    }, [active?.id, pod, store.applyStatus, store.load])
+    const onBusy = useCallback((info: BusyInfo | null) => { setBusy(info); setTakeOver(false) }, [])
+
+    return <div className={cn('flex h-full min-h-0 flex-col bg-[#1d1d1f] text-white', className)}>
+      {!headerless && <TerminalTabs sessions={sessions} openIds={openIds} activeId={store.activeId}
+        onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
+        onClose={(id) => store.closeView(id)} onCreate={create}
+        onRename={rename}
+        onKill={kill} />}
+      <div className="relative min-h-0 flex-1">
+        {active ? <PersistentTerminal key={active.id} ref={termRef} pod={pod} terminalId={active.id} active
+          canWrite={active.canWrite} takeOver={takeOver} onBusy={onBusy} onStatus={status} /> :
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/45">
+            <TerminalSquare size={32} strokeWidth={1.2} />
+            {store.capabilities && !store.capabilities.tmuxInstalled ?
+              <div className="max-w-sm space-y-2"><p>此 Pod 未安装 tmux，无法创建持久终端。</p><p className="text-xs text-white/35">{store.capabilities.installHint || '请在镜像中安装 tmux 后重试。'}</p></div> :
+              <p>新建终端开始工作，关闭页面不会中断任务。</p>}
+            <button onClick={() => void create()} disabled={creating || !store.capabilities?.tmuxInstalled}
+              className="flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-xs text-white hover:bg-blue-500 disabled:opacity-40">
+              {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}新建个人终端
+            </button>
+            {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
+          </div>}
+        {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-[#302a1e]/95 px-4 py-3 text-xs text-amber-100">
+          <span className="flex items-center gap-1.5"><ShieldCheck size={14} />{busy.writer ? `“${busy.writer}” 正在使用此终端` : '此终端正被另一连接占用'}</span>
+          <button onClick={() => { setBusy(null); setTakeOver(true) }} className="rounded bg-amber-500 px-3 py-1.5 font-medium text-black hover:bg-amber-400">接管并继续</button>
+        </div>}
+      </div>
+      {footer}
+    </div>
+  },
+)

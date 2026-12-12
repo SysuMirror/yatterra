@@ -1,0 +1,47 @@
+/** Persistent terminal REST and Socket.IO protocol. */
+import { api } from '@/api/client'
+
+export type TerminalScope = 'personal' | 'shared'
+export interface TerminalSession {
+  id: string
+  name: string
+  scope: TerminalScope
+  owner: string
+  attached: boolean
+  writer: string | null
+  canWrite: boolean
+  canManage: boolean
+  tmuxInstalled: boolean
+}
+export interface TerminalCapabilities { tmuxInstalled: boolean; version?: string; installHint?: string }
+export interface BusyInfo { terminalId: string; writer: string | null; connectedAt?: string | number }
+export interface AttachOptions { terminalId: string; connectionId: string; cols: number; rows: number; takeOver?: boolean }
+export interface TerminalSocket {
+  connected: boolean
+  on(event: string, handler: (payload: any) => void): void
+  off(event: string, handler: (payload: any) => void): void
+  emit(event: string, payload?: unknown): void
+  close(): void
+}
+const base = (pod: string) => `/pods/${encodeURIComponent(pod)}/terminals`
+export const terminalClient = {
+  list: (pod: string, scope: TerminalScope, signal?: AbortSignal) =>
+    api.get<TerminalSession[]>(`${base(pod)}?scope=${scope}`, { signal }),
+  capabilities: (pod: string, signal?: AbortSignal) =>
+    api.get<TerminalCapabilities>(`/pods/${encodeURIComponent(pod)}/terminal-capabilities`, { signal }),
+  create: (pod: string, scope: TerminalScope, name: string) =>
+    api.post<TerminalSession>(base(pod), { scope, name }),
+  rename: (pod: string, id: string, name: string) =>
+    api.post(`${base(pod)}/${encodeURIComponent(id)}/rename`, { name }),
+  kill: (pod: string, id: string) =>
+    api.post(`${base(pod)}/${encodeURIComponent(id)}/kill`),
+  attach: (socket: TerminalSocket, options: AttachOptions) =>
+    socket.emit('terminal_attach', { connection_id: options.connectionId, terminal_id: options.terminalId,
+      cols: options.cols, rows: options.rows, take_over: options.takeOver ?? false }),
+  input: (socket: TerminalSocket, connectionId: string, data: string) =>
+    socket.emit('terminal_input', { connection_id: connectionId, data }),
+  resize: (socket: TerminalSocket, connectionId: string, cols: number, rows: number) =>
+    socket.emit('terminal_resize', { connection_id: connectionId, cols, rows }),
+  detach: (socket: TerminalSocket, connectionId: string) =>
+    socket.emit('terminal_detach', { connection_id: connectionId }),
+}

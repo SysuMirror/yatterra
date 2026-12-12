@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal as TermIcon, RotateCw, Sparkles, Loader2, Maximize2, Minimize2, Minus, Plus, Rotate3d } from 'lucide-react'
+import { TerminalWorkspace, type TerminalWorkspaceHandle } from '@/components/terminal/TerminalWorkspace'
+import { useEditorPrefsStore } from '@/stores/editorPrefs'
 import { Button } from '@/components/ui/Button'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
@@ -55,12 +57,8 @@ interface TerminalPaneProps {
  */
 export function TerminalPane({ podName, running, className }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const termRef = useRef<any>(null)
-  const fitRef = useRef<any>(null)
-  const sendResizeRef = useRef<(() => void) | null>(null)
-  const [status, setStatus] = useState<'idle' | 'connecting' | 'open' | 'closed' | 'error'>('idle')
-  const [error, setError] = useState('')
-  const [nonce, setNonce] = useState(0)
+  const workspaceRef = useRef<TerminalWorkspaceHandle>(null)
+  const sendResizeRef = useRef<(() => void) | null>(() => workspaceRef.current?.fit())
   const [aiTip, setAiTip] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
   // NOTE: must be declared here, above the `if (!running) return` guard below.
@@ -68,7 +66,8 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
   // flips (Stopped → Running), which makes React throw
   // "Rendered more hooks than during the previous render".
   const [aiInput, setAiInput] = useState('')
-  const [fontSize, setFontSize] = useState(loadFontSize)
+  const fontSize = useEditorPrefsStore((s) => s.terminalFontSize)
+  const setFontSize = useEditorPrefsStore((s) => s.setTerminalFontSize)
   const [fullscreen, setFullscreen] = useState(false)
   const [rotated, setRotated] = useState(false)
   // Geometry of the *visual* viewport (see the effect further down).
@@ -134,239 +133,32 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
   }
 
   useEffect(() => {
-    if (!running) return
-    let disposed = false
-    let term: any = null
-    let fit: any = null
-    let socket: any = null
-    let resizeObs: ResizeObserver | null = null
-    let winResize: (() => void) | null = null
+    const id = requestAnimationFrame(() => workspaceRef.current?.fit())
+    return () => cancelAnimationFrame(id)
+  }, [fullscreen, rotated])
 
-    setStatus('connecting')
-    setError('')
-
-    ;(async () => {
-      try {
-        const [{ Terminal: XTerm }, { FitAddon }, io] = await Promise.all([
-          import('@xterm/xterm'),
-          import('@xterm/addon-fit'),
-          preloadSocketIO(),
-        ])
-        await import('@xterm/xterm/css/xterm.css')
-        if (disposed || !containerRef.current) return
-
-        term = new XTerm({
-          cursorBlink: true,
-          fontSize: loadFontSize(),
-          fontFamily: '"SF Mono", "Menlo", "Consolas", monospace',
-          theme: {
-            background: '#1d1d1f',
-            foreground: '#f5f5f7',
-            cursor: '#0a84ff',
-            selectionBackground: 'rgba(10,132,255,0.25)',
-            // ANSI palette tuned for the dark background — xterm's default
-            // palette assumes a light background, so plain `black`/`blue`
-            // output (ls, git, PS1) would be nearly invisible here.
-            black: '#3a3a3c',
-            red: '#ff6b6b',
-            green: '#5fd38d',
-            yellow: '#f0c674',
-            blue: '#6aa9ff',
-            magenta: '#d18aff',
-            cyan: '#5fd3d3',
-            white: '#d8d8dc',
-            brightBlack: '#7a7a7e',
-            brightRed: '#ff8f8f',
-            brightGreen: '#8ce8ac',
-            brightYellow: '#ffd98a',
-            brightBlue: '#9cc4ff',
-            brightMagenta: '#e3aaff',
-            brightCyan: '#8ce8e8',
-            brightWhite: '#ffffff',
-          },
-        })
-        fit = new FitAddon()
-        term.loadAddon(fit)
-        term.open(containerRef.current)
-        try { fit.fit() } catch { /* container may be 0×0 while tab animates in */ }
-        termRef.current = term
-        fitRef.current = fit
-
-        const sendResize = () => {
-          try {
-            fit.fit()
-          } catch { return }
-          if (socket?.connected) {
-            socket.emit('term_resize', { cols: term.cols, rows: term.rows })
-          }
-        }
-        sendResizeRef.current = sendResize
-        resizeObs = new ResizeObserver(sendResize)
-        resizeObs.observe(containerRef.current)
-        // 窗口缩放不一定改变容器自身尺寸(RO 不触发),补一个窗口级监听
-        winResize = () => sendResizeRef.current?.()
-        window.addEventListener('resize', winResize)
-        // 等容器拿到真实尺寸再建连(0×0 时 fit 被吞 → PTY 按默认 80×24 启动,
-        // claude code 等全屏 TUI 首帧按错误宽度排版)
-        for (let i = 0; i < 40; i++) {
-          const el = containerRef.current
-          if (disposed) return
-          if (el && el.clientWidth > 0 && el.clientHeight > 0) break
-          await new Promise((r) => requestAnimationFrame(r))
-        }
-        try { fit.fit() } catch { /* still 0×0: connect at default, sendResize corrects */ }
-        sendResize()
-
-        // 断点续传:resume token 命中时后端重绑 PTY 并回放缓冲;socket.io
-        // 自动重连复用同一 query,同一会话无缝续上。
-        let resumeToken = ''
-        try { resumeToken = localStorage.getItem(`yatterra.term.token.${podName}`) || '' } catch { /* private mode */ }
-        socket = io('/', {
-          query: { name: podName, cols: term.cols, rows: term.rows, resume: resumeToken },
-        })
-        socket.on('connect', () => {
-          if (disposed) return
-          setStatus('open')
-          sendResizeRef.current?.()
-        })
-        socket.on('term_ready', (msg: any) => {
-          try { if (msg?.token) localStorage.setItem(`yatterra.term.token.${podName}`, msg.token) } catch { /* ignore */ }
-        })
-        socket.on('term_replay', (msg: any) => {
-          try { term.clear() } catch { /* ignore */ }
-          const data = typeof msg === 'string' ? msg : msg?.data
-          if (data) term.write(data)
-        })
-        socket.on('connect_error', (e: any) => {
-          if (disposed) return
-          setStatus('error')
-          setError(String(e?.message || e))
-        })
-        socket.on('term_output', (msg: any) => {
-          const data = typeof msg === 'string' ? msg : msg?.data
-          if (data) term.write(data)
-        })
-        socket.on('term_exit', (msg: any) => {
-          if (disposed) return
-          // shell 进程已退出:token 作废,下次连接开新会话
-          try { localStorage.removeItem(`yatterra.term.token.${podName}`) } catch { /* ignore */ }
-          setStatus('closed')
-          term.write(`\r\n\x1b[90m— ${(typeof msg === 'string' ? msg : msg?.data) || '会话已结束'} —\x1b[0m\r\n`)
-        })
-        socket.on('disconnect', () => {
-          if (disposed) return
-          // 有 token 时 socket.io 会自动重连续传,显示重连中而非已断开
-          let tok = ''
-          try { tok = localStorage.getItem(`yatterra.term.token.${podName}`) || '' } catch { /* ignore */ }
-          setStatus(tok ? 'connecting' : 'closed')
-        })
-        term.onData((data: string) => {
-          if (socket?.connected) socket.emit('term_input', { data })
-        })
-
-        // Copy/paste. xterm owns every keydown on its hidden textarea and
-        // cancels the default action, so the browser never gets to run its own
-        // Ctrl+C / Ctrl+V: Ctrl+C always turned into ^C (SIGINT) and Ctrl+V
-        // into ^V, and neither ever touched the clipboard.
-        //
-        // Returning `false` makes xterm bail out *without* cancelling, which
-        // hands the keystroke back to the browser: the native `copy` event then
-        // reaches xterm's own copy listener (it fills clipboardData from the
-        // selection) and the native `paste` event reaches its paste listener
-        // (it routes the text back through onData -> PTY). Letting the browser
-        // drive the clipboard keeps permissions and bracketed paste handled the
-        // way xterm intends.
-        term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
-          if (e.type !== 'keydown' || e.altKey) return true
-          const k = e.key.toLowerCase()
-          if ((e.ctrlKey || e.metaKey) && k === 'c') {
-            // Only yield to the browser when there is something to copy,
-            // otherwise keep ^C so Ctrl+C still interrupts the command.
-            return term.hasSelection() ? false : true
-          }
-          if ((e.ctrlKey || e.metaKey) && k === 'v') return false
-          return true
-        })
-      } catch (e: any) {
-        if (!disposed) { setStatus('error'); setError(e?.message || String(e)) }
-      }
-    })()
-
-    return () => {
-      disposed = true
-      resizeObs?.disconnect()
-      if (winResize) window.removeEventListener('resize', winResize)
-      try { socket?.close() } catch { /* ignore */ }
-      try { term?.dispose() } catch { /* ignore */ }
-      termRef.current = null
-      fitRef.current = null
-      sendResizeRef.current = null
-    }
-  }, [podName, running, nonce])
-
-  /** Apply a font size to the live terminal, refit and tell the PTY. */
-  const applyFontSize = (next: number) => {
-    const clamped = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(next)))
-    setFontSize(clamped)
-    try { localStorage.setItem(FONT_KEY, String(clamped)) } catch { /* private mode */ }
-    const term = termRef.current
-    if (term) {
-      term.options.fontSize = clamped
-      sendResizeRef.current?.()
-    }
-  }
-
-  // Two-finger pinch on the terminal adjusts the font size. Single-finger
-  // touches are left alone so xterm keeps handling scroll/selection.
+  // Pinch-to-zoom changes the shared editorPrefs font size and refits xterm.
   useEffect(() => {
     const el = containerRef.current
     if (!el || !running) return
     let startDist = 0
-    let startFont = 13
-
+    let startFont = fontSize
     const onStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        startDist = touchDistance(e.touches)
-        startFont = termRef.current?.options.fontSize ?? fontSize
-      } else {
-        startDist = 0
-      }
+      if (e.touches.length === 2) { startDist = touchDistance(e.touches); startFont = workspaceRef.current?.getFontSize() ?? fontSize }
+      else startDist = 0
     }
     const onMove = (e: TouchEvent) => {
       if (!startDist || e.touches.length !== 2) return
-      // Stop the browser from zooming the whole page instead.
       e.preventDefault()
-      const ratio = touchDistance(e.touches) / startDist
-      const next = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(startFont * ratio)))
-      const term = termRef.current
-      if (term && term.options.fontSize !== next) {
-        term.options.fontSize = next
-        sendResizeRef.current?.()
-      }
+      setFontSize(Math.min(28, Math.max(10, Math.round(startFont * touchDistance(e.touches) / startDist))))
     }
-    const onEnd = (e: TouchEvent) => {
-      if (e.touches.length >= 2) return
-      if (startDist) {
-        const cur = termRef.current?.options.fontSize
-        if (typeof cur === 'number') {
-          setFontSize(cur)
-          try { localStorage.setItem(FONT_KEY, String(cur)) } catch { /* private mode */ }
-        }
-      }
-      startDist = 0
-    }
-
+    const onEnd = () => { startDist = 0 }
     el.addEventListener('touchstart', onStart, { passive: true })
     el.addEventListener('touchmove', onMove, { passive: false })
     el.addEventListener('touchend', onEnd, { passive: true })
     el.addEventListener('touchcancel', onEnd, { passive: true })
-    return () => {
-      el.removeEventListener('touchstart', onStart)
-      el.removeEventListener('touchmove', onMove)
-      el.removeEventListener('touchend', onEnd)
-      el.removeEventListener('touchcancel', onEnd)
-    }
-  }, [running, fontSize])
+    return () => { el.removeEventListener('touchstart', onStart); el.removeEventListener('touchmove', onMove); el.removeEventListener('touchend', onEnd); el.removeEventListener('touchcancel', onEnd) }
+  }, [running, fontSize, setFontSize])
 
   // A `position: fixed` box is laid out against its nearest ancestor that has
   // a transform / filter / perspective / will-change / contain — not the
@@ -590,13 +382,9 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           (fullscreen || rotated) && 'text-white',
         )}
       >
-        <span className={cn('w-1.5 h-1.5 rounded-full',
-          status === 'open' ? 'bg-ok' : status === 'connecting' ? 'bg-warn animate-pulse' : 'bg-bad')} />
+        <span className="h-1.5 w-1.5 rounded-full bg-ok" />
         <span className={cn('text-xs truncate', (fullscreen || rotated) ? 'text-white/70' : 'text-muted')}>
-          {status === 'connecting' && '连接中…'}
-          {status === 'open' && `已连接 · ${podName}（cloud 用户）`}
-          {status === 'closed' && '会话已断开'}
-          {status === 'error' && `连接失败: ${error}`}
+          持久终端 · {podName}
         </span>
         <div className="flex-1" />
         {/* Font size controls — same effect as the pinch gesture. */}
@@ -605,8 +393,8 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           <button
             type="button"
             aria-label="缩小字号"
-            onClick={() => applyFontSize(fontSize - 1)}
-            disabled={fontSize <= FONT_MIN}
+            onClick={() => workspaceRef.current?.setFontSize(fontSize - 1)}
+            disabled={fontSize <= 10}
             className={cn('px-2 py-1.5 disabled:opacity-30 transition-colors',
               (fullscreen || rotated) ? 'text-white/80 hover:bg-white/10' : 'text-muted hover:bg-black/[0.04]')}
           >
@@ -617,8 +405,8 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           <button
             type="button"
             aria-label="放大字号"
-            onClick={() => applyFontSize(fontSize + 1)}
-            disabled={fontSize >= FONT_MAX}
+            onClick={() => workspaceRef.current?.setFontSize(fontSize + 1)}
+            disabled={fontSize >= 28}
             className={cn('px-2 py-1.5 disabled:opacity-30 transition-colors',
               (fullscreen || rotated) ? 'text-white/80 hover:bg-white/10' : 'text-muted hover:bg-black/[0.04]')}
           >
@@ -658,20 +446,11 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
         >
           {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
-        {status !== 'open' && (
-          <Button variant="secondary" size="sm" onClick={() => setNonce((n) => n + 1)}>
-            <RotateCw size={13} /> 重连
-          </Button>
-        )}
       </div>
-      <div
-        ref={containerRef}
-        className={cn(
-          'rounded-xl overflow-hidden bg-[#1d1d1f]',
-          fullscreen ? 'absolute inset-0 p-2' : 'p-2 h-[min(480px,70vh)]',
-          rotated && 'flex-1 min-h-0',
-        )}
-      />
+      <div ref={containerRef} className={cn('overflow-hidden rounded-xl bg-[#1d1d1f]',
+        fullscreen ? 'absolute inset-0 p-2' : 'p-2 h-[min(480px,70vh)]', rotated && 'min-h-0 flex-1')}>
+        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" />
+      </div>
       {/* AI command help bar. Fullscreen: a floating panel opened from the
           header, so it never steals height from the terminal. */}
       <div className={cn(

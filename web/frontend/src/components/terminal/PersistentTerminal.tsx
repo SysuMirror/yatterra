@@ -1,0 +1,200 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { Loader2, RotateCw } from 'lucide-react'
+import { preloadSocketIO } from '@/components/pod/TerminalPane'
+import { terminalClient, type BusyInfo, type TerminalSocket } from './terminalClient'
+import { useEditorPrefsStore } from '@/stores/editorPrefs'
+
+export interface PersistentTerminalHandle {
+  fit: () => void
+  getFontSize: () => number
+  setFontSize: (px: number) => void
+}
+export interface PersistentTerminalProps {
+  pod: string
+  terminalId: string
+  active: boolean
+  canWrite: boolean
+  takeOver: boolean
+  onBusy: (busy: BusyInfo | null) => void
+  onStatus: (state: string, writer: string | null) => void
+}
+
+/** One active view only: switching tabs disposes both xterm and its socket. */
+export const PersistentTerminal = forwardRef<PersistentTerminalHandle, PersistentTerminalProps>(
+  function PersistentTerminal({ pod, terminalId, active, canWrite, takeOver, onBusy, onStatus }, ref) {
+    const hostRef = useRef<HTMLDivElement>(null)
+    const termRef = useRef<any>(null)
+    const fitRef = useRef<() => void>(() => {})
+    const fontSize = useEditorPrefsStore((s) => s.terminalFontSize)
+    const setFontSize = useEditorPrefsStore((s) => s.setTerminalFontSize)
+    const [nonce, setNonce] = useState(0)
+    const [status, setStatus] = useState<'connecting' | 'open' | 'readonly' | 'closed' | 'error'>('connecting')
+    const [error, setError] = useState('')
+    const callbacks = useRef({ onBusy, onStatus })
+    callbacks.current = { onBusy, onStatus }
+    const writable = useRef(canWrite)
+    writable.current = canWrite
+
+    useImperativeHandle(ref, () => ({
+      fit: () => fitRef.current(),
+      getFontSize: () => fontSize,
+      setFontSize: (px) => { setFontSize(px); fitRef.current() },
+    }), [fontSize, setFontSize])
+
+    useEffect(() => {
+      if (!active) return
+      let disposed = false
+      let socket: TerminalSocket | null = null
+      let term: any = null
+      let observer: ResizeObserver | null = null
+      const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      setStatus('connecting'); setError(''); callbacks.current.onBusy(null)
+
+      ;(async () => {
+        try {
+          const [{ Terminal: XTerm }, { FitAddon }, io] = await Promise.all([
+            import('@xterm/xterm'), import('@xterm/addon-fit'), preloadSocketIO(),
+          ])
+          await import('@xterm/xterm/css/xterm.css')
+          if (disposed || !hostRef.current) return
+          term = new XTerm({
+            cursorBlink: true, fontSize,
+            fontFamily: '"SF Mono", "Menlo", "Consolas", monospace',
+            scrollback: 3000, allowProposedApi: true,
+            theme: {
+              background: '#1d1d1f', foreground: '#f5f5f7', cursor: '#0a84ff',
+              selectionBackground: 'rgba(10,132,255,0.25)',
+              black: '#3a3a3c', red: '#ff6b6b', green: '#5fd38d', yellow: '#f0c674',
+              blue: '#6aa9ff', magenta: '#d18aff', cyan: '#5fd3d3', white: '#d8d8dc',
+              brightBlack: '#7a7a7e', brightRed: '#ff8f8f', brightGreen: '#8ce8ac',
+              brightYellow: '#ffd98a', brightBlue: '#9cc4ff', brightMagenta: '#e3aaff',
+              brightCyan: '#8ce8e8', brightWhite: '#ffffff',
+            },
+          })
+          const fit = new FitAddon()
+          term.loadAddon(fit); term.open(hostRef.current); termRef.current = term
+          fitRef.current = () => {
+            if (disposed || !term) return
+            try { fit.fit() } catch { return }
+            if (socket?.connected) terminalClient.resize(socket, connectionId, term.cols, term.rows)
+          }
+          observer = new ResizeObserver(fitRef.current)
+          observer.observe(hostRef.current)
+          fitRef.current()
+
+          // Same connection_id across reconnects: server releases the old lease
+          // and sends a fresh snapshot, making late/duplicate seqs harmless.
+          socket = io('/', {}) as TerminalSocket
+          let lastSeq = -1
+          const attached = (msg: any) => {
+            if (disposed || msg?.connection_id !== connectionId) return
+            term.reset()
+            lastSeq = -1
+            if (msg.snapshot) term.write(msg.snapshot, () => {
+              try { fit.fit() } catch { /* hidden */ }
+            })
+            // Backend attaches a writer; readonly is reported via terminal_status.
+            const readOnly = !writable.current
+            term.options.disableStdin = readOnly
+            setStatus(readOnly ? 'readonly' : 'open')
+            callbacks.current.onBusy(null)
+            callbacks.current.onStatus('attached', null)
+            fitRef.current()
+          }
+          socket.on('connect', () => {
+            if (disposed || !socket) return
+            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver })
+          })
+          socket.on('terminal_attached', attached)
+          socket.on('terminal_output', (msg: any) => {
+            if (disposed || msg?.terminal_id !== terminalId || typeof msg.data !== 'string') return
+            const seq = Number(msg.seq)
+            if (Number.isFinite(seq)) {
+              if (seq <= lastSeq) return
+              lastSeq = seq
+            }
+            term.write(msg.data)
+          })
+          socket.on('terminal_status', (msg: any) => {
+            if (disposed || msg?.terminal_id !== terminalId) return
+            const state = String(msg.status || '')
+            if (state === 'readonly') {
+              // A takeover evicted this attachment: restore display but never input.
+              term.options.disableStdin = true
+              setStatus('readonly')
+            }
+            if (state === 'detached') {
+              term.options.disableStdin = true
+              setStatus('closed')
+            }
+            if (state === 'gone' || state === 'lost' || state === 'closed') setStatus('closed')
+            callbacks.current.onStatus(state, null)
+          })
+          socket.on('terminal_busy', (msg: any) => {
+            if (disposed || msg?.terminal_id !== terminalId) return
+            callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null, connectedAt: msg.connected_at })
+            setStatus('readonly')
+          })
+          socket.on('terminal_error', (msg: any) => {
+            if (disposed || msg?.connection_id !== connectionId) return
+            if (msg.code === 'BUSY' || msg.code === 'TAKEOVER_REQUIRED') {
+              callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null })
+              return
+            }
+            setError(msg.error || msg.message || msg.code || '终端连接失败')
+            setStatus('error')
+            callbacks.current.onStatus('error', null)
+          })
+          socket.on('disconnect', () => { if (!disposed) setStatus('connecting') })
+          socket.on('connect_error', (e: any) => {
+            if (!disposed) { setError(String(e?.message || e)); setStatus('error') }
+          })
+          term.onData((data: string) => {
+            if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, connectionId, data)
+          })
+          term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+            if (e.type !== 'keydown' || e.altKey) return true
+            const k = e.key.toLowerCase()
+            if ((e.ctrlKey || e.metaKey) && k === 'c') return term.hasSelection() ? false : true
+            if ((e.ctrlKey || e.metaKey) && k === 'v') return false
+            return true
+          })
+        } catch (e: any) {
+          if (!disposed) { setError(e?.message || String(e)); setStatus('error') }
+        }
+      })()
+      return () => {
+        disposed = true
+        observer?.disconnect()
+        if (socket?.connected) terminalClient.detach(socket, connectionId)
+        try { socket?.close() } catch { /* ignore */ }
+        try { term?.dispose() } catch { /* ignore */ }
+        termRef.current = null; socket = null; term = null
+        fitRef.current = () => {}
+        callbacks.current.onBusy(null)
+      }
+    }, [pod, terminalId, active, takeOver, nonce]) // fontSize is applied live below
+
+    useEffect(() => {
+      if (termRef.current) {
+        termRef.current.options.fontSize = fontSize
+        fitRef.current()
+      }
+    }, [fontSize])
+
+    return <div className="relative h-full min-h-0 w-full bg-[#1d1d1f]">
+      <div ref={hostRef} className="absolute inset-0 p-2" />
+      {status === 'connecting' && <div className="absolute inset-0 flex items-center justify-center gap-2 bg-[#1d1d1f] text-xs text-white/60">
+        <Loader2 size={15} className="animate-spin" />正在恢复终端…
+      </div>}
+      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-[11px] text-amber-300">只读</div>}
+      {status === 'error' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#1d1d1f] px-6 text-center text-sm text-white/70">
+        <span className="whitespace-pre-wrap break-words">{error || '连接失败'}</span>
+        <button onClick={() => setNonce((n) => n + 1)} className="flex items-center gap-2 rounded bg-white/10 px-3 py-2 hover:bg-white/15">
+          <RotateCw size={14} />重新连接
+        </button>
+      </div>}
+      {status === 'closed' && <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-black/60 px-2 py-1 text-xs text-white/50">会话已结束</div>}
+    </div>
+  },
+)
