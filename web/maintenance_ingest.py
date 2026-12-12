@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Read-only discovery adapters. Existing detectors and autoheal stay unchanged."""
+import json
+import os
+import re
+import sqlite3
+import time
+
+import scan_svc
+
+
+def _fingerprint(source, key):
+    import hashlib
+    return hashlib.sha256(f"{source}|{key}".encode()).hexdigest()[:32]
+
+
+def ingest_scan(store, path=None):
+    """Import unresolved scan findings; a resolved finding closes its incident."""
+    path = path or scan_svc.DB_PATH
+    if not os.path.exists(path):
+        return 0
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    count = 0
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "scan_finding" not in tables:
+            return 0
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(scan_finding)")}
+        if not {"fingerprint", "title", "severity", "status"} <= cols:
+            return 0
+        for row in conn.execute("SELECT * FROM scan_finding ORDER BY last_seen DESC LIMIT 1000"):
+            key = str(row["fingerprint"])
+            resource = str(row["file"] if "file" in cols else row["scope"] if "scope" in cols else "platform")
+            resolved = str(row["status"]).lower() in ("resolved", "fixed", "gone", "false_positive")
+            store.ingest(source="scan", source_key=key, fingerprint=_fingerprint("scan", key),
+                         category="security", resource=resource, summary=str(row["title"])[:500],
+                         severity=str(row["severity"] or "warning"), kind="recovery" if resolved else "finding",
+                         evidence={k: row[k] for k in cols if k not in ("snippet", "detail", "raw", "content", "patch")}, resolved=resolved,
+                         correlation_key=f"security|{key}")
+            count += 1
+    finally:
+        conn.close()
+    return count
+
+
+def ingest_observation(store, observation):
+    """Generic internal-source boundary; validates and bounds untrusted input."""
+    required = ("source", "source_key", "fingerprint", "category", "resource", "summary")
+    if not isinstance(observation, dict) or any(not isinstance(observation.get(k), str) or not observation[k] for k in required):
+        raise ValueError("invalid observation")
+    return store.ingest(**{k: observation[k] for k in required},
+                        kind=observation.get("kind", "finding"), severity=observation.get("severity", "warning"),
+                        evidence=observation.get("evidence", {}), resolved=bool(observation.get("resolved")),
+                        correlation_key=observation.get("correlation_key"))
+
+
+def ingest_pwa(store, path=None):
+    """Import confirmed unhealthy groups and their recovery from PWA alert state."""
+    import pwa_alerts
+    path = path or pwa_alerts.DB_PATH
+    if not os.path.exists(path):
+        return 0
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    count = 0
+    try:
+        for row in conn.execute("SELECT * FROM pod_alert_state LIMIT 1000"):
+            group = str(row["group_name"])
+            healthy = bool(row["healthy"]) and not bool(row["intentional_zero"])
+            store.ingest(source="pwa", source_key=f"health:{group}", fingerprint=_fingerprint("pwa", f"health:{group}"),
+                         category="service", resource=group, summary=f"group {group} health check failed",
+                         severity="critical" if row["bad_streak"] >= 5 else "warning",
+                         kind="recovery" if healthy else "finding",
+                         evidence={"bad_streak": row["bad_streak"], "intentional_zero": row["intentional_zero"], "updated": row["updated"]},
+                         resolved=healthy, correlation_key=f"service|{group}")
+            count += 1
+    finally:
+        conn.close()
+    return count
+
+
+
+# Podwatch's state/*.json files are hash manifests, not incident records.  Only
+# explicit structured findings/remedies in profile documents are observations.
+PODWATCH_MAX_FILES = 200
+PODWATCH_MAX_BYTES = 1024 * 1024
+PODWATCH_MAX_ITEMS = 200
+PODWATCH_AUTO_COOLDOWN = 24 * 3600
+_PODWATCH_OPEN = {"open", "active", "pending", "firing", "unresolved", "new"}
+_PODWATCH_DONE = {"resolved", "fixed", "recovered", "closed", "gone", "dismissed"}
+_PODWATCH_REMEDY_DONE = {"succeeded", "success", "applied", "fixed", "completed"}
+_PODWATCH_REMEDY_PENDING = {"pending", "queued", "running", "executing", "retrying"}
+_PODWATCH_STATUS = _PODWATCH_OPEN | _PODWATCH_DONE | _PODWATCH_REMEDY_DONE | _PODWATCH_REMEDY_PENDING
+
+
+def _podwatch_json(path, degraded=None):
+    """Read one small regular JSON document; never follow symlinks or read .env.
+
+    A missing/invalid document is not evidence that its findings disappeared.
+    Report why it could not be consumed so the caller can retain incidents.
+    """
+    try:
+        st = os.lstat(path)
+        if not os.path.isfile(path) or os.path.islink(path):
+            if degraded is not None:
+                degraded.append("not_regular_file")
+            return None
+        if st.st_size > PODWATCH_MAX_BYTES:
+            if degraded is not None:
+                degraded.append("too_large")
+            return None
+        with open(path, "rb") as fh:
+            raw = fh.read(PODWATCH_MAX_BYTES + 1)
+        if len(raw) > PODWATCH_MAX_BYTES:
+            if degraded is not None:
+                degraded.append("too_large")
+            return None
+        doc = json.loads(raw)
+        if not isinstance(doc, dict):
+            if degraded is not None:
+                degraded.append("invalid_document")
+        return doc
+    except PermissionError:
+        if degraded is not None:
+            degraded.append("unreadable")
+        return None
+    except (OSError, ValueError, UnicodeError):
+        if degraded is not None:
+            degraded.append("invalid_json")
+        return None
+
+
+def _podwatch_degraded(store, reason, details):
+    """Record scan degradation without opening or resolving an incident."""
+    with store.tx() as c:
+        store._event(c, "ingest_degraded", {"adapter": "podwatch", "reason": reason,
+                                            "details": details})
+
+
+def _podwatch_text(value):
+    text = str(value)
+    text = re.sub(r"(?i)(api[_-]?key|authorization|bearer|password|passwd|secret|token|private[_-]?key)\s*[:=]\s*[^\s,;]+", r"\1=[redacted]", text)
+    return text[:500]
+
+
+def _podwatch_auto_exec(root):
+    data = _podwatch_json(os.path.join(root, "auto_exec.json"))
+    if not isinstance(data, dict):
+        return {}
+    now = time.time()
+    result = {}
+    for key, ts in list(data.items())[:PODWATCH_MAX_ITEMS]:
+        # These are execution timestamps, not success results. They only suppress
+        # duplicate scheduling during Podwatch's own cooldown window.
+        if isinstance(key, str) and type(ts) in (int, float) and now - PODWATCH_AUTO_COOLDOWN <= ts <= now:
+            result[key] = float(ts)
+    return result
+
+
+def ingest_podwatch(store, root=None):
+    """Read explicit Podwatch findings/remedies, ignoring hash manifests.
+
+    Missing structured findings close their stable incidents on the next scan.
+    A succeeded remedy resolves its finding. Recent auto-exec timestamps suppress
+    new incidents but never assert success and therefore never close one.
+    """
+    root = root or os.environ.get("YATTERRA_PODWATCH_DIR", "/opt/yatterra/podwatch")
+    profile_dir = os.path.join(root, "profiles")
+    if not os.path.isdir(profile_dir):
+        return 0
+    auto_exec = _podwatch_auto_exec(root)
+    seen = set()
+    degraded = []
+    count = 0
+    try:
+        names = sorted(n for n in os.listdir(profile_dir) if n.endswith(".json"))
+    except OSError:
+        _podwatch_degraded(store, "unreadable_profiles", {"root": root})
+        return 0
+    if len(names) > PODWATCH_MAX_FILES:
+        degraded.append("profiles_truncated")
+    for name in names[:PODWATCH_MAX_FILES]:
+        doc = _podwatch_json(os.path.join(profile_dir, name), degraded)
+        if not isinstance(doc, dict):
+            continue
+        pod = str(doc.get("pod") or name[:-5])
+        findings = doc.get("findings")
+        if not isinstance(findings, list):
+            degraded.append("invalid_findings")
+            continue
+        if len(findings) > PODWATCH_MAX_ITEMS:
+            degraded.append("findings_truncated")
+        remedies = {}
+        raw_remedies = doc.get("remedies")
+        if isinstance(raw_remedies, list):
+            if len(raw_remedies) > PODWATCH_MAX_ITEMS:
+                degraded.append("remedies_truncated")
+            for remedy in raw_remedies[:PODWATCH_MAX_ITEMS]:
+                if not isinstance(remedy, dict):
+                    continue
+                rid = str(remedy.get("id") or "")
+                fid = str(remedy.get("finding_id") or "")
+                status = str(remedy.get("status") or "").lower()
+                if (rid or fid) and status in _PODWATCH_STATUS:
+                    remedies.setdefault(fid or rid, []).append(remedy)
+        for finding in findings[:PODWATCH_MAX_ITEMS]:
+            if not isinstance(finding, dict):
+                continue
+            fid = str(finding.get("id") or "")
+            if not fid or len(fid) > 200:
+                continue
+            # File paths/hashes and free-form content are never incident keys.
+            if "/" in fid or "\\" in fid or fid.endswith(".env"):
+                continue
+            key = f"{pod}|{fid}"
+            if key in seen:
+                continue
+            seen.add(key)
+            linked = remedies.get(fid, [])
+            statuses = {str(r.get("status") or "").lower() for r in linked}
+            finding_status = str(finding.get("status") or "open").lower()
+            resolved = finding_status in _PODWATCH_DONE or bool(statuses & _PODWATCH_REMEDY_DONE)
+            executed = any(f"{pod}|{r.get('command', '')}" in auto_exec for r in linked
+                           if isinstance(r.get("command"), str))
+            if executed and not resolved:
+                # Podwatch already acted; do not ask maintenance to act again.
+                continue
+            evidence = {"status": "resolved" if resolved else "open", "remedy_statuses": sorted(statuses)[:10]}
+            category = str(finding.get("category") or "service").lower()
+            if category not in {"service", "security", "capacity", "availability", "configuration"}:
+                category = "service"
+            summary = _podwatch_text(finding.get("summary") or finding.get("title") or f"Podwatch finding {fid}")
+            store.ingest(source="podwatch", source_key=key, fingerprint=_fingerprint("podwatch", key),
+                         category=category, resource=pod, summary=summary,
+                         severity=str(finding.get("severity") or "warning")[:32],
+                         kind="recovery" if resolved else "finding", evidence=evidence,
+                         resolved=resolved, correlation_key=f"podwatch|{pod}|{fid}")
+            count += 1
+    # Disappearance is recovery only after a complete, trustworthy scan. A bad or
+    # truncated profile may still contain the finding, so degraded scans must not
+    # turn "could not read" into "cleared".
+    if degraded:
+        _podwatch_degraded(store, "profile_scan_incomplete", {"profiles": len(names),
+                                                              "reasons": degraded})
+        return count
+    conn = store._conn()
+    for row in conn.execute("SELECT id,source_key,fingerprint,resource,severity FROM maintenance_incidents WHERE source='podwatch' AND status!='resolved' LIMIT ?", (PODWATCH_MAX_ITEMS,)):
+        key = str(row["source_key"])
+        if key in seen:
+            continue
+        store.ingest(source="podwatch", source_key=key, fingerprint=row["fingerprint"],
+                     category="service", resource=row["resource"], summary="Podwatch finding cleared",
+                     severity=row["severity"], kind="recovery", resolved=True,
+                     evidence={"status": "missing"}, correlation_key=f"podwatch|{key}")
+        count += 1
+    return count
+
+def collect(store):
+    """Only bounded read-only adapters; detector failures never block others."""
+    results = {}
+    for name, adapter in (("pwa", ingest_pwa), ("scan", ingest_scan), ("podwatch", ingest_podwatch)):
+        try:
+            results[name] = adapter(store)
+        except Exception as exc:
+            results[name + "_error"] = str(exc)[:300]
+    return results

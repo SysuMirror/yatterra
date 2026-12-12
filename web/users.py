@@ -263,7 +263,7 @@ ROLE_PERMS = {
     "admin": ["group.create", "group.view", "group.terminal",
               "infra.host", "infra.storage", "infra.db", "infra.scheduler", "infra.proxy",
               "dev.harness", "dev.mcp", "dev.agent", "dev.llm",
-              "ops.audit", "ops.threat", "ops.shared.read", "ops.shared.write", "ops.deploy",
+              "ops.maintenance", "ops.audit", "ops.threat", "ops.shared.read", "ops.shared.write", "ops.deploy",
               "billing.pay", "billing.price", "billing.account", "billing.allocate",
               "admin.users"],
     # `user` = 外部租户/学院成员。只保留「自己的组 + 终端 + 账单」加**只读**的
@@ -303,6 +303,7 @@ PERM_GROUPS = [
         ("dev.llm", "LLM 配置/用量"),
     ]),
     ("运维", [
+        ("ops.maintenance", "自治运维"),
         ("ops.audit", "审计日志"),
         ("ops.threat", "攻防威胁地图"),
         ("ops.shared.read", "共享只读"),

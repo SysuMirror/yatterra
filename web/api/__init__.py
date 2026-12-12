@@ -593,3 +593,5 @@ def register_all_blueprints(app):
     app.register_blueprint(billing_bp)
     app.register_blueprint(pay_bp)
     app.register_blueprint(security_bp)
+    from .maintenance import maintenance_bp
+    app.register_blueprint(maintenance_bp)

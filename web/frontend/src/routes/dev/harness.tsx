@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bot, Plus, Play, Trash2, Settings, Square, ChevronDown, ChevronRight, Package } from 'lucide-react'
+import { Activity, Bot, CheckCircle2, ChevronDown, ChevronRight, CirclePause, Clock3, Gauge, GitBranch, Package, Play, Plus, RefreshCw, Settings, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -15,11 +15,181 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
+import { Tabs } from '@/components/ui/Tabs'
+import { maintenanceApi, type MaintenanceRecord, type MaintenanceMode, type MaintenanceEvent } from '@/api/maintenance'
 
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 
+const tabs = [
+  { key: 'overview', label: '总览' },
+  { key: 'incidents', label: '事件' },
+  { key: 'runs', label: '运行记录' },
+  { key: 'harnesses', label: 'Harness 版本' },
+  { key: 'budgets', label: '预算与熔断' },
+  { key: 'events', label: '实时事件' },
+  { key: 'legacy', label: '旧版 DAG 查看器' },
+]
+const text = (v: unknown) => v === null || v === undefined || v === '' ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+const time = (v: unknown) => {
+  if (!v) return '—'
+  const d = new Date(v as string | number)
+  return Number.isNaN(d.getTime()) ? text(v) : d.toLocaleString()
+}
+const tone = (s: unknown) => {
+  const v = String(s ?? '').toLowerCase()
+  if (['ok', 'healthy', 'success', 'resolved', 'active', 'auto', 'closed'].includes(v)) return 'ok' as const
+  if (['failed', 'error', 'open', 'tripped', 'critical', 'paused'].includes(v)) return 'bad' as const
+  if (['pending', 'running', 'warn', 'observe', 'degraded', 'suppressed'].includes(v)) return 'warn' as const
+  return 'muted' as const
+}
+function JsonBlock({ value }: { value: unknown }) {
+  return <pre className="overflow-auto max-h-80 rounded-md bg-surface-2 p-3 text-xs font-mono text-ink-2">{JSON.stringify(value, null, 2)}</pre>
+}
+
 export default function DevHarness() {
+  const [tab, setTab] = useState('overview')
+  const [selected, setSelected] = useState<string | null>(null)
+  const [events, setEvents] = useState<MaintenanceEvent[]>([])
+  const [streamState, setStreamState] = useState('连接中')
+  const toast = useToastStore(s => s.add)
+  const qc = useQueryClient()
+  const overview = useQuery({ queryKey: ['maintenance', 'overview'], queryFn: maintenanceApi.overview, refetchInterval: 15000 })
+  const incidents = useQuery({ queryKey: ['maintenance', 'incidents'], queryFn: maintenanceApi.incidents, refetchInterval: 15000 })
+  const incident = useQuery({ queryKey: ['maintenance', 'incident', selected], queryFn: () => maintenanceApi.incident(selected!), enabled: !!selected })
+  const runs = useQuery({ queryKey: ['maintenance', 'runs'], queryFn: maintenanceApi.runs, refetchInterval: 15000 })
+  const harnesses = useQuery({ queryKey: ['maintenance', 'harnesses'], queryFn: maintenanceApi.harnesses })
+  const policy = useQuery({ queryKey: ['maintenance', 'policy'], queryFn: maintenanceApi.policy })
+  const refreshAll = () => qc.invalidateQueries({ queryKey: ['maintenance'] })
+  const mutate = <T,>(fn: (v: T) => Promise<unknown>, success: string) => ({
+    mutationFn: fn,
+    onSuccess: () => { toast({ type: 'success', message: success }); refreshAll() },
+    onError: (e: Error) => toast({ type: 'error', message: e.message }),
+  })
+  const modeMut = useMutation(mutate((m: MaintenanceMode) => maintenanceApi.setMode(m), '模式已更新'))
+  const [action, setAction] = useState<'investigate' | 'retry' | 'resolve' | 'suppress' | null>(null)
+  const incidentAction = useMutation(mutate((a: 'investigate' | 'retry' | 'resolve' | 'suppress') => {
+    const fns = { investigate: maintenanceApi.investigate, retry: maintenanceApi.retry, resolve: maintenanceApi.resolve, suppress: maintenanceApi.suppress }
+    return fns[a](selected!)
+  }, '事件操作已提交'))
+  const harnessAction = useMutation(mutate(async (v: { name: string; revision?: string | number }) => v.revision !== undefined ? maintenanceApi.activate(v.name, v.revision) : maintenanceApi.retire(v.name), 'Harness 操作已提交'))
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let connected = false
+    const connect = async () => {
+      setStreamState('连接中')
+      try {
+        const res = await maintenanceApi.eventStream(controller.signal)
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
+        if (connected) { await res.body.cancel(); return }
+        connected = true
+        reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        setStreamState('已连接')
+        while (!controller.signal.aborted) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+          for (const frame of frames) {
+            const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n')
+            if (!data) continue
+            let parsed: MaintenanceEvent
+            try { parsed = JSON.parse(data) } catch { parsed = { data } }
+            setEvents(prev => [parsed, ...prev].slice(0, 200))
+          }
+        }
+        if (!controller.signal.aborted) setStreamState('已断开，重连中')
+      } catch (e) {
+        if (!controller.signal.aborted) setStreamState(`连接失败：${e instanceof Error ? e.message : '未知错误'}`)
+      }
+    }
+    void connect()
+    const timer = window.setInterval(() => { if (!controller.signal.aborted) setStreamState('重连中') }, 30000)
+    return () => { controller.abort(); window.clearInterval(timer); void reader?.cancel() }
+  }, [])
+
+  const o = overview.data ?? {}
+  const mode = o.mode ?? policy.data?.mode ?? 'pause'
+  const list = (v: unknown, key: string): MaintenanceRecord[] => Array.isArray(v) ? v : (v as any)?.[key] ?? []
+  const counts = o.counts ?? o.stats ?? {}
+  const cards = [
+    { label: '当前模式', value: mode, icon: ShieldAlert },
+    { label: '活跃事件', value: counts.active ?? counts.open ?? o.active_incidents ?? '—', icon: Activity },
+    { label: '运行中', value: counts.running ?? o.running ?? '—', icon: RefreshCw },
+    { label: '今日预算用量', value: o.budget_used ?? o.daily_budget_used ?? '—', icon: Gauge },
+  ]
+  return (
+    <PageShell archetype="detail" header={<PageHeader title="自治运维" description="AI 自主维护控制台：事件、运行、版本与安全边界">
+      <Button variant="outline" size="sm" onClick={refreshAll}><RefreshCw size={14} /> 刷新</Button>
+      <PageAiAssistant page="harness" context={`自治运维模式=${mode}\n${JSON.stringify(o).slice(0, 4000)}`} />
+    </PageHeader>} main={
+      <div className="space-y-5">
+        <Tabs tabs={tabs} active={tab} onChange={id => { setTab(id); if (id !== 'incidents') setSelected(null) }} swipeable />
+        {tab === 'legacy' ? <LegacyDevHarness /> : <>
+        {(tab === 'overview' || tab === 'budgets') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {cards.map(c => <Card key={c.label} padding="md"><div className="flex items-center gap-2 text-xs text-muted"><c.icon size={14} />{c.label}</div><div className="mt-2 text-2xl font-semibold tnum">{text(c.value)}</div></Card>)}
+        </div>}
+        {tab === 'overview' && <Card padding="md"><div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h3 className="text-sm font-semibold">自治模式</h3><p className="mt-1 text-xs text-muted">暂停：不执行动作；观察：只调查；自动：在预算与白名单内执行。</p></div>
+          <div className="flex flex-wrap gap-2">{(['pause', 'observe', 'auto'] as const).map(m => <Button key={m} size="sm" variant={mode === m ? 'secondary' : 'outline'} disabled={modeMut.isPending || mode === m} onClick={() => modeMut.mutate(m)}>{m === 'pause' ? '暂停' : m === 'observe' ? '观察' : '自动'}</Button>)}</div>
+        </div></Card>}
+        {tab === 'overview' && <Card padding="md"><SectionHeader title="运行概览">查看</SectionHeader><JsonBlock value={o} /></Card>}
+        {tab === 'incidents' && <Card padding="md">
+          <SectionHeader title="事件列表" meta={`${incidents.data?.length ?? 0} 条`}>查看</SectionHeader>
+          {incidents.isLoading ? <Skeleton height={160} /> : <div className="divide-y divide-line">
+            {(incidents.data ?? []).map(item => { const id = text(item.id ?? item.incident_id); return <button key={id} type="button" onClick={() => setSelected(id)} className="flex w-full flex-wrap items-center gap-2 py-3 text-left hover:bg-surface-2 rounded-xs px-2">
+              <Badge variant={tone(item.status ?? item.severity)}>{text(item.status ?? item.severity)}</Badge><span className="font-medium text-sm">{text(item.title ?? item.summary ?? id)}</span><span className="text-xs text-muted">{text(item.source ?? item.pod ?? item.target)}</span><span className="ml-auto text-xs text-muted">{time(item.created_at ?? item.ts)}</span><ChevronRight size={14} />
+            </button> })}
+            {!incidents.data?.length && <p className="py-8 text-center text-sm text-muted">暂无事件</p>}
+          </div>}
+          {selected && <div className="mt-4 border-t border-line pt-4">
+            <div className="mb-3 flex items-center justify-between gap-2"><h3 className="font-semibold text-sm">事件详情 · {selected}</h3><Button variant="ghost" size="sm" onClick={() => setSelected(null)}>关闭</Button></div>
+            {incident.isLoading ? <Skeleton height={100} /> : <JsonBlock value={incident.data ?? {}} />}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.investigate(selected).then(() => { toast({ type: 'success', message: '已提交调查' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>调查</Button>
+              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.retry(selected).then(() => { toast({ type: 'success', message: '已提交重试' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>重试</Button>
+              <Button size="sm" variant="outline" disabled={incidentAction.isPending} onClick={() => maintenanceApi.resolve(selected).then(() => { toast({ type: 'success', message: '已标记解决' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>标记解决</Button>
+              <Button size="sm" variant="ghost" disabled={incidentAction.isPending} onClick={() => maintenanceApi.suppress(selected).then(() => { toast({ type: 'success', message: '已抑制事件' }); refreshAll() }).catch((e: Error) => toast({ type: 'error', message: e.message }))}>抑制</Button>
+            </div>
+            <Timeline detail={incident.data} />
+          </div>}
+        </Card>}
+        {tab === 'runs' && <Card padding="md"><SectionHeader title="运行记录">查看</SectionHeader>{runs.isLoading ? <Skeleton height={160} /> : <DataTable columns={[
+          { key: 'id', title: '运行', minWidth: 140, priority: 'primary', render: r => <span className="font-mono text-xs">{text(r.id ?? r.run_id)}</span> },
+          { key: 'status', title: '状态', minWidth: 80, render: r => <Badge variant={tone(r.status)}>{text(r.status)}</Badge> },
+          { key: 'harness', title: 'Harness', minWidth: 120, render: r => text(r.harness ?? r.harness_name) },
+          { key: 'incident', title: '事件', minWidth: 100, render: r => text(r.incident_id) },
+          { key: 'time', title: '开始时间', minWidth: 150, priority: 'secondary', render: r => time(r.started_at ?? r.created_at) },
+        ]} data={list(runs.data, 'runs')} keyFn={(r) => text(r.id ?? r.run_id)} empty={<p className="py-8 text-center text-sm text-muted">暂无运行记录</p>} />}</Card>}
+        {tab === 'harnesses' && <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{(harnesses.data ?? []).map((h, i) => { const name = text(h.name ?? h.harness); const revisions = list(h.revisions, 'revisions'); return <Card key={name + i} padding="md">
+          <div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold text-sm">{name}</h3><Badge variant={tone(h.status ?? h.state)}>{text(h.status ?? h.state)}</Badge></div>
+          <p className="mt-2 text-xs text-muted">当前版本：{text(h.active_revision ?? h.revision ?? h.current_revision)}</p>
+          <div className="mt-3 space-y-2">{revisions.map((r, ri) => <div key={ri} className="flex flex-wrap items-center gap-2 rounded-md bg-surface-2 p-2"><Badge variant="muted">r{text(r.revision ?? r.id)}</Badge><span className="text-xs text-muted">{time(r.created_at)}</span><Button size="sm" variant="outline" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name, revision: r.revision ?? r.id })}>激活</Button></div>)}</div>
+          {h.active_revision !== undefined && <Input aria-label={`${name} 目标版本`} placeholder="目标版本号" defaultValue="" onBlur={e => { if (e.target.value) e.target.dataset.revision = e.target.value }} />}
+          <div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={harnessAction.isPending || h.active_revision === undefined} onClick={e => { const input = e.currentTarget.parentElement?.parentElement?.querySelector('input'); harnessAction.mutate({ name, revision: input?.value ?? h.active_revision }) }}>激活指定版本</Button><Button size="sm" variant="ghost" disabled={harnessAction.isPending} onClick={() => harnessAction.mutate({ name })}>退役</Button></div>
+        </Card>})}{harnesses.isLoading && <Skeleton height={200} />}{!harnesses.data?.length && !harnesses.isLoading && <p className="text-sm text-muted">暂无 Harness</p>}</div>}
+        {tab === 'budgets' && <Card padding="md"><SectionHeader title="策略、预算与熔断器">只读</SectionHeader><JsonBlock value={policy.data ?? {}} /></Card>}
+        {tab === 'events' && <Card padding="md"><div className="mb-3 flex items-center justify-between"><SectionHeader title="实时事件流">SSE</SectionHeader><div className="flex items-center gap-2"><Badge variant={tone(streamState === '已连接' ? 'ok' : 'warn')}>{streamState}</Badge><Button size="sm" variant="ghost" onClick={() => setEvents([])}>清空</Button></div></div>
+          <div className="max-h-[65vh] space-y-2 overflow-auto">{events.map((e, i) => <div key={i} className="rounded-md border border-line p-3"><div className="mb-1 flex flex-wrap gap-2 text-xs text-muted"><span className="font-mono">{text(e.id)}</span><Badge variant={tone(e.type ?? e.event ?? e.level)}>{text(e.type ?? e.event ?? e.level)}</Badge><span>{time(e.ts ?? e.timestamp ?? e.time)}</span></div><pre className="whitespace-pre-wrap break-words text-xs font-mono">{typeof e.data === 'string' ? e.data : JSON.stringify(e, null, 2)}</pre></div>)}{!events.length && <p className="py-10 text-center text-sm text-muted">等待事件…</p>}</div>
+        </Card>}
+        </>}
+      </div>
+    } />
+  )
+}
+
+function Timeline({ detail }: { detail?: MaintenanceRecord }) {
+  const timeline = Array.isArray(detail?.timeline) ? detail.timeline : Array.isArray(detail?.events) ? detail.events : []
+  if (!timeline.length) return null
+  return <div className="mt-5"><h4 className="mb-3 text-sm font-semibold">事件时间线</h4><ol className="space-y-3 border-l border-line pl-4">{timeline.map((e: MaintenanceRecord, i: number) => <li key={i}><div className="flex flex-wrap items-center gap-2"><Badge variant={tone(e.status ?? e.type)}>{text(e.status ?? e.type ?? e.action)}</Badge><span className="text-xs text-muted">{time(e.ts ?? e.created_at ?? e.timestamp)}</span></div><p className="mt-1 text-sm">{text(e.message ?? e.summary ?? e.action)}</p></li>)}</ol></div>
+}
+
+function LegacyDevHarness() {
   const toast = useToastStore((s) => s.add)
   const qc = useQueryClient()
 

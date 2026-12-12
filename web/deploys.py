@@ -1030,19 +1030,31 @@ def _health_probe(group, dep, env):
 def _rollback(group, dep, env):
     """Reset the repo to last_good_ref and restart the program. Returns (ok, msg)."""
     good = dep.get("last_good_ref", "")
-    if not good:
-        return False, "无 last_good_ref,无法回滚"
+    if not isinstance(good, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", good):
+        return False, "last_good_ref 必须是完整的十六进制 commit hash,无法回滚"
     name = dep["name"]
     subdir = (dep.get("subdir") or "").strip()
     target = f"~/deploy/{name}" + (f"/{subdir}" if subdir else "")
     try:
-        _exec(group, f"git -C {target} reset --hard -q {good}", timeout=30)
+        rc, out, err = _exec(group, f"git -C {target} reset --hard -q {good}", timeout=30)
+        if rc != 0:
+            return False, f"reset 失败: {(err or out).strip() or f'exit {rc}'}"
     except Exception as e:
         return False, f"reset 失败: {e}"
-    update(group, dep["id"], last_ref=good)
-    _write_deploy_json(group, dep, env)
     prog = f"deploy-{dep['id']}"
-    _supctl(group, "restart", prog, timeout=30)
+    try:
+        rc, out, err = _supctl(group, "restart", prog, timeout=30)
+        if rc != 0:
+            return False, f"restart 失败: {(err or out).strip() or f'exit {rc}'}"
+    except Exception as e:
+        return False, f"restart 失败: {e}"
+    try:
+        dep = dict(dep, last_ref=good)
+        update(group, dep["id"], last_ref=good)
+        _write_file(group, f"/home/cloud/deploy/deploy-{dep['id']}.json",
+                    _deploy_json_str(group, dep, env))
+    except Exception as e:
+        return False, f"回滚后状态写入失败: {e}"
     return True, f"已回滚到 {good[:12]}"
 
 
