@@ -130,6 +130,8 @@ class LoopTests(unittest.TestCase):
     def test_observe_auto_investigates_open_service_once(self, investigate, execute):
         self.store.set_control("mode", "observe")
         def plan_and_persist(store, iid, run_id=None):
+            if run_id:
+                store.start_run(run_id)
             store.update_incident(iid, store.get_incident(iid)["version"], plan={"actions": []}, status="planned")
             return run_id, {"actions": []}
         investigate.side_effect = plan_and_persist

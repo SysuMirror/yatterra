@@ -102,10 +102,9 @@ def tick(store):
                 continue
             rid = None
             try:
-                rid = store.create_run(incident["id"], "investigate", "queued")
-                if store.start_run(rid):
-                    log(f"observe investigation {incident['id']} started")
-                    investigate(store, incident["id"], run_id=rid)
+                rid = store.create_run(incident["id"], "investigate", "investigating")
+                log(f"observe investigation {incident['id']} started")
+                investigate(store, incident["id"], run_id=rid)
             except Exception as exc:
                 log(f"observe investigation {incident['id']} failed: {exc}")
             finally:
