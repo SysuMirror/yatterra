@@ -29,11 +29,11 @@ import { podStatusLabel } from '@/lib/format'
 import { haptic } from '@/lib/haptic'
 import { cn } from '@/lib/cn'
 
+import { LAST_POD_KEY, readIdeOrigin, readIdeSearchOrigin, readRecentPods, rememberPod, podIdeLocation } from './navigation'
+
+export { RECENT_PODS_KEY, readRecentPods, rememberPod } from './navigation'
+
 const POD_PICKER_EVENT = 'yatterra:pod-picker'
-export const RECENT_PODS_KEY = 'yatterra.ide.recentPods'
-/** 与 routes/ide.tsx / IdeShell 写的是同一个 key(/ide 入口页据此直达)。 */
-const LAST_POD_KEY = 'yatterra.ide.lastPod'
-const RECENT_MAX = 5
 
 export interface PodLite {
   name: string
@@ -55,26 +55,6 @@ const ROLE_LABEL: Record<string, string> = {
   admin: '管理员',
   super: '管理员',
   member: '成员',
-}
-
-/** 最近打开的 Pod(最新的在前;解析失败/类型不对当空)。 */
-export function readRecentPods(): string[] {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(RECENT_PODS_KEY) || '[]')
-    if (!Array.isArray(raw)) return []
-    return raw.filter((x): x is string => typeof x === 'string' && !!x).slice(0, RECENT_MAX)
-  } catch {
-    return []
-  }
-}
-
-/** 记住最近打开的 Pod(MRU,最多 5;已存在则提到最前)。 */
-export function rememberPod(name: string) {
-  if (!name) return
-  try {
-    const next = [name, ...readRecentPods().filter((n) => n !== name)].slice(0, RECENT_MAX)
-    localStorage.setItem(RECENT_PODS_KEY, JSON.stringify(next))
-  } catch { /* localStorage 不可用时静默降级 */ }
 }
 
 /** 唤起切换器(任意页面 / 任意触发点)。 */
@@ -139,7 +119,10 @@ function PodPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
     haptic('selection')
     onClose()
     if (name === current && /\/ide\/?$/.test(location.pathname)) return
-    navigate(`/pods/${encodeURIComponent(name)}/ide`)
+    const saved = /\/ide\/?$/.test(location.pathname)
+      ? readIdeOrigin(location.state?.ideOrigin) || readIdeOrigin(readIdeSearchOrigin(location.search))
+      : null
+    navigate(podIdeLocation(name, saved || { pathname: current ? `/pods/${encodeURIComponent(current)}` : '/pods' }))
   }
 
   return (

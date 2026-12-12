@@ -7,6 +7,11 @@ import path from 'path'
 const spaOutDir = process.env.SPA_OUT_DIR || '../.spa-staging/manual'
 
 export default defineConfig({
+  // CodeMirror extensions carry instanceof checks against shared state objects.
+  // Dedupe the whole family so npm/pnpm peer resolution cannot split the graph.
+  resolve: {
+    dedupe: ['codemirror', '@codemirror/state', '@codemirror/view', '@codemirror/language'],
+  },
   plugins: [
     react(),
     tailwindcss(),

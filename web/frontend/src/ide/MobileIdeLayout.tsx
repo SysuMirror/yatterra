@@ -17,7 +17,6 @@
  * 旧记录没有 activePanel 时回退 'editor'。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Check, ChevronDown, ChevronLeft, Ellipsis, Menu } from 'lucide-react'
 import type { LayoutNode, StoredIdeLayout } from './types'
@@ -35,6 +34,7 @@ import './ide-theme.css'
 
 interface MobileIdeLayoutProps {
   podName: string
+  onBack: () => void
   stored: StoredIdeLayout
   /** 预设切换信号:变化时按 stored 重置。 */
   rebuildNonce: number
@@ -60,8 +60,7 @@ function hiddenFromOverride(override: Record<string, boolean>): string[] {
   return Object.entries(override).filter(([, on]) => !on).map(([id]) => id)
 }
 
-export function MobileIdeLayout({ podName, stored, rebuildNonce, onPersist }: MobileIdeLayoutProps) {
-  const navigate = useNavigate()
+export function MobileIdeLayout({ podName, onBack, stored, rebuildNonce, onPersist }: MobileIdeLayoutProps) {
   const { setMobileOpen } = useSidebarStore()
   const [tree, setTree] = useState<LayoutNode>(stored.tree)
 
@@ -185,8 +184,8 @@ export function MobileIdeLayout({ podName, stored, rebuildNonce, onPersist }: Mo
           <Menu size={20} />
         </button>
         <button
-          aria-label="返回 Pod 详情"
-          onClick={() => navigate(`/pods/${podName}`)}
+          aria-label="返回上一页"
+          onClick={onBack}
           className="ide-m-iconbtn"
         >
           <ChevronLeft size={22} />

@@ -9,7 +9,7 @@
  * SettingsPanel 里。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { ArrowLeft, ChevronDown, FolderOpen, Terminal, ScrollText, Sparkles } from 'lucide-react'
 import type { LayoutNode, StoredIdeLayout } from './types'
 import {
@@ -23,6 +23,7 @@ import { MobileIdeLayout } from './MobileIdeLayout'
 import { IDE_APPLY_PRESET_EVENT } from './panels/SettingsPanel'
 import { hasPanelType, togglePanel, useVisiblePanels } from './panelToggles'
 import { openPodPicker, rememberPod } from './PodPicker'
+import { resolveIdeBack } from './navigation'
 import { useIsIdeDesktop } from '@/hooks/useMediaQuery'
 import { haptic } from '@/lib/haptic'
 import { cn } from '@/lib/cn'
@@ -42,6 +43,9 @@ export const PANEL_TOGGLES = [
 
 export function IdeShell({ podName }: IdeShellProps) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const backTarget = resolveIdeBack(location.state?.ideOrigin, podName, location.search)
+  const onBack = useCallback(() => navigate(backTarget), [navigate, backTarget])
   // 内核选择用 useIsIdeDesktop(宽度 + 高度),横屏手机继续走手机内核
   const isDesktop = useIsIdeDesktop()
   const [stored, setStored] = useState<StoredIdeLayout>(() => loadLayout(podName))
@@ -117,8 +121,9 @@ export function IdeShell({ podName }: IdeShellProps) {
       {isDesktop && (
         <header className="h-9 shrink-0 flex items-center gap-1 px-1.5 border-b" style={{ background: 'var(--ide-bg)', borderColor: 'var(--ide-line)' }}>
           <button
-            aria-label="返回 Pod 详情"
-            onClick={() => navigate(`/pods/${podName}`)}
+            aria-label="返回上一页"
+            title="返回上一页"
+            onClick={onBack}
             className="ide-icon-btn"
           >
             <ArrowLeft size={16} />
@@ -156,7 +161,7 @@ export function IdeShell({ podName }: IdeShellProps) {
         {isDesktop ? (
           <DesktopIdeLayout podName={podName} stored={stored} rebuildNonce={rebuildNonce} onPersist={onPersist} />
         ) : (
-          <MobileIdeLayout podName={podName} stored={stored} rebuildNonce={rebuildNonce} onPersist={onPersist} />
+          <MobileIdeLayout podName={podName} onBack={onBack} stored={stored} rebuildNonce={rebuildNonce} onPersist={onPersist} />
         )}
       </div>
     </div>

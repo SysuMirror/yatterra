@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, useEffect } from 'react'
-import { Link, useParams, useNavigate } from 'react-router'
+import { Link, useParams, useNavigate, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Terminal as TermIcon, Activity, Key, KeyRound, BookOpen, ChevronDown, ChevronRight, Rocket, Users, Settings, Play, Square, RotateCw, ArrowLeft, FolderOpen, Plus, Trash2, ScrollText, Link2, Lock, Globe, Code2, Gauge, Cpu, MemoryStick, Monitor, HardDrive } from 'lucide-react'
@@ -28,11 +28,12 @@ import { CodeChip } from '@/components/ui/CodeChip'
 import { LogViewer } from '@/components/domain/LogViewer'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
+import { podIdeLocation } from '@/ide/navigation'
 import { AiFormHelper } from '@/components/domain/AiFormHelper'
 import { DocHint } from '@/components/domain/DocHint'
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
-import { podStatusLabel } from '@/lib/format'
+import { podStatusLabel, sizeUnit } from '@/lib/format'
 import { DOMAIN, PUBLIC_HOST, PUBLIC_SCHEME, publicUrl, subdomainUrl } from '@/lib/site'
 
 const tabDefs = [
@@ -54,6 +55,7 @@ const tabDefs = [
 export default function PodDetail() {
   const { name } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const [activeTab, setActiveTab] = useState('monitor')
   const toast = useToastStore((s) => s.add)
   const qc = useQueryClient()
@@ -191,7 +193,7 @@ export default function PodDetail() {
         </div>
 
         <div className="flex items-center gap-2" data-onboarding-target="pod-actions">
-          <Button variant="secondary" size="sm" onClick={() => navigate(`/pods/${name}/ide`)}>
+          <Button variant="secondary" size="sm" onClick={() => navigate(podIdeLocation(name || '', location))}>
             <Code2 size={14} /> IDE
           </Button>
           {running ? (
