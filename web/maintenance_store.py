@@ -417,7 +417,14 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
         c = self._conn()
         counts = {r["status"]: r["n"] for r in c.execute("SELECT status,count(*) n FROM maintenance_incidents GROUP BY status")}
         day = time.strftime("%Y-%m-%d", time.localtime())
-        return {"enabled": os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1",
+        enabled = os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1"
+        try:
+            with open(siteconf.path("maintenance.status")) as f:
+                status = json.load(f)
+            enabled = enabled or (status.get("enabled") is True and now() - float(status.get("ts", 0)) < 180)
+        except (OSError, ValueError, TypeError):
+            pass
+        return {"enabled": enabled,
                 "mode": self.control("mode", "observe"), "incidents": counts,
                 "resolved_today": c.execute("SELECT count(*) FROM maintenance_incidents WHERE status='resolved' AND date(resolved_at,'unixepoch','localtime')=?", (day,)).fetchone()[0],
                 "budgets": self.budgets(),

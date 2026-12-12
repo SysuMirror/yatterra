@@ -29,6 +29,15 @@ def log(message):
     logutil.write(LOG, f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
 
 
+def heartbeat(enabled):
+    """Expose daemon state to the web process without sharing its environment."""
+    path = siteconf.path("maintenance.status")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"enabled": enabled, "ts": time.time()}, f)
+    os.replace(tmp, path)
+
+
 def _learn_results(store):
     """Learn once from terminal runs and passively resolved incidents.
 
@@ -56,9 +65,11 @@ def _learn_results(store):
 
 
 def tick(store):
+    enabled = os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") == "1"
+    heartbeat(enabled)
     results = collect(store)
     log(f"discovery: {json.dumps(results, ensure_ascii=False)}")
-    if os.environ.get("YATTERRA_MAINTENANCE_ENABLED", "0") != "1":
+    if not enabled:
         log("disabled: discovery only")
         return
     mode = store.control("mode", "observe")
