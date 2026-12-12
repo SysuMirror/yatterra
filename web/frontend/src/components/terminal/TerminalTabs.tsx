@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
-import { ArrowRightLeft, MoreHorizontal, Pencil, Power, UserRound, Users, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowRightLeft, Check, List, Lock, LockOpen, MoreHorizontal, Pencil, Pin, PinOff, Plus, Power, UserRound, Users, X } from 'lucide-react'
 import type { TerminalSession } from './terminalClient'
 import { cn } from '@/lib/cn'
 
@@ -12,9 +12,13 @@ interface TerminalTabsProps {
   onCreate: (scope?: 'personal' | 'shared') => void
   onTransfer: (id: string, scope: 'personal' | 'shared') => void
   onRename: (id: string, name: string) => void
+  onFlags: (id: string, flags: { pinned?: boolean; locked?: boolean }) => void
   onKill: (id: string) => void
 }
-export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, onCreate, onTransfer, onRename, onKill }: TerminalTabsProps) {
+
+const scopeLabel = (scope: 'personal' | 'shared') => scope === 'shared' ? '共享终端' : '个人终端'
+
+export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, onCreate, onTransfer, onRename, onFlags, onKill }: TerminalTabsProps) {
   const [menu, setMenu] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -38,47 +42,74 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
     if (s && name && name !== s.name) onRename(s.id, name)
     setRenaming(null)
   }
-  return <div ref={rootRef} className="flex min-h-10 items-stretch gap-0.5 overflow-x-auto border-b border-white/10 bg-[#252527] px-1.5">
+  const row = (s: TerminalSession) => {
+    const Icon = s.scope === 'shared' ? Users : UserRound
+    return <Icon size={14} className={s.scope === 'shared' ? 'shrink-0 text-violet-400' : 'shrink-0 text-sky-400'} />
+  }
+  const menuItem = 'flex min-h-10 w-full items-center gap-2.5 px-3 text-left text-xs text-white/75 transition hover:bg-white/8 hover:text-white'
+
+  return <div ref={rootRef} className="relative flex min-h-11 items-stretch gap-0.5 border-b border-white/10 bg-[#252527] px-1.5">
+    <div className="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto">
     {openIds.map((id) => {
       const s = byId.get(id)
       if (!s) return null
       const active = id === activeId
-      const index = openIds.indexOf(id)
-      const previous = index > 0 ? byId.get(openIds[index - 1]!) : null
-      return <Fragment key={id}>
-        {(!previous || previous.scope !== s.scope) && <span className="flex shrink-0 items-end pb-1 pl-2 pr-1 text-[10px] text-white/30" title={s.scope === 'shared' ? '共享会话' : '个人会话'}>
-          {s.scope === 'shared' ? '共享' : '个人'}
-        </span>}
-      <div onDoubleClick={() => s.canManage && setRenaming(id)}
-        className={cn('group relative flex shrink-0 items-center gap-1.5 rounded-t-md border-x border-t px-2 text-xs transition-colors',
-          active ? 'border-white/10 bg-[#1d1d1f] text-white' : 'border-transparent text-white/50 hover:bg-white/5 hover:text-white/80')}>
+      return <div key={id} onDoubleClick={() => s.canManage && setRenaming(id)}
+        className={cn('group relative flex shrink-0 items-center gap-1.5 rounded-t-lg border-x border-t px-2.5 text-xs transition-colors',
+          active ? 'border-white/10 bg-[#1d1d1f] text-white' : 'border-transparent text-white/45 hover:bg-white/5 hover:text-white/80')}>
         {renaming === id ? <input ref={inputRef} value={draft} maxLength={64}
           onChange={(e) => setDraft(e.target.value)} onBlur={commitRename}
           onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null); e.stopPropagation() }}
-          className="w-28 rounded border border-blue-400 bg-black/40 px-1 py-0.5 text-xs text-white outline-none" /> :
-          <button onClick={() => onSelect(id)} className="max-w-40 truncate py-2" title={`${s.scope === 'shared' ? '共享' : '个人'} · ${s.owner}`}>
-            {s.scope === 'shared' && <span className="mr-1 text-cyan-400">◇</span>}{s.name}
+          className="w-28 rounded border border-sky-400 bg-black/40 px-1.5 py-1 text-xs text-white outline-none" /> :
+          <button onClick={() => onSelect(id)} className="flex min-w-0 max-w-44 items-center gap-2 py-2.5" title={`${scopeLabel(s.scope)} · ${s.owner}`}>
+            {row(s)}<span className="truncate">{s.name}</span>
           </button>}
-        {renaming !== id && <>
-          <button aria-label={`关闭 ${s.name}`} title="关闭视图(会话继续运行)" onClick={(e) => { e.stopPropagation(); onClose(id) }}
-            className={cn('rounded p-0.5 hover:bg-white/15', active ? 'text-white/50' : 'opacity-0 group-hover:opacity-100')}><X size={12} /></button>
-          {s.canManage && <div className="relative">
-            <button aria-label={`${s.name} 菜单`} onClick={(e) => { e.stopPropagation(); setMenu(menu === id ? null : id) }}
-              className={cn('rounded p-0.5 hover:bg-white/15', active ? 'text-white/50' : 'opacity-0 group-hover:opacity-100')}><MoreHorizontal size={13} /></button>
-            {menu === id && <div className="absolute right-0 top-6 z-30 w-36 rounded-md border border-white/10 bg-[#2c2c2e] py-1 text-xs shadow-xl">
-              <button onClick={() => { setMenu(null); setRenaming(id) }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-white/10"><Pencil size={13} />重命名</button>
-              <button onClick={() => { setMenu(null); setTransferId(id) }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-white/10"><ArrowRightLeft size={13} />{s.scope === 'personal' ? '转为共享会话' : '转为个人会话'}</button>
-              <button onClick={() => { setMenu(null); setKillId(id) }} className="flex w-full items-center gap-2 px-3 py-2 text-red-400 hover:bg-red-500/10"><Power size={13} />结束会话</button>
-            </div>}
-          </div>}
-        </>}
+        {renaming !== id && <button aria-label={`关闭 ${s.name}`} title="关闭标签（会话继续运行）" onClick={(e) => { e.stopPropagation(); onClose(id) }}
+          className={cn('grid size-6 place-items-center rounded hover:bg-white/15', active ? 'text-white/40' : 'opacity-0 group-hover:opacity-100')}><X size={12} /></button>}
       </div>
-      </Fragment>
     })}
-    <button onClick={() => onCreate('personal')} title="新建个人会话（仅自己可见）" aria-label="新建个人会话"
-      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><UserRound size={16} /></button>
-    <button onClick={() => onCreate('shared')} title="新建共享会话（Pod 成员可见）" aria-label="新建共享会话"
-      className="flex shrink-0 items-center rounded px-2 text-white/50 hover:bg-white/10 hover:text-white"><Users size={16} /></button>
+    </div>
+
+    <div className="relative flex shrink-0 items-center">
+      <button onClick={() => setMenu(menu === 'new' ? null : 'new')} title="新建终端" aria-label="新建终端"
+        className="grid size-8 place-items-center rounded-lg text-white/45 transition hover:bg-white/10 hover:text-white"><Plus size={17} /></button>
+      {menu === 'new' && <div className="absolute left-0 top-9 z-30 w-52 rounded-lg border border-white/10 bg-[#2c2c2e] p-1 text-xs shadow-xl">
+        <div className="px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-white/30">新建终端</div>
+        <button onClick={() => { setMenu(null); onCreate('personal') }} className={menuItem}><UserRound size={15} className="text-sky-400" /><span><span className="block text-white/85">个人终端</span><span className="mt-0.5 block text-[10px] text-white/35">仅自己可见</span></span></button>
+        <button onClick={() => { setMenu(null); onCreate('shared') }} className={menuItem}><Users size={15} className="text-violet-400" /><span><span className="block text-white/85">共享终端</span><span className="mt-0.5 block text-[10px] text-white/35">Pod 成员共同使用</span></span></button>
+      </div>}
+    </div>
+    <button onClick={() => setMenu(menu === 'list' ? null : 'list')} title="全部会话" aria-label="全部会话"
+      className={cn('ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] transition hover:bg-white/10 hover:text-white', menu === 'list' ? 'bg-white/10 text-white' : 'text-white/40')}>
+      <List size={15} /><span className="hidden sm:inline">会话</span><span className="tabular-nums text-white/30">{sessions.length}</span>
+    </button>
+    {menu === 'list' && <div className="absolute right-2 top-12 z-30 max-h-[min(420px,70dvh)] w-[min(320px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#2c2c2e] p-2 text-xs text-white shadow-2xl">
+      <div className="flex items-center justify-between px-2 pb-2 pt-1"><span className="font-medium text-white/85">全部会话</span><span className="text-[10px] text-white/30">关闭标签不会结束会话</span></div>
+      {sessions.length === 0 && <p className="px-2 py-8 text-center text-white/35">还没有会话</p>}
+      {(['personal', 'shared'] as const).map((scope) => {
+        const group = sessions.filter((s) => s.scope === scope)
+        if (!group.length) return null
+        return <div key={scope} className="mb-1">
+          <div className="flex items-center gap-1.5 px-2 py-1.5 text-[10px] text-white/30">{scope === 'shared' ? <Users size={12} /> : <UserRound size={12} />}{scopeLabel(scope)}</div>
+          {group.map((s) => <div key={s.id} className={cn('group relative flex items-center gap-1 rounded-lg pr-1', s.id === activeId ? 'bg-sky-400/10' : 'hover:bg-white/5')}>
+            <button onClick={() => { onSelect(s.id); setMenu(null) }} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-2 text-left">
+              {row(s)}<span className="min-w-0 flex-1"><span className="flex items-center gap-1.5"><span className="truncate text-white/80">{s.name}</span>{s.pinned && <Pin size={10} className="shrink-0 text-amber-400" />}{s.locked && <Lock size={10} className="shrink-0 text-white/35" />}</span><span className="mt-0.5 block truncate text-[10px] text-white/30">{s.owner}{s.writer ? ' · 正在使用' : ''}</span></span>
+              {s.id === activeId && <Check size={13} className="shrink-0 text-sky-400" />}
+            </button>
+            {s.canManage && <button aria-label={`${s.name} 菜单`} onClick={() => setMenu(menu === idMenu(s.id) ? 'list' : idMenu(s.id))} className="grid size-8 shrink-0 place-items-center rounded text-white/30 hover:bg-white/10 hover:text-white"><MoreHorizontal size={14} /></button>}
+            {menu === idMenu(s.id) && <div className="absolute right-3 z-40 w-40 rounded-lg border border-white/10 bg-[#38383a] p-1 shadow-xl">
+              <button onClick={() => { onSelect(s.id); setMenu(null); setRenaming(s.id) }} className={menuItem}><Pencil size={13} />重命名</button>
+              <button onClick={() => { setMenu(null); setTransferId(s.id) }} className={menuItem}><ArrowRightLeft size={13} />变更权限</button>
+              <button onClick={() => { setMenu(null); onFlags(s.id, { pinned: !s.pinned }) }} className={menuItem}>{s.pinned ? <PinOff size={13} /> : <Pin size={13} />}{s.pinned ? '取消置顶' : '固定置顶'}</button>
+              <button onClick={() => { setMenu(null); onFlags(s.id, { locked: !s.locked }) }} className={menuItem}>{s.locked ? <LockOpen size={13} /> : <Lock size={13} />}{s.locked ? '解除锁定' : '锁定会话'}</button>
+              <div className="my-1 h-px bg-white/8" />
+              <button disabled={s.locked} title={s.locked ? '请先解除锁定' : '终止会话及其进程'} onClick={() => { setMenu(null); setKillId(s.id) }} className={cn(menuItem, 'text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30')}><Power size={13} />结束会话</button>
+            </div>}
+          </div>)}
+        </div>
+      })}
+    </div>}
+
     {transferId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setTransferId(null)}>
       <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">
         <h3 className="text-sm font-semibold">转移终端会话？</h3>
@@ -101,3 +132,5 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
     </div>}
   </div>
 }
+
+const idMenu = (id: string) => `session:${id}`

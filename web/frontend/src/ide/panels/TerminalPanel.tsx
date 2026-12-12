@@ -115,7 +115,7 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
   return <div ref={paneRef} className={cn(fullscreen ? 'fixed inset-0 z-[100] bg-[#0b0f14]' : 'relative h-full w-full')}>
     <div className="flex h-full flex-col" style={fullscreenStyle}>
       <div className={cn('mb-1.5 flex shrink-0 items-center gap-1.5', fullscreen ? 'text-white' : 'text-muted', !fullscreen && mobile && 'ide-m-panelhead')}>
-        <span className="text-xs text-muted">持久终端 · {podName}</span><div className="flex-1" />
+        <div className="flex-1" />
         <div className={cn('flex shrink-0 items-center overflow-hidden rounded-lg', fullscreen ? 'bg-white/10' : 'bg-ink/5')}>
           <button aria-label="缩小字号" onClick={() => setTerminalFontSize(terminalFontSize - 1)} disabled={terminalFontSize <= FONT_MIN} className={cn('flex items-center justify-center disabled:opacity-30', iconBtn)}><Minus size={13} /></button>
           <span className="px-1 text-[10px] tabular-nums">{terminalFontSize}</span>

@@ -21,7 +21,7 @@ export interface PersistentTerminalProps {
 
 /** One active view only: switching tabs disposes both xterm and its socket. */
 export const PersistentTerminal = forwardRef<PersistentTerminalHandle, PersistentTerminalProps>(
-  function PersistentTerminal({ pod, terminalId, active, canWrite, takeOver, onBusy, onStatus }, ref) {
+  function PersistentTerminal({ pod, terminalId, active, takeOver, onBusy, onStatus }, ref) {
     const hostRef = useRef<HTMLDivElement>(null)
     const termRef = useRef<any>(null)
     const fitRef = useRef<() => void>(() => {})
@@ -32,8 +32,6 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const [error, setError] = useState('')
     const callbacks = useRef({ onBusy, onStatus })
     callbacks.current = { onBusy, onStatus }
-    const writable = useRef(canWrite)
-    writable.current = canWrite
 
     useImperativeHandle(ref, () => ({
       fit: () => fitRef.current(),
@@ -76,7 +74,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           fitRef.current = () => {
             if (disposed || !term) return
             try { fit.fit() } catch { return }
-            if (socket?.connected) terminalClient.resize(socket, connectionId, term.cols, term.rows)
+            if (socket?.connected) terminalClient.resize(socket, terminalId, connectionId, term.cols, term.rows)
           }
           observer = new ResizeObserver(fitRef.current)
           observer.observe(hostRef.current)
@@ -93,13 +91,16 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (msg.snapshot) term.write(msg.snapshot, () => {
               try { fit.fit() } catch { /* hidden */ }
             })
-            // Backend attaches a writer; readonly is reported via terminal_status.
-            const readOnly = !writable.current
-            term.options.disableStdin = readOnly
-            setStatus(readOnly ? 'readonly' : 'open')
+            // The server lease is authoritative; a stale list response must not
+            // leave the xterm input disabled after a successful attach.
+            term.options.disableStdin = false
+            setStatus('open')
             callbacks.current.onBusy(null)
             callbacks.current.onStatus('attached', null)
             fitRef.current()
+            term.focus()
+            requestAnimationFrame(() => { if (!disposed) term?.focus() })
+            setTimeout(() => { if (!disposed) term?.focus() }, 100)
           }
           socket.on('connect', () => {
             if (disposed || !socket) return
@@ -150,7 +151,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (!disposed) { setError(String(e?.message || e)); setStatus('error') }
           })
           term.onData((data: string) => {
-            if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, connectionId, data)
+            if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, terminalId, connectionId, data)
           })
           term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
             if (e.type !== 'keydown' || e.altKey) return true
@@ -166,7 +167,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       return () => {
         disposed = true
         observer?.disconnect()
-        if (socket?.connected) terminalClient.detach(socket, connectionId)
+        if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
         try { socket?.close() } catch { /* ignore */ }
         try { term?.dispose() } catch { /* ignore */ }
         termRef.current = null; socket = null; term = null
@@ -183,8 +184,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     }, [fontSize])
 
     return <div className="relative h-full min-h-0 w-full bg-[#1d1d1f]">
-      <div ref={hostRef} className="absolute inset-0 p-2" />
-      {status === 'connecting' && <div className="absolute inset-0 flex items-center justify-center gap-2 bg-[#1d1d1f] text-xs text-white/60">
+      <div ref={hostRef} className="absolute inset-0 p-2" onPointerDown={() => termRef.current?.focus()} />
+      {status === 'connecting' && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-[#1d1d1f] text-xs text-white/60">
         <Loader2 size={15} className="animate-spin" />正在恢复终端…
       </div>}
       {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-[11px] text-amber-300">只读</div>}

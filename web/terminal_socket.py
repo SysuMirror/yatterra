@@ -98,6 +98,7 @@ class TerminalSocket:
         return actor, info
 
     def attach(self, data):
+        started = time.monotonic()
         tid = cid = ""
         rec = None
         try:
@@ -148,6 +149,8 @@ class TerminalSocket:
             thread.start()
             audit.record("terminal_takeover" if take_over else "terminal_attach",
                          detail=self._detail("attach", tid, cid, row=row))
+            log.info("terminal_attach_complete tid=%s elapsed_ms=%d", tid,
+                     int((time.monotonic() - started) * 1000))
         except TerminalError as exc:
             if rec:
                 self._close(rec)
@@ -203,6 +206,7 @@ class TerminalSocket:
             total = 0
             while total < len(view) and self.registry.is_writer(tid, cid):
                 total += os.write(fd, view[total:])
+            log.info("terminal_input tid=%s bytes=%d", tid, total)
         except TerminalError as exc:
             self._error(exc, tid, cid)
         except (OSError, ValueError):

@@ -50,7 +50,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       if (creating) return
       setCreating(true)
       try {
-        const s = await store.create(pod, scope, `${scope === 'shared' ? '共享' : '终端'} ${sessions.filter((x) => x.scope === scope).length + 1}`)
+        const s = await store.create(pod, scope, `${scope === 'shared' ? 'Shared' : 'Terminal'} ${sessions.filter((x) => x.scope === scope).length + 1}`)
         store.select(pod, s.id); setTakeOver(false); setBusy(null)
       } catch (e: any) { toast({ type: 'error', message: e?.message || '创建失败' }) }
       finally { setCreating(false) }
@@ -58,6 +58,12 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const rename = async (id: string, name: string) => {
       try { await store.rename(pod, id, name); toast({ type: 'success', message: '已重命名' }) }
       catch (e: any) { toast({ type: 'error', message: e?.message || '重命名失败' }) }
+    }
+    const flags = async (id: string, value: { pinned?: boolean; locked?: boolean }) => {
+      try {
+        await store.flags(pod, id, value)
+        toast({ type: 'success', message: value.locked === true ? '会话已锁定' : value.locked === false ? '会话已解锁' : value.pinned ? '会话已置顶' : '会话已取消置顶' })
+      } catch (e: any) { toast({ type: 'error', message: e?.message || '设置失败' }) }
     }
     const transfer = async (id: string, scope: 'personal' | 'shared') => {
       try {
@@ -80,6 +86,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
         onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
         onClose={(id) => store.closeView(id)} onCreate={create}
         onRename={rename}
+        onFlags={flags}
         onTransfer={transfer}
         onKill={kill} />}
       <div className="relative min-h-0 flex-1">
@@ -90,14 +97,14 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             {store.capabilities && !store.capabilities.tmuxInstalled ?
               <div className="max-w-sm space-y-2"><p>此 Pod 未安装 tmux，无法创建持久终端。</p><p className="text-xs text-white/35">{store.capabilities.installHint || '请在镜像中安装 tmux 后重试。'}</p></div> :
               <p>新建终端开始工作，关闭页面不会中断任务。</p>}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               <button onClick={() => void create('personal')} disabled={creating || !store.capabilities?.tmuxInstalled}
-                className="flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-xs text-white hover:bg-blue-500 disabled:opacity-40">
-                {creating ? <Loader2 size={14} className="animate-spin" /> : <UserRound size={14} />}新建个人终端
+                className="flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-40">
+                {creating ? <Loader2 size={14} className="animate-spin" /> : <UserRound size={14} />}新建终端
               </button>
               <button onClick={() => void create('shared')} disabled={creating || !store.capabilities?.tmuxInstalled}
-                className="flex items-center gap-2 rounded border border-white/15 px-4 py-2 text-xs text-white/75 hover:bg-white/10 disabled:opacity-40">
-                {creating ? <Loader2 size={14} className="animate-spin" /> : <Users size={14} />}新建共享终端
+                className="flex items-center gap-1.5 py-2 text-xs text-white/45 transition hover:text-violet-300 disabled:opacity-40">
+                <Users size={13} />创建共享终端
               </button>
             </div>
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}

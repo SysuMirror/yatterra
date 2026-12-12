@@ -11,6 +11,8 @@ export interface TerminalSession {
   writer: string | null
   canWrite: boolean
   canManage: boolean
+  pinned: boolean
+  locked: boolean
   tmuxInstalled: boolean
 }
 export interface TerminalCapabilities { tmuxInstalled: boolean; version?: string; installHint?: string }
@@ -35,15 +37,17 @@ export const terminalClient = {
     api.post(`${base(pod)}/${encodeURIComponent(id)}/rename`, { name }),
   transfer: (pod: string, id: string, scope: TerminalScope) =>
     api.post<TerminalSession>(`${base(pod)}/${encodeURIComponent(id)}/transfer`, { scope }),
+  flags: (pod: string, id: string, flags: { pinned?: boolean; locked?: boolean }) =>
+    api.post<TerminalSession>(`${base(pod)}/${encodeURIComponent(id)}/flags`, flags),
   kill: (pod: string, id: string) =>
     api.post(`${base(pod)}/${encodeURIComponent(id)}/kill`),
   attach: (socket: TerminalSocket, options: AttachOptions) =>
     socket.emit('terminal_attach', { connection_id: options.connectionId, terminal_id: options.terminalId,
       cols: options.cols, rows: options.rows, take_over: options.takeOver ?? false }),
-  input: (socket: TerminalSocket, connectionId: string, data: string) =>
-    socket.emit('terminal_input', { connection_id: connectionId, data }),
-  resize: (socket: TerminalSocket, connectionId: string, cols: number, rows: number) =>
-    socket.emit('terminal_resize', { connection_id: connectionId, cols, rows }),
-  detach: (socket: TerminalSocket, connectionId: string) =>
-    socket.emit('terminal_detach', { connection_id: connectionId }),
+  input: (socket: TerminalSocket, terminalId: string, connectionId: string, data: string) =>
+    socket.emit('terminal_input', { terminal_id: terminalId, connection_id: connectionId, data }),
+  resize: (socket: TerminalSocket, terminalId: string, connectionId: string, cols: number, rows: number) =>
+    socket.emit('terminal_resize', { terminal_id: terminalId, connection_id: connectionId, cols, rows }),
+  detach: (socket: TerminalSocket, terminalId: string, connectionId: string) =>
+    socket.emit('terminal_detach', { terminal_id: terminalId, connection_id: connectionId }),
 }

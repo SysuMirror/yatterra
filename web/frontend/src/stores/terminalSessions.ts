@@ -14,6 +14,7 @@ interface TerminalSessionsState {
   create: (pod: string, scope: TerminalScope, name: string) => Promise<TerminalSession>
   transfer: (pod: string, id: string, scope: TerminalScope) => Promise<void>
   rename: (pod: string, id: string, name: string) => Promise<void>
+  flags: (pod: string, id: string, flags: { pinned?: boolean; locked?: boolean }) => Promise<void>
   kill: (pod: string, id: string) => Promise<void>
   select: (pod: string, id: string | null) => void
   closeView: (id: string) => void
@@ -61,6 +62,11 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
   rename: async (pod, id, name) => {
     await terminalClient.rename(pod, id, name)
     set((s) => ({ sessions: s.sessions.map((x) => x.id === id ? { ...x, name } : x) }))
+  },
+  flags: async (pod, id, flags) => {
+    const session = await terminalClient.flags(pod, id, flags)
+    set((s) => ({ sessions: s.sessions.map((x) => x.id === id ? session : x)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned)) }))
   },
   kill: async (pod, id) => {
     await terminalClient.kill(pod, id)

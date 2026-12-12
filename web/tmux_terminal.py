@@ -41,7 +41,7 @@ def _check_row(row):
 
 class TmuxBackend:
     def __init__(self, runner=None, uid_getter=None, status_getter=None,
-                 popen=None, capability_ttl=10, list_ttl=2):
+                 popen=None, capability_ttl=60, list_ttl=2):
         self.runner = runner or groups.kubectl
         self.uid_getter = uid_getter or self._pod_uid
         self.status_getter = status_getter or groups.pod_status
@@ -50,6 +50,7 @@ class TmuxBackend:
         self.list_ttl = list_ttl
         self._cap = {}
         self._lists = {}
+        self._pod_cache = {}
         self._lock = threading.Lock()
 
     def _pod(self, pod):
@@ -60,11 +61,23 @@ class TmuxBackend:
         return r.stdout.strip()
 
     def _pod_uid(self, pod):
-        name = self._pod(pod)
-        r = self.runner("get", "pod", name, "-o", "jsonpath={.metadata.uid}", check=False)
-        if r.returncode or not r.stdout.strip():
-            raise TerminalError("POD_NOT_RUNNING", "无法读取 Pod UID", 409)
-        return r.stdout.strip()
+        # Resolve name and UID in one API call and briefly reuse the result.
+        # Pod UID changes on recreation, so this cache is deliberately short.
+        now = time.monotonic()
+        with self._lock:
+            hit = self._pod_cache.get(pod)
+            if hit and now - hit[0] < 5:
+                return hit[1]
+        r = self.runner("get", "pod", "-l", f"app=group-{pod}",
+                        '-o', 'jsonpath={.items[0].metadata.name}{"\\t"}{.items[0].metadata.uid}',
+                        check=False)
+        value = r.stdout.strip() if r.returncode == 0 else ""
+        if "\t" not in value:
+            raise TerminalError("POD_NOT_RUNNING", "Pod 未运行或不存在", 409)
+        value = value.rsplit("\t", 1)[1]
+        with self._lock:
+            self._pod_cache[pod] = (now, value)
+        return value
 
     def pod_uid(self, pod):
         if self.status_getter(pod) != "Running":
@@ -92,7 +105,7 @@ class TmuxBackend:
             "new": "exec runuser -u cloud -- tmux -S \"$1\" new-session -d -s \"$2\" -c /home/cloud -x 80 -y 24",
             "rename": "exec runuser -u cloud -- tmux -S \"$1\" rename-session -t \"$2\" \"$3\"",
             "kill": "exec runuser -u cloud -- tmux -S \"$1\" kill-session -t \"$2\"",
-            "capture": "exec runuser -u cloud -- tmux -S \"$1\" capture-pane -p -e -S -2000 -t \"$2\"",
+            "capture": "exec runuser -u cloud -- tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"",
             "attach": "exec runuser -u cloud -- tmux -S \"$1\" attach-session -t \"$2\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
         }
