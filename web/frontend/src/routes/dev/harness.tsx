@@ -143,7 +143,29 @@ export default function DevHarness() {
           <div><h3 className="text-sm font-semibold">自治模式</h3><p className="mt-1 text-xs text-muted">暂停：不执行动作；观察：只调查；自动：在预算与白名单内执行。</p></div>
           <div className="flex flex-wrap gap-2">{(['pause', 'observe', 'auto'] as const).map(m => <Button key={m} size="sm" variant={mode === m ? 'secondary' : 'outline'} disabled={modeMut.isPending || mode === m} onClick={() => modeMut.mutate(m)}>{m === 'pause' ? '暂停' : m === 'observe' ? '观察' : '自动'}</Button>)}</div>
         </div></Card>}
-        {tab === 'overview' && <Card padding="md"><SectionHeader title="运行概览">查看</SectionHeader><JsonBlock value={o} /></Card>}
+        {tab === 'overview' && <Card padding="md"><SectionHeader title="运行概览" meta={`更新于 ${time(Date.now())}`}>自动刷新</SectionHeader>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-md border border-line p-4">
+              <h4 className="mb-3 text-sm font-semibold">事件状态</h4>
+              <div className="space-y-2">{Object.entries(counts).length ? Object.entries(counts).map(([status, n]) => <div key={status} className="flex items-center justify-between text-sm"><Badge variant={tone(status)}>{text(status)}</Badge><span className="tnum font-medium">{text(n)}</span></div>) : <p className="text-sm text-muted">暂无事件</p>}</div>
+              <p className="mt-3 text-xs text-muted">今日已解决：{text(o.resolved_today ?? 0)}</p>
+            </div>
+            <div className="rounded-md border border-line p-4">
+              <h4 className="mb-3 text-sm font-semibold">预算使用</h4>
+              <div className="space-y-2">{[
+                ['调查运行', budgetUsed.runs, o.budgets?.limits?.daily_runs],
+                ['自动变更', budgetUsed.changes, o.budgets?.limits?.daily_changes],
+                ['服务重启', budgetUsed.restarts, o.budgets?.limits?.daily_restarts],
+                ['模型费用', `$${Number(budgetUsed.cost ?? 0).toFixed(2)}`, `$${Number(o.budgets?.limits?.daily_cost ?? 0).toFixed(2)}`],
+              ].map(([label, used, limit]) => <div key={String(label)} className="flex items-center justify-between gap-3 text-sm"><span className="text-muted">{label}</span><span className="tnum">{text(used ?? 0)} <span className="text-muted">/ {text(limit ?? '—')}</span></span></div>)}</div>
+              <p className="mt-3 text-xs text-muted">预算日：{text(o.budgets?.period)}</p>
+            </div>
+            <div className="rounded-md border border-line p-4 lg:col-span-2">
+              <div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-semibold">熔断器</h4><Badge variant={Array.isArray(o.breakers) && o.breakers.length ? 'bad' : 'ok'}>{Array.isArray(o.breakers) && o.breakers.length ? `${o.breakers.length} 个生效中` : '全部正常'}</Badge></div>
+              {Array.isArray(o.breakers) && o.breakers.length ? <div className="space-y-2">{o.breakers.map((b: MaintenanceRecord, i: number) => <div key={i} className="flex flex-wrap justify-between gap-2 rounded-md bg-surface-2 p-3 text-sm"><span>{text(b.scope)}</span><span className="text-muted">{text(b.reason)} · 至 {time(b.until_ts ? b.until_ts * 1000 : undefined)}</span></div>)}</div> : <p className="text-sm text-muted">当前没有熔断，自动维护在启用后可按预算执行。</p>}
+            </div>
+          </div>
+        </Card>}
         {tab === 'incidents' && <Card padding="md">
           <SectionHeader title="事件列表" meta={`${incidents.data?.length ?? 0} 条`}>查看</SectionHeader>
           {incidents.isLoading ? <Skeleton height={160} /> : <div className="divide-y divide-line">
