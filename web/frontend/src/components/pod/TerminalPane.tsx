@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { cn } from '@/lib/cn'
+import { useSidebarStore } from '@/stores/sidebar'
 
 declare global {
   interface Window { io?: any }
@@ -69,6 +70,8 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
   const fontSize = useEditorPrefsStore((s) => s.terminalFontSize)
   const setFontSize = useEditorPrefsStore((s) => s.setTerminalFontSize)
   const [fullscreen, setFullscreen] = useState(false)
+  const sidebarCollapsed = useSidebarStore((s) => s.collapsed)
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 768px)').matches)
   const [rotated, setRotated] = useState(false)
   // Geometry of the *visual* viewport (see the effect further down).
   const [vv, setVv] = useState<{ top: number; left: number; width: number; height: number } | null>(null)
@@ -104,32 +107,11 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
     setChromeVisible(true)
   }, [])
 
-  // True fullscreen = browser Fullscreen API (hides the address bar and
-  // browser chrome on mobile). Falls back to the CSS fixed overlay when the
-  // API is unavailable or rejected (iOS Safari, iframe without allowfullscreen).
-  const toggleFullscreen = async () => {
-    const el = paneRef.current
-    if (fullscreen) {
-      if (document.fullscreenElement) {
-        try { await document.exitFullscreen() } catch { /* ignore */ }
-      }
-      leaveFullscreen()
-      return
-    }
-    let apiOk = false
-    if (el?.requestFullscreen) {
-      try { await el.requestFullscreen(); apiOk = true } catch { /* ignore */ }
-    }
-    setFullscreen(true)
-    if (!apiOk) return
-    // Keep state in sync when the user exits via the system gesture or an Esc
-    // handled by the browser itself, not by our button.
-    document.addEventListener('fullscreenchange', function onFs() {
-      if (!document.fullscreenElement) {
-        document.removeEventListener('fullscreenchange', onFs)
-        leaveFullscreen()
-      }
-    })
+  // Page-fullscreen means the whole content area, not browser Fullscreen API:
+  // the sidebar, top bar and mobile tab bar remain available for navigation.
+  const toggleFullscreen = () => {
+    if (fullscreen) leaveFullscreen()
+    else setFullscreen(true)
   }
 
   useEffect(() => {
@@ -211,17 +193,13 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
     return () => { leaveFullscreen() }
   }, [fullscreen, leaveFullscreen])
 
-  // The top bar and the mobile bottom tab bar live outside the pane's ancestor
-  // chain, so the overlay cannot cover them by stacking alone (and on iOS the
-  // PWA's own chrome sits above the page entirely). Hide them while the
-  // terminal owns the screen.
+  // Keep the overlay aligned with the responsive navigation chrome.
   useEffect(() => {
-    if (!fullscreen) return
-    const chrome = Array.from(document.querySelectorAll('header, .mobile-tabbar')) as HTMLElement[]
-    const prev = chrome.map((el) => el.style.display)
-    chrome.forEach((el) => { el.style.display = 'none' })
-    return () => { chrome.forEach((el, i) => { el.style.display = prev[i] ?? '' }) }
-  }, [fullscreen])
+    const media = window.matchMedia('(min-width: 768px)')
+    const update = () => setDesktop(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
 
   // Refit whenever the layout changes (fullscreen toggle, rotation, …).
   useEffect(() => {
@@ -323,36 +301,40 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
     }
   }
 
-  // Landscape view: the whole pane is laid out at the swapped viewport size and
-  // rotated 90°, so the phone can be held upright while the shell is wide.
-  // The header, terminal and AI bar all rotate together and stay usable.
+  // Reserve the persistent navigation chrome: top bar always, sidebar on
+  // desktop, and the mobile tab bar on narrow screens.
+  const viewportWidth = vv?.width ?? window.innerWidth
+  const viewportHeight = vv?.height ?? window.innerHeight
+  const sidebarWidth = desktop ? (sidebarCollapsed ? 56 : 220) : 0
+  const tabbarHeight = desktop ? 0 : (document.querySelector('.mobile-tabbar')?.getBoundingClientRect().height ?? 56)
+  const topbarHeight = document.querySelector('.topbar')?.getBoundingClientRect().height ?? 48
+  const areaWidth = Math.max(0, viewportWidth - sidebarWidth)
+  const areaHeight = Math.max(0, viewportHeight - topbarHeight - tabbarHeight)
+  const areaLeft = (vv?.left ?? 0) + sidebarWidth
+  const areaTop = (vv?.top ?? 0) + topbarHeight
+
   const rotateStyle: React.CSSProperties | undefined = rotated
     ? {
         position: 'fixed',
-        top: vv ? vv.top + vv.height / 2 : '50%',
-        left: vv ? vv.left + vv.width / 2 : '50%',
+        top: areaTop + areaHeight / 2,
+        left: areaLeft + areaWidth / 2,
         right: 'auto',
         bottom: 'auto',
-        width: vv ? vv.height : '100vh',
-        height: vv ? vv.width : '100vw',
+        width: areaHeight,
+        height: areaWidth,
         transform: 'translate(-50%, -50%) rotate(90deg)',
-        zIndex: 110,
+        zIndex: 40,
       }
     : undefined
 
-  // Pin the overlay to the *visual* viewport when we have one, so browser
-  // chrome collapsing on scroll cannot shift it.
   const fullscreenStyle: React.CSSProperties | undefined = fullscreen
     ? {
         position: 'fixed',
-        top: vv ? vv.top : 0,
-        left: vv ? vv.left : 0,
-        right: vv ? 'auto' : 0,
-        bottom: vv ? 'auto' : 0,
-        ...(vv ? { width: vv.width, height: vv.height } : {}),
-        padding: '0.75rem',
-        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
-        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+        top: areaTop,
+        left: areaLeft,
+        width: areaWidth,
+        height: areaHeight,
+        padding: '0.5rem',
       }
     : undefined
 
@@ -362,7 +344,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
       className={cn(
         // `relative` and `fixed` are both Tailwind position utilities; whichever
         // lands later in the generated stylesheet wins, so never emit both.
-        fullscreen ? 'fixed inset-0 z-[100] bg-[#1d1d1f]' : 'relative',
+        fullscreen ? 'fixed z-40 bg-[#1d1d1f]' : 'relative',
         className,
       )}
     >
