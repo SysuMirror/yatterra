@@ -126,7 +126,6 @@ class TerminalSocket:
                         self._close_locked(old, notify=not read_only and old is live and old["cid"] != cid)
                 if not read_only:
                     self.registry.claim(tid, cid, take_over=take_over)
-                self.backend.ensure_capability(row["pod"])
                 uid = self.backend.pod_uid(row["pod"])
                 if uid != row["pod_uid"]:
                     self.registry.update(tid, lost=1)

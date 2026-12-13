@@ -52,14 +52,23 @@ class TmuxBackend:
         self._cap = {}
         self._lists = {}
         self._pod_cache = {}
+        self._pod_names = {}
         self._lock = threading.Lock()
 
     def _pod(self, pod):
+        now = time.monotonic()
+        with self._lock:
+            hit = self._pod_names.get(pod)
+            if hit and now - hit[0] < 5:
+                return hit[1]
         r = self.runner("get", "pod", "-l", f"app=group-{pod}",
                         "-o", "jsonpath={.items[0].metadata.name}", check=False)
         if r.returncode or not r.stdout.strip():
             raise TerminalError("POD_NOT_RUNNING", "Pod 未运行或不存在", 409)
-        return r.stdout.strip()
+        name = r.stdout.strip()
+        with self._lock:
+            self._pod_names[pod] = (now, name)
+        return name
 
     def _pod_uid(self, pod):
         # Resolve name and UID in one API call and briefly reuse the result.
@@ -99,6 +108,25 @@ class TmuxBackend:
         return args
 
     def _fixed(self, pod, row, command, *params):
+        configure_body = (
+            "tmux -S \"$1\" set-option -t \"$2\" status off; "
+            "tmux -S \"$1\" set-option -t \"$2\" focus-events on; "
+            "tmux -S \"$1\" set-option -t \"$2\" extended-keys on; "
+            "tmux -S \"$1\" set-option -t \"$2\" base-index 1; "
+            "tmux -S \"$1\" set-option -t \"$2\" mouse off; "
+            "tmux -S \"$1\" set-option -t \"$2\" automatic-rename off; "
+            "tmux -S \"$1\" set-option -t \"$2\" visual-bell off; "
+            "tmux -S \"$1\" set-option -t \"$2\" remain-on-exit off; "
+            "tmux -S \"$1\" set-option -w -t \"$2\" history-limit 10000; "
+            "tmux -S \"$1\" set-option -w -t \"$2\" pane-base-index 1; "
+            "tmux -S \"$1\" set-option -t \"$2\" set-clipboard on; "
+            "tmux -S \"$1\" set-option -t \"$2\" allow-passthrough on")
+        capture_body = (
+            "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\\t#{cursor_y}\\t#{alternate_on}\\t#{pane_height}\") || exit $?; "
+            "printf \"%s\\n\" \"$geometry\"; "
+            "case \"$geometry\" in *\"\\t1\\t\"*) flag=-a;; *) flag=;; esac; "
+            "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
+            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"")
         scripts = {
             "ensure": "exec runuser -u cloud -- mkdir -p " + TMUX_DIR + " && exec runuser -u cloud -- chmod 700 " + TMUX_DIR,
             "cap": "exec runuser -u cloud -- tmux -V",
@@ -107,31 +135,19 @@ class TmuxBackend:
             "new": "exec runuser -u cloud -- sh -c '"
                 "tmux -S \"$1\" new-session -d -s \"$2\" -c /home/cloud -x 80 -y 24 -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 && "
                 "tmux -S \"$1\" set-option -t \"$2\" status off' yt-new \"$1\" \"$2\"",
-            "configure": "exec runuser -u cloud -- sh -c '"
-                "tmux -S \"$1\" set-option -t \"$2\" status off; "
-                "tmux -S \"$1\" set-option -t \"$2\" focus-events on; "
-                "tmux -S \"$1\" set-option -t \"$2\" extended-keys on; "
-                "tmux -S \"$1\" set-option -t \"$2\" base-index 1; "
-                "tmux -S \"$1\" set-option -t \"$2\" mouse off; "
-                "tmux -S \"$1\" set-option -t \"$2\" automatic-rename off; "
-                "tmux -S \"$1\" set-option -t \"$2\" visual-bell off; "
-                "tmux -S \"$1\" set-option -t \"$2\" remain-on-exit off; "
-                "tmux -S \"$1\" set-option -w -t \"$2\" history-limit 10000; "
-                "tmux -S \"$1\" set-option -w -t \"$2\" pane-base-index 1; "
-                "tmux -S \"$1\" set-option -t \"$2\" set-clipboard on; "
-                "tmux -S \"$1\" set-option -t \"$2\" allow-passthrough on' yt-configure \"$1\" \"$2\"",
+            "prepare": "exec runuser -u cloud -- sh -c '"
+                "mkdir -p " + TMUX_DIR + " && chmod 700 " + TMUX_DIR + " && tmux -V >/dev/null || exit $?; "
+                "tmux -S \"$1\" new-session -d -s \"$2\" -c /home/cloud -x 80 -y 24 -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 || exit $?; " +
+                configure_body + "' yt-prepare \"$1\" \"$2\"",
+            "configure": "exec runuser -u cloud -- sh -c '" + configure_body + "' yt-configure \"$1\" \"$2\"",
             "hide_status": "exec runuser -u cloud -- tmux -S \"$1\" set-option -t \"$2\" status off",
             "rename": "exec runuser -u cloud -- tmux -S \"$1\" rename-session -t \"$2\" \"$3\"",
             "kill": "exec runuser -u cloud -- tmux -S \"$1\" kill-session -t \"$2\"",
             # Capture screen geometry and both screen buffers.  A plain text
             # capture cannot restore fullscreen TUIs: they rely on absolute
             # cursor positioning and the alternate screen, not sequential text.
-            "capture": "exec runuser -u cloud -- sh -c '"
-                "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\\t#{cursor_y}\\t#{alternate_on}\\t#{pane_height}\") || exit $?; "
-                "printf \"%s\\n\" \"$geometry\"; "
-                "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
-                "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
-                "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"' yt-screen \"$1\" \"$2\"",
+            "capture": "exec runuser -u cloud -- sh -c '" + capture_body + "' yt-screen \"$1\" \"$2\"",
+            "restore": "exec runuser -u cloud -- sh -c '" + configure_body + "; " + capture_body + "' yt-restore \"$1\" \"$2\"",
             "attach": "exec runuser -u cloud -- sh -c '"
                 "tmux -S \"$1\" set-option -t \"$2\" status off && "
                 "exec tmux -S \"$1\" attach-session -t \"$2\"' yt-attach \"$1\" \"$2\"",
@@ -139,7 +155,8 @@ class TmuxBackend:
         }
         # Nested sh -c scripts have their own $1/$2.  Expand the path only
         # in the outer positional arguments, never inside the inner script.
-        nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen", "attach": "yt-attach"}
+        nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen",
+                  "attach": "yt-attach", "prepare": "yt-prepare", "restore": "yt-restore"}
         if command in nested:
             marker = nested[command] + ' "$1" "$2"'
             scripts[command] = scripts[command].replace(marker, nested[command] + ' "' + TMUX_DIR + '/$1" "$2"')
@@ -185,12 +202,8 @@ class TmuxBackend:
 
     def create(self, pod, row):
         _check_row(row)
-        # Ensure directory 0700 before creating the socket.
-        r = self.runner(*self._fixed(pod, row, "ensure")[3:], check=False)
-        if r.returncode:
-            raise TerminalError("ATTACH_FAILED", "无法创建 tmux 目录", 502)
-        self.ensure_capability(pod)
-        r = self._remote(pod, row, "new")
+        # One PTY performs directory setup, capability check, creation and policy.
+        r = self._remote(pod, row, "prepare", timeout=15)
         if r.returncode:
             raise TerminalError("ATTACH_FAILED", "创建 tmux 会话失败", 502)
 
@@ -250,7 +263,9 @@ class TmuxBackend:
             raise TerminalError("KILL_FAILED", "结束 tmux 会话失败", 502)
 
     def snapshot(self, pod, row):
-        r = self._remote(pod, row, "capture", timeout=10)
+        # Apply policy and capture in the same PTY: restore must not pay for a
+        # separate kubectl configuration round-trip before every attachment.
+        r = self._remote(pod, row, "restore", timeout=10)
         if r.returncode:
             raise TerminalError("SESSION_GONE", "tmux 会话已结束", 409)
         text = r.stdout
@@ -303,12 +318,6 @@ class TmuxBackend:
         """Return (master_fd, Popen).  The caller owns both and must close/kill
         only the attachment process, never the tmux server/session."""
         _check_row(row)
-        # Best-effort per-session policy; older tmux versions may not support
-        # every option, but that must never prevent attachment.
-        try:
-            self._remote(pod, row, "configure", timeout=5)
-        except TerminalError:
-            pass
         master, slave = pty.openpty()
         try:
             import fcntl, struct, termios

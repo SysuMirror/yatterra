@@ -305,7 +305,6 @@ def terminal_bp(registry, backend):
         if scope not in _SCOPES or not valid_name(name):
             raise TerminalError("BAD_NAME", "显示名须为 1–64 字符且不含控制字符")
         uid = backend.pod_uid(pod)
-        backend.ensure_capability(pod)
         row = registry.create(pod, uid, scope, actor(), name)
         try:
             backend.create(pod, row)
