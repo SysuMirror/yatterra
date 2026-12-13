@@ -14,6 +14,14 @@ class TmuxKillTests(unittest.TestCase):
         self.backend = TmuxBackend()
         self.row = {"tmux_name": "yt_t_" + "a" * 32, "socket_key": "shared.sock", "scope": "shared"}
 
+    def test_uid_lookup_reuses_pod_name_without_status_query(self):
+        self.backend.status_getter = Mock(side_effect=AssertionError("extra status query"))
+        self.backend.runner = Mock(return_value=SimpleNamespace(
+            returncode=0, stdout='pod-name\tuid-value'))
+        self.assertEqual(self.backend.pod_uid("pod"), "uid-value")
+        self.assertEqual(self.backend._pod("pod"), "pod-name")
+        self.backend.runner.assert_called_once()
+
     def test_create_uses_single_prepare_round_trip(self):
         self.backend._remote = Mock(return_value=SimpleNamespace(returncode=0))
         self.backend.create("pod", self.row)

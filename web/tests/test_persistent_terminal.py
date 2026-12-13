@@ -226,7 +226,7 @@ class SocketTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.app.secret_key = "test"
         self.actor = {"username": "alice", "role": "user"}
-        self.patches = [patch("terminal_socket.threading.Thread", FakeThread),
+        self.patches = [patch("terminal_socket.Thread", FakeThread),
                         patch("terminal_registry.current_user_obj", return_value=self.actor),
                         patch("terminal_registry.groups.load_state", return_value={"groups": {"g": {"owners": ["alice"], "members": ["alice"]}}}),
                         patch("terminal_registry.users.can_pod", return_value=True)]

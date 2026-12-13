@@ -6,6 +6,7 @@ import type { BusyInfo } from './terminalClient'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useToastStore } from '@/stores/toast'
 import { cn } from '@/lib/cn'
+import { preloadSocketIO } from '@/components/pod/TerminalPane'
 
 export interface TerminalWorkspaceProps {
   pod: string
@@ -34,6 +35,12 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       store.load(pod, force).catch((e: any) => setLoadError(e?.message || '加载失败'))
     }, [pod, store.load])
     useEffect(() => { load() }, [load])
+    // Fetch xterm and Socket.IO alongside the session list, not after the user
+    // clicks a terminal. Dynamic imports are cached for subsequent attachments.
+    useEffect(() => {
+      void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'),
+        import('@xterm/xterm/css/xterm.css'), preloadSocketIO()]).catch(() => {})
+    }, [])
     useEffect(() => {
       if (!openIds.length) return
       const timer = window.setInterval(() => { store.load(pod, true).catch(() => {}) }, 10_000)

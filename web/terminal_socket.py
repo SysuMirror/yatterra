@@ -5,11 +5,12 @@ Leases and attachments are guarded per-terminal so takeover is atomic in this
 single-worker deployment.  Every input checks the current writer lease.
 """
 import codecs
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
 import select
-import threading
+from threading import RLock, Thread
 import time
 
 import audit
@@ -41,7 +42,7 @@ class TerminalSocket:
         self.observers = {}  # terminal id -> read-only attachments
         self.sid_attachments = {}  # sid -> set(attachment records)
         self.sid_terminals = {}  # sid -> set(ids), retained for compatibility
-        self.lock = threading.RLock()
+        self.lock = RLock()
         self.rates = {}  # (sid,event) -> [second,count]
 
     def register(self):
@@ -126,11 +127,17 @@ class TerminalSocket:
                         self._close_locked(old, notify=not read_only and old is live and old["cid"] != cid)
                 if not read_only:
                     self.registry.claim(tid, cid, take_over=take_over)
-                uid = self.backend.pod_uid(row["pod"])
+                # UID validation and screen capture are independent reads. Run
+                # them together so a remote Pod costs one network latency, not
+                # two sequential ones. The UID is still checked before attach.
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    uid_future = pool.submit(self.backend.pod_uid, row["pod"])
+                    snapshot_future = pool.submit(self.backend.snapshot, row["pod"], row)
+                    uid = uid_future.result()
+                    snapshot = snapshot_future.result()
                 if uid != row["pod_uid"]:
                     self.registry.update(tid, lost=1)
                     raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
-                snapshot = self.backend.snapshot(row["pod"], row)
                 master, proc = self.backend.attach(row["pod"], row, cols, rows, self.child_setup)
                 rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
                        "master": master, "proc": proc, "seq": 0, "closed": False,
@@ -144,7 +151,7 @@ class TerminalSocket:
                 self.sid_terminals.setdefault(request.sid, set()).add(tid)
                 if not read_only:
                     self.registry.update(tid, last_attached_at=time.time())
-                thread = threading.Thread(target=self._reader, args=(rec,), daemon=True)
+                thread = Thread(target=self._reader, args=(rec,), daemon=True)
                 rec["thread"] = thread
             self._safe_send(request.sid, "terminal_attached",
                             {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,

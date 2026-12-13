@@ -84,14 +84,15 @@ class TmuxBackend:
         value = r.stdout.strip() if r.returncode == 0 else ""
         if "\t" not in value:
             raise TerminalError("POD_NOT_RUNNING", "Pod 未运行或不存在", 409)
-        value = value.rsplit("\t", 1)[1]
+        name, value = value.rsplit("\t", 1)
         with self._lock:
             self._pod_cache[pod] = (now, value)
+            self._pod_names[pod] = (now, name)
         return value
 
     def pod_uid(self, pod):
-        if self.status_getter(pod) != "Running":
-            raise TerminalError("POD_NOT_RUNNING", "Pod 未运行", 409)
+        # The UID lookup itself proves the Pod exists; a separate batch status
+        # query adds a full kubectl round-trip without improving that check.
         return self.uid_getter(pod)
 
     def _argv(self, pod, row, script, *params, tty=False):
