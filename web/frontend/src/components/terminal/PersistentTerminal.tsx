@@ -92,17 +92,20 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (msg.snapshot) term.write(msg.snapshot, () => {
               try { fit.fit() } catch { /* hidden */ }
             })
-            // The server lease is authoritative; a stale list response must not
-            // leave the xterm input disabled after a successful attach.
-            term.options.disableStdin = false
-            setStatus('open')
+            // The server decides whether this connection owns the writer lease.
+            // Observers keep live output and scrolling but never send input.
+            const readOnly = msg.read_only === true
+            term.options.disableStdin = readOnly
+            setStatus(readOnly ? 'readonly' : 'open')
             callbacks.current.onBusy(null)
-            callbacks.current.onStatus('attached', null)
+            callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null)
             attachedOnce.current = true
             fitRef.current()
-            term.focus()
-            requestAnimationFrame(() => { if (!disposed) term?.focus() })
-            setTimeout(() => { if (!disposed) term?.focus() }, 100)
+            if (!readOnly) {
+              term.focus()
+              requestAnimationFrame(() => { if (!disposed) term?.focus() })
+              setTimeout(() => { if (!disposed) term?.focus() }, 100)
+            }
           }
           socket.on('connect', () => {
             if (disposed || !socket) return

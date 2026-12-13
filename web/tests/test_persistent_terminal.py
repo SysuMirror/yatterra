@@ -220,7 +220,9 @@ class SocketTests(unittest.TestCase):
             pass
 
     def context(self, sid="sid-1"):
-        return self.app.test_request_context("/", environ_overrides={"flask.testing": True})
+        ctx = self.app.test_request_context("/", environ_overrides={"flask.testing": True})
+        ctx.request.sid = sid
+        return ctx
 
     def create(self, owner="alice", scope="personal"):
         self.reg.create("g", "uid1", scope, owner, "test")
@@ -258,9 +260,11 @@ class SocketTests(unittest.TestCase):
             from flask import request
             request.sid = "sid-2"
             self.terminal.attach(dict(payload, connection_id="conn-bbbb"))
-            self.assertEqual(self.events("sid-2", "terminal_busy")[-1]["code"], "BUSY")
+            attached = self.events("sid-2", "terminal_attached")
+            self.assertTrue(attached[-1]["read_only"])
+            self.assertFalse(self.events("sid-2", "terminal_busy"))
             self.terminal.attach(dict(payload, connection_id="conn-bbbb", take_over=True))
-            self.assertTrue(self.events("sid-2", "terminal_attached"))
+            self.assertFalse(self.events("sid-2", "terminal_attached")[-1]["read_only"])
         with self.context() as ctx:
             from flask import request
             request.sid = "sid-1"
@@ -269,6 +273,33 @@ class SocketTests(unittest.TestCase):
         rec = self.terminal.attachments[row["id"]]
         self.assertEqual(rec["cid"], "conn-bbbb")
         self.terminal._close(rec)
+
+    def test_observers_are_readonly_and_disconnect_independently(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        payload = {"terminal_id": row["id"]}
+        for sid, cid in (("sid-1", "conn-aaaa"), ("sid-2", "conn-bbbb"), ("sid-3", "conn-cccc")):
+            with self.context(sid):
+                self.terminal.attach(dict(payload, connection_id=cid))
+        self.assertEqual(len(self.terminal.observers[row["id"]]), 2)
+        self.assertTrue(self.events("sid-2", "terminal_attached")[-1]["read_only"])
+        with self.context("sid-2"):
+            self.terminal.input(dict(payload, connection_id="conn-bbbb", data="x"))
+            self.assertEqual(self.events("sid-2", "terminal_error")[-1]["code"], "TAKEOVER_REQUIRED")
+            self.terminal.disconnect()
+        self.assertEqual(len(self.terminal.observers[row["id"]]), 1)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        # Observer readers forward output without renewing or releasing the lease.
+        observer = self.terminal.observers[row["id"]][0]
+        os.write(observer["master"], b"live output")
+        expiry = self.reg.get(row["id"])["lease_until"]
+        with patch("terminal_socket.select.select", return_value=([observer["master"]], [], [])):
+            self.terminal._reader(observer)
+        self.assertTrue(any(p.get("data") == "live output" for _, e, p in self.sio.events
+                            if e == "terminal_output" and p["terminal_id"] == row["id"]))
+        self.assertEqual(self.reg.get(row["id"])["lease_until"], expiry)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(self.terminal.attachments[row["id"]])
 
     def test_renew_keeps_idle_writer_alive_without_adopting_stale_reader(self):
         self.create()
