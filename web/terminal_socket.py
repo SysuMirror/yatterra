@@ -7,6 +7,7 @@ single-worker deployment.  Every input checks the current writer lease.
 import logging
 import os
 import re
+import select
 import threading
 import time
 
@@ -116,13 +117,15 @@ class TerminalSocket:
                 # Check before claiming: return terminal_busy instead of a
                 # generic error so the UI can offer explicit takeover.
                 live = self.attachments.get(tid)
-                if live and live["cid"] != cid:
-                    if not take_over:
+                if live:
+                    if live["cid"] != cid and not take_over:
                         self._safe_send(request.sid, "terminal_busy",
                                         {"terminal_id": tid, "writer": live["cid"], "code": "BUSY"})
                         audit.record("terminal_busy", detail=self._detail("busy", tid, cid, row=row))
                         return
-                    self._close_locked(live, notify=True)
+                    # Reconnects may reuse a connection_id. Remove the old
+                    # reader/process before replacing its attachment record.
+                    self._close_locked(live, notify=live["cid"] != cid)
                 self.registry.claim(tid, cid, take_over=take_over)
                 self.backend.ensure_capability(row["pod"])
                 uid = self.backend.pod_uid(row["pod"])
@@ -256,8 +259,19 @@ class TerminalSocket:
 
     def _reader(self, rec):
         # Socket emit does not need Flask context when to=sid is supplied.
+        renewed_at = time.monotonic()
         try:
             while not rec["closed"]:
+                now = time.monotonic()
+                if now - renewed_at >= 10:
+                    # Keep the writer lease alive even while the pane is idle.
+                    # Without this, input starts failing after the 30s lease.
+                    self.registry.renew(rec["tid"], rec["cid"], lease=30)
+                    if not self.registry.is_writer(rec["tid"], rec["cid"]):
+                        break
+                    renewed_at = now
+                if not select.select([rec["master"]], [], [], 1)[0]:
+                    continue
                 data = os.read(rec["master"], 4096)
                 if not data:
                     break

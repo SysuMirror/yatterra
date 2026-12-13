@@ -270,6 +270,34 @@ class SocketTests(unittest.TestCase):
         self.assertEqual(rec["cid"], "conn-bbbb")
         self.terminal._close(rec)
 
+    def test_renew_keeps_idle_writer_alive_without_adopting_stale_reader(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        self.reg.claim(row["id"], "conn-aaaa", lease=30)
+        first_expiry = self.reg.get(row["id"])["lease_until"]
+        self.reg.renew(row["id"], "conn-aaaa", lease=30)
+        self.assertGreater(self.reg.get(row["id"])["lease_until"], first_expiry)
+        self.reg.claim(row["id"], "conn-bbbb", take_over=True)
+        self.reg.renew(row["id"], "conn-aaaa", lease=30)
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-bbbb"))
+
+    def test_same_connection_reconnect_replaces_old_attachment(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach(payload)
+            old = self.terminal.attachments[row["id"]]
+            self.terminal.attach(payload)
+            new = self.terminal.attachments[row["id"]]
+            self.assertIsNot(old, new)
+            self.assertTrue(old["closed"])
+            self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+            self.terminal._close(new)
+
     def test_disconnect_does_not_kill_tmux(self):
         self.create()
         row = self.reg.visible("g", "alice")[0]

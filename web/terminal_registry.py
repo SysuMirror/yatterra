@@ -210,6 +210,12 @@ class Registry:
         with self.connect() as db:
             yield db
 
+    def renew(self, tid, connection_id, lease=30):
+        """Extend only the current writer's lease; stale readers cannot renew it."""
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("UPDATE terminals SET lease_until=? WHERE id=? AND connection_id=?"),
+                       (self.now() + lease, tid, connection_id))
+
     def release(self, tid, connection_id):
         with self.lock, self._transaction() as db:
             db.execute(self._sql("""UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL

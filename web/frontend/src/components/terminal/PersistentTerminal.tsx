@@ -32,6 +32,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const [error, setError] = useState('')
     const callbacks = useRef({ onBusy, onStatus })
     callbacks.current = { onBusy, onStatus }
+    const attachedOnce = useRef(false)
 
     useImperativeHandle(ref, () => ({
       fit: () => fitRef.current(),
@@ -97,6 +98,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setStatus('open')
             callbacks.current.onBusy(null)
             callbacks.current.onStatus('attached', null)
+            attachedOnce.current = true
             fitRef.current()
             term.focus()
             requestAnimationFrame(() => { if (!disposed) term?.focus() })
@@ -104,7 +106,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           }
           socket.on('connect', () => {
             if (disposed || !socket) return
-            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver })
+            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOver && !attachedOnce.current })
           })
           socket.on('terminal_attached', attached)
           socket.on('terminal_output', (msg: any) => {
