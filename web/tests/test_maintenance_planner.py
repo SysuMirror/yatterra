@@ -12,11 +12,14 @@ from maintenance_store import MaintenanceStore
 
 class PlannerTests(unittest.TestCase):
     def setUp(self):
+        self.patch_scope = patch("maintenance_policy._platform_resource", return_value=True)
+        self.patch_scope.start()
         self.tmp = tempfile.TemporaryDirectory()
         self.store = MaintenanceStore(os.path.join(self.tmp.name, "test.db"))
         self.iid = self.store.ingest(source="test", source_key="1", fingerprint="f", category="pod", resource="group-a", summary="failed")
 
     def tearDown(self):
+        self.patch_scope.stop()
         self.tmp.cleanup()
 
     def plan(self):
@@ -56,6 +59,25 @@ class PlannerTests(unittest.TestCase):
         execute.assert_not_called()
         self.assertEqual(self.store.get_incident(self.iid)["status"], "failed")
         self.assertTrue(self.store._conn().execute("SELECT 1 FROM maintenance_breakers WHERE scope='group-a'").fetchone())
+
+    def test_execution_counters_are_not_action_controls(self):
+        plan = {"diagnosis": "check", "read_only": True, "actions": [{
+            "op": "health.verify", "target": "group-a", "changes": 0, "restarts": 0,
+            "verify": {"kind": "ready", "target": "group-a"},
+        }]}
+        (_, result), chat = self.run_with([json.dumps(plan)])
+        self.assertEqual(result["actions"][0]["changes"], 0)
+        self.assertEqual(result["actions"][0]["restarts"], 0)
+        plan["actions"][0]["command"] = "rm -rf /"
+        with self.assertRaises(PolicyError):
+            self.run_with(lambda *args, **kwargs: json.dumps(plan))
+
+    def test_customer_resource_rejected_by_authoritative_policy(self):
+        with patch("maintenance_policy._platform_resource", return_value=False), \
+                patch("maintenance_planner.llm.chat") as chat:
+            with self.assertRaisesRegex(PolicyError, "outside platform maintenance scope"):
+                investigate(self.store, self.iid)
+        chat.assert_not_called()
 
     def test_budget_insufficient_means_zero_llm_calls(self):
         self.store.set_control("budgets", {"daily_runs": 0})

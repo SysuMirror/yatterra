@@ -11,15 +11,9 @@ interface CardProps extends Omit<HTMLMotionProps<'div'>, 'children'> {
 }
 
 const surfaces: Record<Surface, string> = {
-  1: 'bg-[var(--surface-1)]',
-  2: 'bg-[var(--surface-2)]',
-  3: 'bg-[var(--surface-3)]',
-}
-
-const blurs: Record<Surface, string> = {
-  1: 'backdrop-blur-[var(--blur-md)]',
-  2: 'backdrop-blur-[var(--blur-lg)]',
-  3: 'backdrop-blur-[var(--blur-sm)]',
+  1: 'bg-surface-0 shadow-1',
+  2: 'bg-surface-2',
+  3: 'bg-surface-3',
 }
 
 const paddings = {
@@ -34,22 +28,18 @@ export function Card({
   hover = false,
   padding = 'md',
   className,
-  style,
   children,
   ...props
 }: CardProps) {
   return (
     <motion.div
       className={cn(
-        'rounded-2xl border-[0.5px] border-black/[0.06]',
+        'rounded-md border border-line',
         surfaces[surface],
-        blurs[surface],
         paddings[padding],
-        hover && 'cursor-pointer',
+        hover && 'cursor-pointer hover:bg-surface-2',
         className,
       )}
-      style={{ boxShadow: '0 1px 2px rgba(0,0,0,.04)', ...style }}
-      whileHover={hover ? { y: -2, boxShadow: '0 8px 24px rgba(0,0,0,.10)' } : undefined}
       whileTap={hover ? { scale: 0.985 } : undefined}
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
       {...props}

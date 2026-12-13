@@ -19,7 +19,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { api } from '@/api/client'
-import InfraNav from '@/components/infra/InfraNav'
+import { DatabaseCapacity, CapacityNotice } from '@/components/domain/ServiceCapacity'
 import { useToastStore } from '@/stores/toast'
 import { useAuthStore } from '@/stores/auth'
 import { PUBLIC_HOST } from '@/lib/site'
@@ -236,7 +236,6 @@ export default function InfraDatabases() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="list"
         header={
@@ -305,6 +304,12 @@ export default function InfraDatabases() {
           )}
         </div>
       )}
+
+      <section>
+        <SectionHeader title="服务资源与存储" meta="每 30 秒刷新" />
+        <CapacityNotice />
+        <DatabaseCapacity />
+      </section>
 
       {/* Service Status */}
       <div data-onboarding-target="db-status" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">

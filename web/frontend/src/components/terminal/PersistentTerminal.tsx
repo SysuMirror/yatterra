@@ -3,6 +3,7 @@ import { Loader2, RotateCw } from 'lucide-react'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
 import { terminalClient, type BusyInfo, type TerminalSocket } from './terminalClient'
 import { useEditorPrefsStore } from '@/stores/editorPrefs'
+import { decodeOsc52 } from './terminalClipboard'
 
 export interface PersistentTerminalHandle {
   fit: () => void
@@ -30,9 +31,33 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const [nonce, setNonce] = useState(0)
     const [status, setStatus] = useState<'connecting' | 'open' | 'readonly' | 'closed' | 'error'>('connecting')
     const [error, setError] = useState('')
+    const [hasSelection, setHasSelection] = useState(false)
+    const [clipboardRetry, setClipboardRetry] = useState<string | null>(null)
+    const [clipboardMessage, setClipboardMessage] = useState('')
+    const clipboardWritable = useRef(false)
     const callbacks = useRef({ onBusy, onStatus })
     callbacks.current = { onBusy, onStatus }
     const attachedOnce = useRef(false)
+
+    const copyText = async (text: string, fromApp: boolean) => {
+      if (!text) return
+      setClipboardMessage('')
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable')
+        await navigator.clipboard.writeText(text)
+        setClipboardRetry(null)
+        setClipboardMessage('已复制')
+      } catch {
+        // Background OSC52 writes can be blocked by browser user-activation
+        // rules. Keep the text so an explicit click can retry reliably.
+        if (fromApp) setClipboardRetry(text)
+        else setClipboardMessage('复制失败，请允许剪贴板权限')
+      }
+    }
+    const copySelection = () => {
+      const text = termRef.current?.getSelection()
+      if (text) void copyText(text, false)
+    }
 
     useImperativeHandle(ref, () => ({
       fit: () => fitRef.current(),
@@ -46,6 +71,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let socket: TerminalSocket | null = null
       let term: any = null
       let observer: ResizeObserver | null = null
+      let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
       setStatus('connecting'); setError(''); callbacks.current.onBusy(null)
 
@@ -72,6 +98,14 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           const fit = new FitAddon()
           term.loadAddon(fit); term.open(hostRef.current); termRef.current = term
+          // xterm's parser buffers OSC sequences across writes and handles
+          // both BEL and ST terminators, including sequences split by sockets.
+          oscHandler = term.parser.registerOscHandler(52, (data: string) => {
+            const text = decodeOsc52(data)
+            if (text && clipboardWritable.current) void copyText(text, true)
+            return true
+          })
+          term.onSelectionChange(() => setHasSelection(Boolean(term.getSelection())))
           fitRef.current = () => {
             if (disposed || !term) return
             try { fit.fit() } catch { return }
@@ -95,6 +129,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             // The server decides whether this connection owns the writer lease.
             // Observers keep live output and scrolling but never send input.
             const readOnly = msg.read_only === true
+            clipboardWritable.current = !readOnly
             term.options.disableStdin = readOnly
             setStatus(readOnly ? 'readonly' : 'open')
             callbacks.current.onBusy(null)
@@ -127,10 +162,12 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (state === 'readonly') {
               // A takeover evicted this attachment: restore display but never input.
               term.options.disableStdin = true
+              clipboardWritable.current = false
               setStatus('readonly')
             }
             if (state === 'detached') {
               term.options.disableStdin = true
+              clipboardWritable.current = false
               setStatus('closed')
             }
             if (state === 'gone' || state === 'lost' || state === 'closed') setStatus('closed')
@@ -171,6 +208,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       })()
       return () => {
         disposed = true
+        clipboardWritable.current = false
+        oscHandler?.dispose()
         observer?.disconnect()
         if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
         try { socket?.close() } catch { /* ignore */ }
@@ -190,10 +229,15 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
 
     return <div className="relative h-full min-h-0 w-full bg-[#1d1d1f]">
       <div ref={hostRef} className="absolute inset-0 p-2" onPointerDown={() => termRef.current?.focus()} />
+      <div className="absolute right-3 top-2 z-10 flex items-center gap-2">
+        {clipboardMessage && <span className="rounded bg-black/60 px-2 py-1 text-[11px] text-white/60">{clipboardMessage}</span>}
+        {hasSelection && <button onClick={copySelection} className="rounded bg-black/60 px-2 py-1 text-[11px] text-white/70 hover:bg-black/80 hover:text-white">复制选中内容</button>}
+        {clipboardRetry && <button onClick={() => void copyText(clipboardRetry, false)} className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400">点击复制到浏览器</button>}
+      </div>
       {status === 'connecting' && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-[#1d1d1f] text-xs text-white/60">
         <Loader2 size={15} className="animate-spin" />正在恢复终端…
       </div>}
-      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-[11px] text-amber-300">只读</div>}
+      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-10 rounded bg-black/60 px-2 py-1 text-[11px] text-amber-300">只读</div>}
       {status === 'error' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#1d1d1f] px-6 text-center text-sm text-white/70">
         <span className="whitespace-pre-wrap break-words">{error || '连接失败'}</span>
         <button onClick={() => setNonce((n) => n + 1)} className="flex items-center gap-2 rounded bg-white/10 px-3 py-2 hover:bg-white/15">

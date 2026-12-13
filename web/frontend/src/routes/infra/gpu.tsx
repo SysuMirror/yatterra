@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { StatusBanner } from '@/components/ui/Banner'
 import { Link, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import InfraNav from '@/components/infra/InfraNav'
 import { archLabel, fleetCards } from '@/lib/fleetMachines'
 import { acceleratorSeries, attributionForCard, type PodReport } from '@/lib/acceleratorSeries'
 import { Select } from '@/components/ui/Select'
@@ -154,7 +153,6 @@ export default function InfraGpu() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="hub-right"
         header={

@@ -13,6 +13,7 @@ import siteconf
 import host_health, remote_hosts, metrics
 import cgroup_stats
 import kvcache
+import platform_capacity
 import gpu_stats
 import minio_svc as minio_mod
 import db_svc as db_mod
@@ -30,6 +31,13 @@ infra_bp = Blueprint("api_infra", __name__, url_prefix="/api/infra")
 import fleet_monitor as _fleet
 import time as _time
 import math as _math
+
+
+@infra_bp.route("/platform-capacity", methods=["GET"])
+@require_auth("infra.host.view")
+def infra_platform_capacity():
+    """Bounded, cached read-only platform capacity snapshot."""
+    return jsonify(platform_capacity.snapshot())
 
 
 @infra_bp.route("/fleet", methods=["GET"])

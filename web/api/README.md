@@ -11,7 +11,7 @@ Flask Blueprint 集合，按资源分文件。全部由 `api/__init__.py` 的
 | `_auth.py` | — | `require_auth(perm)` / `require_pod(level)` 装饰器（**所有鉴权的唯一来源**） |
 | `auth.py` | `/api/auth` | 登录/登出/游客/OAuth/`me`/`csrf` |
 | `pods.py` | `/api/pods` | Pod CRUD、生命周期、改名、换节点、指标、日志、文件、凭证、成员、部署 |
-| `infra.py` | `/api/infra` | 主机/GPU/指标/存储/数据库/反代；含 **Pod 级子域名自助** 路由 |
+| `infra.py` | `/api/infra` | 主机/GPU/指标/存储/数据库/反代；含 **Pod 级子域名自助** 路由。`GET /maintenance` 对所有登录用户公开即将进行的驱动重启 |
 | `agents.py` | `/api/agents` | Agent 列表/更新/运行/SSE 流/会话 |
 | `ai.py` | `/api/ai` | 对话、分析、视觉、洞察、知识库 |
 | `llm.py` | `/api/llm` | LLM 提供方与用量 |
@@ -63,4 +63,7 @@ def y(name): ...
 |---|---|---|
 | POST | `/api/pods/<name>/rename` | body `{"name":"<new>"}`。命名规则与创建相同。成功后页面地址是 `/pods/<new>` |
 | GET | `/api/pods/<name>/migrate-mode?node=` | 返回 `{ok, mode}`。`shared`：目标已有同一份目录，只改调度。`copy`：需要停机并拷贝 home |
-| POST | `/api/pods/<name>/migrate` | body `{"node":"<节点名>","exclude_weights":true}`。`auto` 不是合法目标。已分配 GPU 时，目标节点的卡必须覆盖这些编号，否则先改 GPU 分配。`exclude_weights` 默认 true，不传常见权重扩展名。这不是部署页里训练任务换 GPU 卡 |
+| POST | `/api/pods/<name>/migrate` | body `{"node":"<节点名>","exclude_weights":true}`。立刻返回 `job_id`，用 `GET /api/pods/migrate-jobs/<id>/stream` 看进度。`auto` 不是合法目标。已分配 GPU 时，目标节点的卡必须覆盖这些编号。`exclude_weights` 默认 true。这不是部署页里训练任务换 GPU 卡 |
+| GET | `/api/pods/<name>/placement` | 节点、/data 镜像大小、以及可自动修复的偏差 |
+| POST | `/api/pods/<name>/placement-repair` | 安全修复：在线扩 /data、补挂载、删除换节点残留。不重启、不换节点 |
+| POST | `/api/pods/<name>/placement-align` | 按记录的 CPU / 内存重写 Deployment 并重启 |

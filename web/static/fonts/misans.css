@@ -1,0 +1,109 @@
+/* MiSans — Xiaomi HyperOS system font (https://hyperos.mi.com/font/)
+   Three families cover the UI: MiSans (Simplified Han + Latin fallback),
+   MiSans TC (Traditional Han), MiSans Latin (pure Latin, much lighter).
+   Weight ladder mirrors the old Inter setup (400/500/600/700). */
+@font-face {
+  font-family: 'MiSans';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./MiSans-Light.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./MiSans-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./MiSans-Medium.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./MiSans-Semibold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./MiSans-Bold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans TC';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./MisansTC-Light.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans TC';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./MisansTC-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans TC';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./MisansTC-Medium.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans TC';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./MisansTC-Semibold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans TC';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./MisansTC-Bold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./MiSansLatin-Light.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./MiSansLatin-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./MiSansLatin-Medium.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./MiSansLatin-Semibold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./MiSansLatin-Bold.woff2') format('woff2');
+}

@@ -10,21 +10,12 @@ interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 }
 
 const variants: Record<Variant, string> = {
-  default: 'bg-black/[0.045] text-ink-2',
-  ok: 'bg-ok/10 text-[#1a7f37]',
-  warn: 'bg-warn/12 text-[#9a6700]',
-  bad: 'bg-bad/10 text-[#cf222e]',
-  accent: 'bg-accent/10 text-accent-dark',
-  muted: 'bg-black/[0.03] text-muted',
-}
-
-const dotColors: Record<Variant, string> = {
-  default: 'bg-ink-2',
-  ok: 'bg-[#1a7f37]',
-  warn: 'bg-warn',
-  bad: 'bg-bad',
-  accent: 'bg-accent',
-  muted: 'bg-muted',
+  default: 'bg-surface-2 text-ink-2',
+  ok: 'bg-ok-bg text-ok',
+  warn: 'bg-warn-bg text-warn',
+  bad: 'bg-bad-bg text-bad',
+  accent: 'bg-surface-2 text-ink-2', // accent 装饰已收权, API 兼容映射为 default
+  muted: 'bg-surface-2 text-muted',
 }
 
 export function Badge({ variant = 'default', dot, children, className, ...rest }: BadgeProps) {
@@ -32,12 +23,12 @@ export function Badge({ variant = 'default', dot, children, className, ...rest }
     <span
       {...rest}
       className={cn(
-        'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium tnum',
+        'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xs text-xs font-medium tnum',
         variants[variant],
         className,
       )}
     >
-      {dot && <span className={cn('w-1.5 h-1.5 rounded-full flex-shrink-0', dotColors[variant])} />}
+      {dot && <span className="status-dot" aria-hidden />}
       {children}
     </span>
   )

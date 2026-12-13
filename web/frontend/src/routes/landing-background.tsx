@@ -3,10 +3,7 @@ import { useEffect, useRef } from 'react'
 type Particle = { x: number; y: number; vx: number; vy: number; r: number; tone: number }
 
 const TONES = [
-  { r: 154, g: 235, b: 210 }, // mint
-  { r: 138, g: 180, b: 236 }, // blue
-  { r: 196, g: 181, b: 253 }, // violet
-  { r: 246, g: 200, b: 137 }, // amber
+  { r: 228, g: 228, b: 231 },
 ]
 
 /**
@@ -119,30 +116,12 @@ export function LandingBackground({ paused }: { paused: boolean }) {
           const dy = a.y - b.y
           const dist2 = dx * dx + dy * dy
           if (dist2 > LINK2) continue
-          const alpha = (1 - Math.sqrt(dist2) / 118) * 0.13
-          ctx.strokeStyle = `rgba(157, 235, 255, ${alpha.toFixed(3)})`
+          const alpha = (1 - Math.sqrt(dist2) / 118) * 0.045
+          ctx.strokeStyle = `rgba(228, 228, 231, ${alpha.toFixed(3)})`
           ctx.lineWidth = 0.7
           ctx.beginPath()
           ctx.moveTo(a.x, a.y)
           ctx.lineTo(b.x, b.y)
-          ctx.stroke()
-        }
-      }
-
-      // cursor links
-      if (pointer.active && fine) {
-        const REACH2 = 170 * 170
-        for (const p of particles) {
-          const dx = p.x - pointer.x
-          const dy = p.y - pointer.y
-          const dist2 = dx * dx + dy * dy
-          if (dist2 > REACH2) continue
-          const alpha = (1 - Math.sqrt(dist2) / 170) * 0.3
-          ctx.strokeStyle = `rgba(157, 235, 255, ${alpha.toFixed(3)})`
-          ctx.lineWidth = 0.8
-          ctx.beginPath()
-          ctx.moveTo(pointer.x, pointer.y)
-          ctx.lineTo(p.x, p.y)
           ctx.stroke()
         }
       }
@@ -154,7 +133,7 @@ export function LandingBackground({ paused }: { paused: boolean }) {
         const dx = p.x - pointer.x
         const dy = p.y - pointer.y
         const near = pointer.active && fine && dx * dx + dy * dy < NEAR2
-        ctx.fillStyle = `rgba(${tone.r}, ${tone.g}, ${tone.b}, ${near ? 0.85 : 0.42})`
+        ctx.fillStyle = `rgba(${tone.r}, ${tone.g}, ${tone.b}, ${near ? 0.45 : 0.22})`
         ctx.beginPath()
         ctx.arc(p.x, p.y, near ? p.r + 0.5 : p.r, 0, Math.PI * 2)
         ctx.fill()
@@ -165,20 +144,8 @@ export function LandingBackground({ paused }: { paused: boolean }) {
       if (!running) return
       const delta = Math.min((now - last) / 16.7, 3)
       last = now
-      const REACH2 = 170 * 170
       const MAX2 = 0.55 * 0.55
       for (const p of particles) {
-        if (pointer.active && fine) {
-          const dx = pointer.x - p.x
-          const dy = pointer.y - p.y
-          const dist2 = dx * dx + dy * dy
-          if (dist2 < REACH2 && dist2 > 1) {
-            const distance = Math.sqrt(dist2)
-            const force = (1 - distance / 170) * 0.014
-            p.vx += (dx / distance) * force
-            p.vy += (dy / distance) * force
-          }
-        }
         p.vx *= 0.992
         p.vy *= 0.992
         const speed2 = p.vx * p.vx + p.vy * p.vy

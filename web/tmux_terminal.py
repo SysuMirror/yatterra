@@ -4,6 +4,7 @@ User-controlled values are positional parameters to a fixed shell script,
 never interpolated into shell source.  Commands without a PTY use the existing
 groups.kubectl; attachment uses Popen with stdin/stdout connected to a PTY.
 """
+import codecs
 import os
 import pty
 import re
@@ -93,6 +94,7 @@ class TmuxBackend:
         # sh -c receives the socket and name as $1/$2; even malicious values
         # cannot become shell grammar.  exec avoids an extra shell in the chain.
         args += [name, "--", "env", "TERM=xterm-256color", "COLORTERM=truecolor",
+                 "LANG=C.UTF-8", "LC_ALL=C.UTF-8",
                  "sh", "-c", script, "yt-tmux", row["socket_key"], row["tmux_name"], *params]
         return args
 
@@ -102,15 +104,46 @@ class TmuxBackend:
             "cap": "exec runuser -u cloud -- tmux -V",
             "has": "exec runuser -u cloud -- tmux -S \"$1\" has-session -t \"$2\"",
             "list": "exec runuser -u cloud -- tmux -S \"$1\" list-sessions -F \"#{session_id}\t#{session_name}\t#{session_created}\t#{session_attached}\"",
-            "new": "exec runuser -u cloud -- tmux -S \"$1\" new-session -d -s \"$2\" -c /home/cloud -x 80 -y 24",
+            "new": "exec runuser -u cloud -- sh -c '"
+                "tmux -S \"$1\" new-session -d -s \"$2\" -c /home/cloud -x 80 -y 24 -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 && "
+                "tmux -S \"$1\" set-option -t \"$2\" status off' yt-new \"$1\" \"$2\"",
+            "configure": "exec runuser -u cloud -- sh -c '"
+                "tmux -S \"$1\" set-option -t \"$2\" status off; "
+                "tmux -S \"$1\" set-option -t \"$2\" focus-events on; "
+                "tmux -S \"$1\" set-option -t \"$2\" extended-keys on; "
+                "tmux -S \"$1\" set-option -t \"$2\" base-index 1; "
+                "tmux -S \"$1\" set-option -t \"$2\" mouse off; "
+                "tmux -S \"$1\" set-option -t \"$2\" automatic-rename off; "
+                "tmux -S \"$1\" set-option -t \"$2\" visual-bell off; "
+                "tmux -S \"$1\" set-option -t \"$2\" remain-on-exit off; "
+                "tmux -S \"$1\" set-option -w -t \"$2\" history-limit 10000; "
+                "tmux -S \"$1\" set-option -w -t \"$2\" pane-base-index 1; "
+                "tmux -S \"$1\" set-option -t \"$2\" set-clipboard on; "
+                "tmux -S \"$1\" set-option -t \"$2\" allow-passthrough on' yt-configure \"$1\" \"$2\"",
+            "hide_status": "exec runuser -u cloud -- tmux -S \"$1\" set-option -t \"$2\" status off",
             "rename": "exec runuser -u cloud -- tmux -S \"$1\" rename-session -t \"$2\" \"$3\"",
             "kill": "exec runuser -u cloud -- tmux -S \"$1\" kill-session -t \"$2\"",
-            "capture": "exec runuser -u cloud -- tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"",
-            "attach": "exec runuser -u cloud -- tmux -S \"$1\" attach-session -t \"$2\"",
+            # Capture screen geometry and both screen buffers.  A plain text
+            # capture cannot restore fullscreen TUIs: they rely on absolute
+            # cursor positioning and the alternate screen, not sequential text.
+            "capture": "exec runuser -u cloud -- sh -c '"
+                "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\\t#{cursor_y}\\t#{alternate_on}\\t#{pane_height}\") || exit $?; "
+                "printf \"%s\\n\" \"$geometry\"; "
+                "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
+                "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
+                "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"' yt-screen \"$1\" \"$2\"",
+            "attach": "exec runuser -u cloud -- sh -c '"
+                "tmux -S \"$1\" set-option -t \"$2\" status off && "
+                "exec tmux -S \"$1\" attach-session -t \"$2\"' yt-attach \"$1\" \"$2\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
         }
-        # _argv supplies the socket as $1; prefix it with the fixed directory.
-        if command != "ensure" and command != "cap":
+        # Nested sh -c scripts have their own $1/$2.  Expand the path only
+        # in the outer positional arguments, never inside the inner script.
+        nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen", "attach": "yt-attach"}
+        if command in nested:
+            marker = nested[command] + ' "$1" "$2"'
+            scripts[command] = scripts[command].replace(marker, nested[command] + ' "' + TMUX_DIR + '/$1" "$2"')
+        elif command != "ensure" and command != "cap":
             scripts[command] = scripts[command].replace('"$1"', '"' + TMUX_DIR + '/$1"')
         return self._argv(pod, row, scripts[command], *params)
 
@@ -210,7 +243,11 @@ class TmuxBackend:
         self.ensure_capability(pod)
 
     def kill(self, pod, row):
-        self._remote(pod, row, "kill")
+        result = self._remote(pod, row, "kill")
+        # Deleting an already-gone session is idempotent: the UI must still be
+        # able to remove its stale registry row and tab.
+        if result.returncode and "can't find session" not in (result.stderr or ""):
+            raise TerminalError("KILL_FAILED", "结束 tmux 会话失败", 502)
 
     def snapshot(self, pod, row):
         r = self._remote(pod, row, "capture", timeout=10)
@@ -219,8 +256,45 @@ class TmuxBackend:
         text = r.stdout
         # Hard cap even if a malicious/broken pane emits unbounded output.
         raw = text.encode("utf-8", "replace")[-256 * 1024:]
-        lines = raw.splitlines()[-2000:]
-        return (b"\n".join(lines) + (b"\n" if lines else b"")).decode("utf-8", "replace")
+        # Drop an incomplete character at either truncation boundary instead
+        # of turning a packet/capture limit into a visible replacement glyph.
+        while raw and raw[0] & 0xC0 == 0x80:
+            raw = raw[1:]
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        raw = decoder.decode(raw, final=False).encode("utf-8")
+        parts = raw.split(b"\n", 1)
+        header, payload = parts if len(parts) == 2 else (b"", b"")
+        try:
+            if b"\x1e" not in payload:
+                raise ValueError("legacy capture")
+            x, y, alt, height = map(int, header.split())
+            screen, history = payload.split(b"\x1e", 1)
+        except (ValueError, TypeError):
+            # Compatibility with an older tmux/transport: still prefer a
+            # bounded readable screen over failing the entire attachment.
+            screen = raw
+            history = b""
+            x = y = 0
+            alt = height = 0
+        screen_lines = screen.splitlines()[-300:]
+        if height > 0 and not alt and history:
+            history = b"\n".join(history.splitlines()[:-height])
+        history_lines = history.splitlines()[-2000:]
+        if alt:
+            history_lines = []
+        out = bytearray(b"\x1b[?1049l")
+        if alt:
+            out += b"\x1b[?1049h"
+        if history_lines:
+            out += b"\n".join(history_lines[-2000:]) + b"\n"
+        # Absolute positioning avoids scrolling/line-wrapping differences for
+        # wide glyphs, box drawing and fullscreen TUIs.  EL clears stale cells.
+        for index, line in enumerate(screen_lines):
+            out += f"\x1b[{index + 1};1H".encode() + line + b"\x1b[K"
+        out += f"\x1b[{y + 1};{x + 1}H".encode()
+        capped = bytes(out[-256 * 1024:])
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        return decoder.decode(capped, final=False)
 
     def resize(self, pod, row, cols, rows):
         self._remote(pod, row, "resize", str(cols), str(rows), timeout=5)
@@ -229,6 +303,12 @@ class TmuxBackend:
         """Return (master_fd, Popen).  The caller owns both and must close/kill
         only the attachment process, never the tmux server/session."""
         _check_row(row)
+        # Best-effort per-session policy; older tmux versions may not support
+        # every option, but that must never prevent attachment.
+        try:
+            self._remote(pod, row, "configure", timeout=5)
+        except TerminalError:
+            pass
         master, slave = pty.openpty()
         try:
             import fcntl, struct, termios

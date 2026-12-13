@@ -33,8 +33,8 @@ class CallerTests(unittest.TestCase):
             conn.execute("CREATE TABLE scan_finding(fingerprint TEXT,title TEXT,severity TEXT,status TEXT,last_seen REAL,scope TEXT,snippet TEXT)")
             conn.execute("INSERT INTO scan_finding VALUES('f','finding','warning','open',1,'pod','secret')")
         reader = ReaderStore()
-        self.assertEqual(maintenance_ingest.ingest_scan(reader, path), 1)
-        self.assertNotIn("snippet", reader.observation["evidence"])
+        self.assertEqual(maintenance_ingest.ingest_scan(reader, path), 0)
+        self.assertFalse(hasattr(reader, "observation"))
 
     def test_pwa_adapter_uses_sqlite_source_rows(self):
         path = os.path.join(self.tmp.name, "pwa.db")
@@ -88,8 +88,8 @@ class CallerTests(unittest.TestCase):
         with patch.object(maintenance_ingest.runtime_db, "backend", runtime.backend), \
              patch.object(maintenance_ingest.runtime_db, "table", runtime.table), \
              patch.object(maintenance_ingest.runtime_db, "connect", runtime.connect):
-            self.assertEqual(maintenance_ingest.ingest_scan(reader, "/missing/scan.db"), 1)
-        self.assertTrue(reader.observation["resolved"])
+            self.assertEqual(maintenance_ingest.ingest_scan(reader, "/missing/scan.db"), 0)
+        self.assertFalse(hasattr(reader, "observation"))
 
     def test_learning_queries_do_not_require_new_store_api(self):
         iid = self.store.ingest(source="test", source_key="1", fingerprint="f",

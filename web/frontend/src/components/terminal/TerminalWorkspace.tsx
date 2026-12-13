@@ -50,7 +50,12 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       if (creating) return
       setCreating(true)
       try {
-        const s = await store.create(pod, scope, `${scope === 'shared' ? 'Shared' : 'Terminal'} ${sessions.filter((x) => x.scope === scope).length + 1}`)
+        const prefix = scope === 'shared' ? 'Shared' : 'Terminal'
+        const used = new Set(sessions.filter((x) => x.scope === scope)
+          .map((x) => /^(\d+)$/.exec(x.name.slice(prefix.length + 1))?.[1]))
+        let number = 1
+        while (used.has(String(number))) number++
+        const s = await store.create(pod, scope, `${prefix} ${number}`)
         store.select(pod, s.id); setTakeOver(false); setBusy(null)
       } catch (e: any) { toast({ type: 'error', message: e?.message || '创建失败' }) }
       finally { setCreating(false) }
@@ -72,7 +77,12 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       } catch (e: any) { toast({ type: 'error', message: e?.message || '转移失败' }) }
     }
     const kill = async (id: string) => {
-      try { await store.kill(pod, id); toast({ type: 'success', message: '会话已结束' }) }
+      try {
+        await store.kill(pod, id)
+        store.closeView(id)
+        await store.load(pod, true)
+        toast({ type: 'success', message: '会话已删除' })
+      }
       catch (e: any) { toast({ type: 'error', message: e?.message || '结束失败' }) }
     }
     const status = useCallback((state: string, writer: string | null) => {

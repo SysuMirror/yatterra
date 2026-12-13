@@ -20,7 +20,6 @@ import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { api } from '@/api/client'
 import { formatBytes } from '@/lib/format'
-import InfraNav from '@/components/infra/InfraNav'
 import { archLabel, fleetCards } from '@/lib/fleetMachines'
 import { machineVitals } from '@/lib/machineVitals'
 import { hostHistorySeries } from '@/lib/hostCharts'
@@ -97,8 +96,7 @@ export default function InfraHost() {
   if (tab === 'fleet') {
     return (
       <>
-        <InfraNav />
-        <FleetCompare />
+          <FleetCompare />
       </>
     )
   }
@@ -110,8 +108,7 @@ export default function InfraHost() {
     const loadBadge = (value: number | null) => value == null ? '—' : value.toFixed(2)
     return (
       <>
-        <InfraNav />
-        <PageShell
+          <PageShell
           archetype="detail"
           header={
             <PageHeader title={picked.name || picked.id} description={`${archLabel(picked.hardware?.arch)} · ${picked.hardware?.cpu_model || '处理器未上报'} · ${picked.hardware?.product || '机型未上报'}`} doc={{ section: 'infra', item: 0, label: '主机监控文档' }} />
@@ -194,7 +191,6 @@ export default function InfraHost() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="detail"
         header={

@@ -20,6 +20,17 @@ class PodwatchIngestTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_security_scan_is_not_ops_scope(self):
+        self.assertEqual(maintenance_ingest.ingest_scan(self.store), 0)
+        self.assertEqual(self.store.list_incidents(), [])
+
+    def test_customer_service_health_is_ops_scope_but_security_is_not(self):
+        self.profile({"findings": [self.finding(category="security")]}, "customer.json")
+        self.assertEqual(maintenance_ingest.ingest_podwatch(self.store, self.root), 0)
+        self.profile({"findings": [self.finding()]}, "customer.json")
+        self.assertEqual(maintenance_ingest.ingest_podwatch(self.store, self.root), 1)
+        self.assertEqual(self.store.list_incidents()[0]["resource"], "customer")
+
     def profile(self, doc, name="pod-a.json"):
         with open(os.path.join(self.root, "profiles", name), "w") as f:
             json.dump(doc, f)

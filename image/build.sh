@@ -155,6 +155,9 @@ export MODULEPATH=/shared/modules/Core:/shared/modules${MODULEPATH:+:$MODULEPATH
 [ -r /etc/profile.d/lmod.sh ] && . /etc/profile.d/lmod.sh
 # NB: lmod.sh sorts alphabetically after this file, so source it here explicitly;
 #     if /shared is absent module stays defined and `module avail` is just empty.
+# Default modules (claude) live on the shared disk so they can change without
+# rebuilding this image. No-op when /shared is missing.
+[ -r /shared/scripts/default-modules.sh ] && . /shared/scripts/default-modules.sh
 MOD
 sudo chmod 0644 "$ROOTFS/etc/profile.d/00-yatterra-modules.sh"
 echo '[ -r /etc/profile.d/00-yatterra-modules.sh ] && . /etc/profile.d/00-yatterra-modules.sh' \

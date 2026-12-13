@@ -19,7 +19,26 @@ target 是 Pod/组/harness 名称，不是命令。不得输出 shell、路径�
 优先最小可逆动作；每个变更必须给出功能性 verify。http verify 使用 kind=http,url=...,expect=200；
 ready 使用 kind=ready,target=...；quiet 使用 kind=quiet,target=...,seconds=120。
 harness 动作还需 harness={name,nodes,edges}，节点 {id,agent,goal}，边 {from,to}，不能有环。
-没有足够证据时返回 read_only=true 且 actions 仅含 health.verify。只输出 JSON，不要 markdown。"""
+没有足够证据时返回 read_only=true 且 actions 仅含 health.verify。只输出 JSON，不要 markdown。
+actions 每项只允许 op,target,rollback,verify,harness,service,risk,cost,artifact_id,deploy_id 字段；
+不要输出 usage、changes、restarts 等执行统计，它们由执行器填写。"""
+
+
+def _normalize_plan(plan):
+    """Discard execution-stat fields the model sometimes copies from evidence.
+
+    These two keys are descriptive counters, never controls. Only strip them
+    from the top level of actions; every other unknown field is still rejected
+    by validate_plan so arbitrary model-supplied controls cannot pass.
+    """
+    if isinstance(plan, dict) and isinstance(plan.get("actions"), list):
+        for action in plan["actions"]:
+            if isinstance(action, dict):
+                action.pop("changes", None)
+                action.pop("restarts", None)
+    return plan
+
+
 SECRET = re.compile(r"(?i)(api[_-]?key|authorization|bearer|password|passwd|secret|token|private[_-]?key)\s*[:=]\s*[^\s,;]+")
 
 
@@ -114,6 +133,9 @@ def investigate(store, incident_id, run_id=None):
     incident = store.get_incident(incident_id)
     if not incident:
         raise ValueError("incident not found")
+    from maintenance_policy import _platform_resource
+    if not _platform_resource(incident["resource"]):
+        raise PolicyError("incident is outside platform maintenance scope")
     # Both possible model calls must be covered atomically before any access.
     ok, reason = store.reserve(incident_id, runs=2, cost=2 * ESTIMATED_LLM_COST)
     if not ok:
@@ -135,7 +157,8 @@ def investigate(store, incident_id, run_id=None):
                     messages.append({"role": "user", "content": "Your previous response failed strict validation: " + error + ". Return only a corrected JSON object."})
                 calls += 1
                 raw = llm.chat(messages, system=SYSTEM, max_tokens=3000, caller="maintenance")
-                plan = validate_plan(parse_json(raw), validate_harness, incident=incident)
+                plan = _normalize_plan(parse_json(raw))
+                plan = validate_plan(plan, validate_harness, incident=incident)
                 # Public usage carries token counts, not dollars. Record the
                 # estimate explicitly whenever a monetary usage is unavailable.
                 actual = usage.get("cost") if isinstance(usage, dict) else None

@@ -130,6 +130,8 @@ metadata:
     app: mysql
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: mysql
@@ -150,8 +152,26 @@ spec:
             secretKeyRef:
               name: db-creds
               key: MYSQL_ROOT_PASSWORD
+        resources:
+          requests:
+            memory: "512Mi"
+          limits:
+            memory: "1Gi"
         ports:
         - containerPort: 3306
+        startupProbe:
+          tcpSocket:
+            port: 3306
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 36
+        livenessProbe:
+          tcpSocket:
+            port: 3306
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         readinessProbe:
           exec:
             command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p$MYSQL_ROOT_PASSWORD --silent"]
@@ -189,6 +209,8 @@ metadata:
     app: redis
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: redis
@@ -203,18 +225,30 @@ spec:
       - name: redis
         image: {REDIS_IMAGE}
         imagePullPolicy: IfNotPresent
-        command: ["redis-server", "--aclfile", "/data/users.acl"]
+        command: ["redis-server", "--aclfile", "/data/users.acl", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
         env:
         - name: REDIS_PASSWORD
           valueFrom:
             secretKeyRef:
               name: db-creds
               key: REDIS_PASSWORD
+        resources:
+          requests:
+            memory: "64Mi"
+          limits:
+            memory: "512Mi"
         ports:
         - containerPort: 6379
+        livenessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 20
+          periodSeconds: 10
+          timeoutSeconds: 4
+          failureThreshold: 3
         readinessProbe:
           exec:
-            command: ["sh", "-c", "redis-cli -a $REDIS_PASSWORD ping | grep -q PONG"]
+            command: ["sh", "-c", 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli "$@"', "redis-cli", "ping"]
           initialDelaySeconds: 5
           periodSeconds: 10
           timeoutSeconds: 4
@@ -249,6 +283,8 @@ metadata:
     app: qdrant
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: qdrant
@@ -269,9 +305,21 @@ spec:
             secretKeyRef:
               name: db-creds
               key: QDRANT_API_KEY
+        resources:
+          requests:
+            memory: "512Mi"
+          limits:
+            memory: "2Gi"
         ports:
         - containerPort: 6333
         - containerPort: 6334
+        livenessProbe:
+          tcpSocket:
+            port: 6333
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         readinessProbe:
           httpGet:
             path: /healthz
@@ -314,6 +362,8 @@ metadata:
     app: postgres
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: postgres
@@ -336,8 +386,20 @@ spec:
               key: POSTGRES_PASSWORD
         - name: PGDATA
           value: /var/lib/postgresql/data/pgdata
+        resources:
+          requests:
+            memory: "256Mi"
+          limits:
+            memory: "1Gi"
         ports:
         - containerPort: 5432
+        livenessProbe:
+          tcpSocket:
+            port: 5432
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         readinessProbe:
           exec:
             command: ["sh", "-c", "pg_isready -U postgres -h 127.0.0.1"]
@@ -457,7 +519,7 @@ def _mysql_exec(sql, timeout=30):
     # sql goes to stdin; root password is read from the pod's env, not argv
     r = subprocess.run(
         ["kubectl", "-n", NS, "exec", "-i", "deploy/mysql", "--",
-         "sh", "-c", "mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\""],
+         "sh", "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'],
         input=sql, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"mysql exec failed: {(r.stderr or r.stdout).strip()}")
@@ -478,9 +540,10 @@ def _pg_exec(sql, timeout=30):
 
 # --- redis helpers ---
 def _redis_exec(*args, timeout=20):
-    c = _ensure_conf()
+    # Authenticate from the pod environment; never put the secret in argv/logs.
     cmd = ["kubectl", "-n", NS, "exec", "-i", "deploy/redis", "--",
-           "redis-cli", "-a", c["redis_password"]] + list(args)
+           "sh", "-c", 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli "$@"',
+           "redis-cli"] + list(args)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"redis exec failed: {(r.stderr or r.stdout).strip()}")

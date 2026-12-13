@@ -22,7 +22,7 @@ export function Tooltip({ content, children, side = 'top' }: TooltipProps) {
       <AnimatePresence>
         {show && (
           <motion.div
-            className={`absolute left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-md text-xs font-medium text-white bg-ink/80 whitespace-nowrap pointer-events-none z-[var(--z-popover)] ${side === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'}`}
+            className={`absolute left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-xs text-xs font-medium text-white bg-ink/80 whitespace-nowrap pointer-events-none z-[var(--z-popover)] ${side === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'}`}
             initial={{ opacity: 0, y: side === 'top' ? 4 : -4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: side === 'top' ? 4 : -4 }}

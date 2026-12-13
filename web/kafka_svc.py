@@ -49,6 +49,8 @@ metadata:
     app: {KAFKA_SERVICE_NAME}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: {KAFKA_SERVICE_NAME}
@@ -92,6 +94,13 @@ spec:
           value: "true"
         ports:
         - containerPort: {KAFKA_PORT}
+        livenessProbe:
+          tcpSocket:
+            port: {KAFKA_PORT}
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         readinessProbe:
           exec:
             command:

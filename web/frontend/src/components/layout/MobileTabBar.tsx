@@ -95,13 +95,13 @@ function TabButton({
         size={20}
         className={cn(
           'relative z-10 transition-colors duration-150',
-          active ? 'text-accent' : 'text-muted',
+          active ? 'text-accent-link' : 'text-muted',
         )}
       />
       <span
         className={cn(
           'text-[10px] mt-0.5 relative z-10 transition-colors duration-150',
-          active ? 'text-accent font-medium' : 'text-muted',
+          active ? 'text-accent-link font-medium' : 'text-muted',
         )}
       >
         {label}

@@ -97,6 +97,8 @@ metadata:
     app: minio
 spec:
   replicas: 1
+  strategy:
+    type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
       app: minio
@@ -140,8 +142,26 @@ spec:
             secretKeyRef:
               name: db-creds
               key: REDIS_PASSWORD
+        resources:
+          requests:
+            memory: "256Mi"
+          limits:
+            memory: "2Gi"
         ports:
         - containerPort: {API_PORT}
+        livenessProbe:
+          tcpSocket:
+            port: {API_PORT}
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: {API_PORT}
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
         volumeMounts:
         - name: data
           mountPath: /data

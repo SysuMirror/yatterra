@@ -37,7 +37,7 @@ export default function AppShell() {
 
   return (
     <div className="min-h-screen bg-transparent">
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[var(--z-skip)] focus:rounded-md focus:bg-white focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-ink focus:shadow-2">跳转到主要内容</a>
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[var(--z-skip)] focus:rounded-xs focus:bg-surface-0 focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-ink focus:shadow-2">跳转到主要内容</a>
       <TopBar />
 
       {/* Left-edge swipe zone to open sidebar (mobile only) */}

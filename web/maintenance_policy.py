@@ -67,6 +67,15 @@ def _validate_verification(verify, target, incident):
 
 
 
+def _platform_resource(resource):
+    """Managed groups may receive service-lifecycle maintenance, never code edits."""
+    try:
+        import groups
+        return resource in groups.load_state().get("groups", {}) or resource.startswith("platform:")
+    except Exception:
+        return False
+
+
 class PolicyError(ValueError):
     pass
 
@@ -111,6 +120,8 @@ def validate_plan(plan, harness_validator=None, incident=None):
                 raise PolicyError("invalid deploy_id")
             if verify["kind"] not in ("ready", "http", "file.hash"):
                 raise PolicyError("deploy.rollback requires functional verification")
+        if incident is not None and not _platform_resource(incident.get("resource")):
+            raise PolicyError("incident is outside platform maintenance scope")
         if incident is not None and target != incident.get("resource"):
             raise PolicyError("action target must match incident resource")
         if op == "supervisor.restart":

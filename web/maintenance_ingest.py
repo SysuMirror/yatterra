@@ -6,7 +6,6 @@ import re
 import time
 from contextlib import contextmanager
 
-import scan_svc
 import runtime_db
 
 
@@ -26,24 +25,16 @@ def _fingerprint(source, key):
     return hashlib.sha256(f"{source}|{key}".encode()).hexdigest()[:32]
 
 
+def _in_scope(store, observation):
+    """OPS owns service availability, not customer code or security findings."""
+    if observation.get("source") == "scan":
+        return False  # Security findings belong to the security operations board.
+    return True
+
+
 def ingest_scan(store, path=None):
-    """Import unresolved scan findings; a resolved finding closes its incident."""
-    path = path or scan_svc.DB_PATH
-    if runtime_db.backend("scan") == "sqlite" and not os.path.exists(path):
-        return 0
-    count = 0
-    with _source_rows("scan", "scan_finding", path) as (rows, cols):
-        for row in rows:
-            key = str(row["fingerprint"])
-            resource = str(row["file"] if "file" in cols else row["scope"] if "scope" in cols else "platform")
-            resolved = str(row["status"]).lower() in ("resolved", "fixed", "gone", "false_positive")
-            store.ingest(source="scan", source_key=key, fingerprint=_fingerprint("scan", key),
-                         category="security", resource=resource, summary=str(row["title"])[:500],
-                         severity=str(row["severity"] or "warning"), kind="recovery" if resolved else "finding",
-                         evidence={k: row[k] for k in cols if k not in ("snippet", "detail", "raw", "content", "patch")}, resolved=resolved,
-                         correlation_key=f"security|{key}")
-            count += 1
-    return count
+    """Security findings stay in the security board; OPS does not import them."""
+    return 0
 
 
 def ingest_observation(store, observation):
@@ -51,6 +42,8 @@ def ingest_observation(store, observation):
     required = ("source", "source_key", "fingerprint", "category", "resource", "summary")
     if not isinstance(observation, dict) or any(not isinstance(observation.get(k), str) or not observation[k] for k in required):
         raise ValueError("invalid observation")
+    if not _in_scope(store, observation):
+        return None
     return store.ingest(**{k: observation[k] for k in required},
                         kind=observation.get("kind", "finding"), severity=observation.get("severity", "warning"),
                         evidence=observation.get("evidence", {}), resolved=bool(observation.get("resolved")),
@@ -257,8 +250,10 @@ def ingest_podwatch(store, root=None):
                 continue
             evidence = {"status": "resolved" if resolved else "open", "remedy_statuses": sorted(statuses)[:10]}
             category = str(finding.get("category") or "service").lower()
-            if category not in {"service", "security", "capacity", "availability", "configuration"}:
-                category = "service"
+            # OPS consumes availability only. Security/code/capacity diagnostics
+            # stay in their owning boards; customer application code is never read.
+            if category not in {"service", "availability"}:
+                continue
             summary = _podwatch_text(finding.get("summary") or finding.get("title") or f"Podwatch finding {fid}")
             store.ingest(source="podwatch", source_key=key, fingerprint=_fingerprint("podwatch", key),
                          category=category, resource=pod, summary=summary,
@@ -284,10 +279,86 @@ def ingest_podwatch(store, root=None):
         count += 1
     return count
 
+def ingest_platform_probes(store):
+    """Probe explicitly configured platform endpoints without credentials.
+
+    YATTERRA_MAINTENANCE_PROBES is a comma-separated resource=http(s)-url list.
+    Endpoints must be safe, unauthenticated health checks; redirects are not
+    followed and response bodies are never read into incident evidence.
+    """
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    spec = os.environ.get("YATTERRA_MAINTENANCE_PROBES", "")
+    count = 0
+    for item in spec.split(","):
+        if "=" not in item:
+            continue
+        name, url = (part.strip() for part in item.split("=", 1))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or not url.startswith(("http://", "https://")):
+            continue
+        key = f"probe:{name}"
+        healthy = False
+        error = "unexpected status"
+        try:
+            request = urllib.request.Request(url, method="GET", headers={"User-Agent": "yatterra-maintenance"})
+            opener = urllib.request.build_opener(NoRedirect)
+            with opener.open(request, timeout=3) as response:
+                healthy = 200 <= response.status < 400
+                error = f"http {response.status}"
+        except Exception as exc:
+            error = type(exc).__name__
+        store.ingest(source="platform", source_key=key, fingerprint=_fingerprint("platform", key),
+                     category="availability", resource=f"platform:{name}",
+                     summary=f"platform endpoint {name} unavailable: {error}",
+                     severity="critical", kind="recovery" if healthy else "finding",
+                     evidence={"probe": key, "error": error}, resolved=healthy,
+                     correlation_key=f"platform|{name}")
+        count += 1
+    return count
+
+
+def ingest_ingress(store):
+    """Check relay listener availability, never customer application content."""
+    import socket
+    try:
+        import proxy_map
+        mappings = [m for m in proxy_map._load() if m.get("enabled")][:50]
+    except Exception:
+        return 0
+    count = 0
+    for mapping in mappings:
+        name = str(mapping.get("subdomain") or "")
+        port = mapping.get("port")
+        if not name or type(port) is not int or not 1 <= port <= 65535:
+            continue
+        key = f"ingress:{name}:{port}"
+        error = ""
+        try:
+            with socket.create_connection((os.environ.get("YATTERRA_RELAY_HOST", "ssemarket.cn"), port), timeout=1):
+                pass
+            healthy = True
+        except OSError as exc:
+            healthy, error = False, type(exc).__name__
+        store.ingest(source="platform", source_key=key, fingerprint=_fingerprint("platform", key),
+                     category="availability", resource=f"platform:entry:{name}",
+                     summary=f"relay listener {name}:{port} unavailable" + (f": {error}" if error else ""),
+                     severity="critical", kind="recovery" if healthy else "finding",
+                     evidence={"listener": key, "error": error}, resolved=healthy,
+                     correlation_key=f"platform|ingress|{name}|{port}")
+        count += 1
+    return count
+
+
 def collect(store):
     """Only bounded read-only adapters; detector failures never block others."""
     results = {}
-    for name, adapter in (("pwa", ingest_pwa), ("scan", ingest_scan), ("podwatch", ingest_podwatch)):
+    for name, adapter in (("pwa", ingest_pwa), ("platform", ingest_platform_probes),
+                          ("ingress", ingest_ingress), ("scan", ingest_scan), ("podwatch", ingest_podwatch)):
         try:
             results[name] = adapter(store)
         except Exception as exc:

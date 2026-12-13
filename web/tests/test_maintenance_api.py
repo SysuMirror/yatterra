@@ -61,8 +61,27 @@ class MaintenanceApiTests(unittest.TestCase):
     def test_auto_mode_requires_environment(self, _user, _perm):
         with self.client.session_transaction() as session:
             session["logged_in"] = True; session["user"] = "tester"
-        with patch.dict("os.environ", {"YATTERRA_MAINTENANCE_ENABLED": "0"}):
+        with patch.dict("os.environ", {"YATTERRA_MAINTENANCE_ENABLED": "0"}), patch("api.maintenance.maintenance_enabled", return_value=False):
             self.assertEqual(self.client.post("/api/maintenance/control", json={"mode": "auto"}).status_code, 409)
+
+    @patch("users.has_perm", return_value=True)
+    @patch("users.get_user", return_value={"username": "tester", "role": "admin"})
+    def test_auto_mode_accepts_fresh_daemon_heartbeat(self, _user, _perm):
+        with self.client.session_transaction() as session:
+            session["logged_in"] = True; session["user"] = "tester"
+        with patch.dict("os.environ", {"YATTERRA_MAINTENANCE_ENABLED": "0"}), patch("api.maintenance.maintenance_enabled", return_value=True):
+            self.assertEqual(self.client.post("/api/maintenance/control", json={"mode": "auto"}).status_code, 200)
+
+    @patch("api.maintenance.request_investigation", side_effect=RuntimeError("queue failed"))
+    @patch("users.has_perm", return_value=True)
+    @patch("users.get_user", return_value={"username": "tester", "role": "admin"})
+    def test_failed_queue_releases_incident_lease(self, _user, _perm, _queue):
+        with self.client.session_transaction() as session:
+            session["logged_in"] = True; session["user"] = "tester"
+        self.store.set_control("mode", "observe")
+        response = self.client.post(f"/api/maintenance/incidents/{self.iid}/investigate")
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.store.get_incident(self.iid)["lease_until"], 0)
     def login(self, role="admin"):
         with self.client.session_transaction() as session:
             session["logged_in"] = True

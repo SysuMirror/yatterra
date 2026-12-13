@@ -89,7 +89,7 @@ class TransportTests(unittest.TestCase):
             if "tmux" in args and "-V" in args:
                 return SimpleNamespace(returncode=0, stdout="tmux 3.4\n", stderr="")
             if "capture-pane" in args[args.index("-c") + 1]:
-                return SimpleNamespace(returncode=0, stdout="hello\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="0\t0\t0\t24\nhello\n\x1eold\nhello\n", stderr="")
             if "list-sessions" in args[args.index("-c") + 1]:
                 return SimpleNamespace(returncode=0, stdout="$0\tyt_t_" + "a" * 32 + "\t123\t0\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -141,7 +141,40 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "TMUX_NOT_INSTALLED")
 
     def test_snapshot_bounded(self):
-        self.assertEqual(self.backend.snapshot("g", self.row()), "hello\n")
+        self.assertEqual(self.backend.snapshot("g", self.row()), "\x1b[?1049l\x1b[1;1Hhello\x1b[K\x1b[1;1H")
+
+    def test_snapshot_restores_alternate_screen_and_cursor(self):
+        self.backend.runner = lambda *a, **kw: (
+            SimpleNamespace(returncode=0, stdout="group-g-pod", stderr="")
+            if a[:2] == ("get", "pod") else
+            SimpleNamespace(returncode=0, stdout="12\t3\t1\t24\n\x1b[32mTUI\x1b[0m\n\x1eold\n", stderr=""))
+        snap = self.backend.snapshot("g", self.row())
+        self.assertIn("\x1b[?1049h", snap)
+        self.assertNotIn("old", snap)
+        self.assertIn("\x1b[1;1H\x1b[32mTUI\x1b[0m", snap)
+        self.assertTrue(snap.endswith("\x1b[4;13H"))
+
+    def test_terminal_policy_and_utf8_environment(self):
+        args = self.backend._fixed("g", self.row(), "attach")
+        joined = " ".join(args)
+        for option in ("focus-events on", "extended-keys on", "history-limit 10000",
+                       "mouse off", "automatic-rename off", "visual-bell off",
+                       "remain-on-exit off", "status off", "set-clipboard on", "allow-passthrough on"):
+            self.assertIn(option, self.backend._fixed("g", self.row(), "configure")[args.index("-c") + 1])
+        self.assertIn("LANG=C.UTF-8", args)
+        self.assertIn("LC_ALL=C.UTF-8", args)
+        self.assertIn("TERM=xterm-256color", joined)
+
+    def test_snapshot_utf8_boundary_is_not_replaced(self):
+        header = "0\t0\t0\t24\n".encode()
+        separator = b"\x1e"
+        text = header + b"a" * (256 * 1024 - len(header) - 1) + "中".encode() + separator
+        self.backend.runner = lambda *a, **kw: (
+            SimpleNamespace(returncode=0, stdout="group-g-pod", stderr="")
+            if a[:2] == ("get", "pod") else
+            SimpleNamespace(returncode=0, stdout=text.decode(), stderr=""))
+        snap = self.backend.snapshot("g", self.row())
+        self.assertNotIn("�", snap)
 
     def test_batch_list_one_uid_lookup(self):
         rows = [self.row(), dict(self.row(), id="t_" + "b" * 32, tmux_name="yt_t_" + "b" * 32)]
@@ -300,6 +333,38 @@ class SocketTests(unittest.TestCase):
         self.assertEqual(self.reg.get(row["id"])["lease_until"], expiry)
         self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
         self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_reader_preserves_utf8_across_packet_boundaries(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+            rec = self.terminal.attachments[row["id"]]
+            self.sio.events.clear()
+            with patch("terminal_socket.os.read", side_effect=[b"a\xe4", b"\xb8", b"\xad\xf0", b"\x9f", b"\x98\x80", b""]), \
+                    patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+                self.terminal._reader(rec)
+        output = [p["data"] for _, event, p in self.sio.events if event == "terminal_output"]
+        self.assertEqual("".join(output), "a中😀")
+        self.assertNotIn("�", "".join(output))
+        self.assertTrue(rec["closed"])
+
+    def test_reader_flushes_incomplete_utf8_at_eof(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context() as ctx:
+            from flask import request
+            request.sid = "sid-1"
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+            rec = self.terminal.attachments[row["id"]]
+            self.sio.events.clear()
+            with patch("terminal_socket.os.read", side_effect=[b"x\xe4", b""]), \
+                    patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+                self.terminal._reader(rec)
+        output = [p["data"] for _, event, p in self.sio.events if event == "terminal_output"]
+        self.assertEqual("".join(output), "x�")
 
     def test_renew_keeps_idle_writer_alive_without_adopting_stale_reader(self):
         self.create()

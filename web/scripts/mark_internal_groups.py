@@ -33,7 +33,6 @@ INTERNAL = [
     "db-minio", "zap", "qiuqiu", "tuling",           # 存储 / 扫描 / 支撑
     "octop", "artex", "but",                         # 平台自建应用
     "qwen", "qwen-3-8-flash-next", "qwen38-27b-awq-int4",
-    "spark-x2-5-4b",                                 # 平台自托管模型
     "sdpy-ai-platform-p", "sdpy-ai-platform-t", "sdpy-developer-p",
     "sdpy-dshm-p", "sdpy-image-p", "sdpy-image-t",
     "sdpy-join-p", "sdpy-quest-t", "sdpy-test-join-p",  # SDPY 学院平台实例

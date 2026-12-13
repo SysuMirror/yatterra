@@ -98,11 +98,10 @@ def _ensure_conf():
 # --- ClickHouse query helper ---
 def _ch_exec(sql, timeout=20):
     """Run SQL via clickhouse-client in the langfuse-clickhouse pod."""
-    c = _ensure_conf()
     r = subprocess.run(
         ["kubectl", "-n", NS, "exec", "-i", "deploy/langfuse-clickhouse", "--",
-         "clickhouse-client", "-u", c["user"], "--password", c["password"],
-         "--format", "JSONEachRow"],
+         "sh", "-c", 'exec clickhouse-client --user "$CLICKHOUSE_USER" '
+         '--password "$CLICKHOUSE_PASSWORD" --format JSONEachRow'],
         input=sql, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"clickhouse exec failed: {(r.stderr or r.stdout).strip()}")
@@ -175,9 +174,21 @@ spec:
               key: CLICKHOUSE_PASSWORD
         - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
           value: "1"
+        resources:
+          requests:
+            memory: "4Gi"
+          limits:
+            memory: "6Gi"
         ports:
         - containerPort: 8123
         - containerPort: 9000
+        livenessProbe:
+          tcpSocket:
+            port: 8123
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         readinessProbe:
           httpGet:
             path: /ping

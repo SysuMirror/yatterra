@@ -178,3 +178,37 @@ restore. Keep the SQLite backups throughout the observation window.
 - Alert retention runs at most hourly by default
   (`YATTERRA_ALERT_CLEANUP_INTERVAL=3600`), independently of the 15-second
   monitoring loop. Tune retention and scan limits together.
+
+## Shared platform service hardening and embedded capacity views
+
+The `platform-infra` services are single-replica, hostPath-backed Deployments.
+Their manifests live in `web/{db_svc,minio_svc,clickhouse_svc,kafka_svc}.py`; keep
+live Deployments reconciled with those sources when applying updates. Use
+`Recreate` for these workloads: two Pods must never share one hostPath data
+directory. Restarts are therefore intentional short outages, performed one
+service at a time.
+
+| Service | Memory request | Memory limit | Probe ports |
+| --- | ---: | ---: | --- |
+| MySQL | 512Mi | 1Gi | 3306 |
+| Redis | 64Mi | 512Mi | 6379 |
+| PostgreSQL | 256Mi | 1Gi | 5432 |
+| Qdrant | 512Mi | 2Gi | 6333 |
+| MinIO | 256Mi | 2Gi | 9000 |
+| Kafka | 1Gi | 2Gi | 9092 |
+| ClickHouse | 4Gi | 6Gi | 8123 |
+
+Redis is capped at 256 MiB with `noeviction`. It holds login/session keys, so
+automatic eviction would log users out. Monitor used memory and headroom; do not
+silently change the eviction policy. Database, Kafka and ClickHouse query
+helpers read credentials from the Pod environment rather than placing passwords
+in process arguments.
+
+`GET /api/infra/platform-capacity` (permission `infra.host.view`) backs the
+existing Storage (`/infra/storage`) and Databases (`/infra/databases`) pages. It reports Kubernetes requests/limits, live usage,
+service-specific logical bytes, and host filesystem capacity. Logical service
+bytes and physical disk usage are different measurements. Services sharing a
+host mount share one capacity total; the embedded views must not add that total once
+per service. Missing metrics are `null`/unknown, not zero. The collector is
+cached for 30 seconds with bounded per-service timeouts and single-flight
+execution. A failed service does not hide healthy services.

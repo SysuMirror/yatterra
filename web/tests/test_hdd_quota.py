@@ -25,6 +25,14 @@ class StorageBytes(unittest.TestCase):
         self.assertIn("mkfs.ext4", script)
         self.assertNotIn("10Gi", script)
 
+    def test_grow_script_resizes_online_and_refuses_shrink(self):
+        script = hdd_quota.grow_script("demo", "10Gi")
+        self.assertIn("losetup -c", script)
+        self.assertIn("resize2fs", script)
+        self.assertIn("STATUS shrink", script)
+        self.assertIn("exit 2", script)
+        self.assertIn("STATUS grew", script)
+
 
 class Manifest(unittest.TestCase):
     def _group(self, **extra):

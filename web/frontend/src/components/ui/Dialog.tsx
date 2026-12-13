@@ -57,21 +57,14 @@ function CenteredDialog({ open, onClose, title, description, width = 'max-w-lg',
           transition={{ duration: 0.15 }}
         >
           <motion.div
-            className="absolute inset-0 bg-black/30 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/30"
             onClick={onClose}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
           />
           <motion.div
-            className={cn('relative w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl p-6', width, className)}
-            style={{
-              background: 'var(--surface-1)',
-              backdropFilter: 'blur(40px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-              border: '0.5px solid rgba(255,255,255,0.5)',
-              boxShadow: '0 0 0 0.5px rgba(0,0,0,0.04), 0 8px 32px rgba(0,0,0,0.12), 0 32px 64px rgba(0,0,0,0.08)',
-            }}
+            className={cn('relative w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-md p-6 bg-surface-0 border border-line shadow-3', width, className)}
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -79,13 +72,13 @@ function CenteredDialog({ open, onClose, title, description, width = 'max-w-lg',
           >
             <button
               onClick={onClose}
-              className="absolute top-4 right-4 w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors"
+              className="absolute top-4 right-4 w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors"
             >
               <X size={16} />
             </button>
             {title && (
               <div className="mb-4">
-                <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
+                <h3 className="text-title font-semibold">{title}</h3>
                 {description && <p className="text-sm text-muted mt-1">{description}</p>}
               </div>
             )}
@@ -161,7 +154,7 @@ function BottomSheet({ open, onClose, title, description, children, className }:
         <motion.div data-onboarding-overlay className="fixed inset-0 z-[var(--z-modal)]" exit={{ pointerEvents: 'none' }}>
           {/* Backdrop */}
           <motion.div
-            className="absolute inset-0 bg-black/30 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/30"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -172,18 +165,10 @@ function BottomSheet({ open, onClose, title, description, children, className }:
           {/* Sheet panel */}
           <motion.div
             className={cn(
-              'absolute inset-x-0 bottom-0 rounded-t-2xl max-h-[85dvh] flex flex-col overflow-hidden',
+              'absolute inset-x-0 bottom-0 rounded-t-md max-h-[85dvh] flex flex-col overflow-hidden bg-surface-0 border-t border-line shadow-3',
               className,
             )}
-            style={{
-              y,
-              paddingBottom: 'var(--sab)',
-              background: 'var(--surface-1)',
-              backdropFilter: 'blur(40px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-              border: '0.5px solid rgba(255,255,255,0.5)',
-              boxShadow: '0 -4px 32px rgba(0,0,0,0.12)',
-            }}
+            style={{ y, paddingBottom: 'var(--sab)' }}
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
@@ -191,18 +176,18 @@ function BottomSheet({ open, onClose, title, description, children, className }:
           >
             {/* Drag handle */}
             <div {...bind()} className="flex shrink-0 justify-center pt-3 pb-3 touch-none" aria-label="拖动关闭">
-              <div className="w-10 h-1 rounded-full bg-black/[0.12]" />
+              <div className="w-10 h-1 rounded-full bg-line-strong" />
             </div>
 
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between px-5 pb-2">
               <div>
-                {title && <h3 className="text-lg font-semibold tracking-tight">{title}</h3>}
+                {title && <h3 className="text-title font-semibold">{title}</h3>}
                 {description && <p className="text-sm text-muted mt-0.5">{description}</p>}
               </div>
               <button
                 onClick={onClose}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors"
               >
                 <X size={16} />
               </button>

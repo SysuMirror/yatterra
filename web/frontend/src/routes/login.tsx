@@ -211,7 +211,7 @@ export default function Login() {
               <h1 className="max-w-xl text-5xl font-semibold leading-[1.04] text-white xl:text-[4.4rem]">
                 {c.loginPage.heroTitle[0]}
                 <br />
-                <span className="bg-gradient-to-r from-cyan-200 via-blue-300 to-violet-300 bg-clip-text text-transparent">{c.loginPage.heroTitle[1]}</span>
+                <span className="text-stone-100">{c.loginPage.heroTitle[1]}</span>
               </h1>
               <p className="mt-7 max-w-md text-[15px] leading-7 text-slate-400">
                 {c.loginPage.heroDesc}
@@ -223,9 +223,9 @@ export default function Login() {
             <span
               className={
                 health === 'ok'
-                  ? 'h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_12px_#6ee7b7]'
+                  ? 'h-1.5 w-1.5 rounded-full bg-emerald-300'
                   : health === 'error'
-                    ? 'h-1.5 w-1.5 rounded-full bg-amber-300 shadow-[0_0_12px_#fcd34d]'
+                    ? 'h-1.5 w-1.5 rounded-full bg-amber-300'
                     : 'h-1.5 w-1.5 animate-pulse rounded-full bg-slate-400'
               }
             />
@@ -238,7 +238,7 @@ export default function Login() {
         </section>
 
         <motion.section
-          className="relative w-full max-w-[440px] justify-self-center rounded-[28px] border border-white/[.13] bg-[#10182d]/[.88] p-6 shadow-[0_28px_90px_rgba(0,0,0,.38)] backdrop-blur-2xl sm:p-9"
+          className="relative w-full max-w-[440px] justify-self-center rounded-md border border-white/[.13] bg-[#10182d]/[.88] p-6 shadow-[0_28px_90px_rgba(0,0,0,.38)] backdrop-blur-2xl sm:p-9"
           initial={{ opacity: 0, y: 18, scale: .98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: .55, ease: [.23, 1, .32, 1] }}
@@ -249,7 +249,7 @@ export default function Login() {
           </div>
 
           <div className="mb-7">
-            <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-cyan-200/20 bg-cyan-300/[.08]">
+            <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-md border border-cyan-200/20 bg-cyan-300/[.08]">
               <LockKeyhole size={20} className="text-cyan-200" />
             </div>
             <h2 className="text-[28px] font-semibold">{c.loginPage.cardTitle}</h2>
@@ -258,7 +258,7 @@ export default function Login() {
 
           {error && (
             <motion.div
-              className="mb-5 rounded-xl border border-rose-300/20 bg-rose-400/[.09] px-3.5 py-3 text-sm leading-5 text-rose-100"
+              className="mb-5 rounded-md border border-rose-300/20 bg-rose-400/[.09] px-3.5 py-3 text-sm leading-5 text-rose-100"
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
             >
@@ -277,7 +277,7 @@ export default function Login() {
                 <span className="mb-2 block text-xs font-medium tracking-wide text-slate-300">{c.loginPage.userLabel}</span>
                 <div className="relative">
                   <UserRound size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input required type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus placeholder={c.loginPage.userPlaceholder} className="h-12 w-full rounded-xl pl-10 pr-3.5 text-sm outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-200/60 focus:bg-[#121e3a] focus:shadow-[0_0_0_4px_rgba(103,232,249,.09)]" style={inputStyle} />
+                  <input required type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus placeholder={c.loginPage.userPlaceholder} className="h-12 w-full rounded-md pl-10 pr-3.5 text-sm outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-200/60 focus:bg-[#121e3a] focus:shadow-[0_0_0_4px_rgba(103,232,249,.09)]" style={inputStyle} />
                 </div>
               </label>
             )}
@@ -292,18 +292,18 @@ export default function Login() {
                 </span>
                 <div className="relative">
                   <KeyRound size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input required type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus placeholder={c.loginPage.passPlaceholder} className="h-12 w-full rounded-xl pl-10 pr-3.5 text-sm outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-200/60 focus:bg-[#121e3a] focus:shadow-[0_0_0_4px_rgba(103,232,249,.09)]" style={inputStyle} />
+                  <input required type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus placeholder={c.loginPage.passPlaceholder} className="h-12 w-full rounded-md pl-10 pr-3.5 text-sm outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-200/60 focus:bg-[#121e3a] focus:shadow-[0_0_0_4px_rgba(103,232,249,.09)]" style={inputStyle} />
                 </div>
               </label>
             )}
 
-            <motion.button type="submit" disabled={loading} className="group flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-200 to-blue-300 text-sm font-semibold text-[#071021] shadow-[0_10px_28px_rgba(91,195,255,.16)] transition duration-200 hover:brightness-110 disabled:cursor-wait disabled:opacity-55" whileTap={{ scale: .975 }}>
+            <motion.button type="submit" disabled={loading} className="group flex h-12 w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-cyan-200 to-blue-300 text-sm font-semibold text-[#071021] transition duration-200 hover:brightness-110 disabled:cursor-wait disabled:opacity-55" whileTap={{ scale: .975 }}>
               {step === 1 ? '继续' : loading ? c.loginPage.submitting : c.loginPage.submit}
               {!loading && <ArrowUpRight size={16} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />}
             </motion.button>
           </form>
 
-          <motion.button type="button" onClick={handleGuestLogin} disabled={loading} className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/[.1] bg-white/[.035] text-sm font-medium text-slate-300 transition duration-200 hover:bg-white/[.08] hover:text-white disabled:cursor-wait disabled:opacity-55" whileTap={{ scale: .975 }}>
+          <motion.button type="button" onClick={handleGuestLogin} disabled={loading} className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-md border border-white/[.1] bg-white/[.035] text-sm font-medium text-slate-300 transition duration-200 hover:bg-white/[.08] hover:text-white disabled:cursor-wait disabled:opacity-55" whileTap={{ scale: .975 }}>
             <Fingerprint size={16} className="text-slate-400" />
             {c.loginPage.guest}
           </motion.button>
@@ -318,12 +318,12 @@ export default function Login() {
           </div>
 
           <div className="space-y-2.5">
-            <motion.a href="/api/auth/oauth/ssemarket" className="flex h-11 items-center justify-between rounded-xl px-4 text-sm font-medium transition duration-200 hover:border-cyan-200/35 hover:bg-white/[.09]" style={oauthStyle} whileTap={{ scale: .975 }}>
-              <span className="flex items-center gap-2.5"><span className="flex h-6 w-6 items-center justify-center rounded-lg bg-cyan-300/15 text-[10px] font-bold text-cyan-100">S</span>SSE Market</span>
+            <motion.a href="/api/auth/oauth/ssemarket" className="flex h-11 items-center justify-between rounded-md px-4 text-sm font-medium transition duration-200 hover:border-cyan-200/35 hover:bg-white/[.09]" style={oauthStyle} whileTap={{ scale: .975 }}>
+              <span className="flex items-center gap-2.5"><span className="flex h-6 w-6 items-center justify-center rounded-xs bg-cyan-300/15 text-[10px] font-bold text-cyan-100">S</span>SSE Market</span>
               <ArrowUpRight size={15} className="text-slate-500" />
             </motion.a>
-            <motion.a href="/api/auth/oauth/unisso" className="flex h-11 items-center justify-between rounded-xl px-4 text-sm font-medium transition duration-200 hover:border-violet-200/35 hover:bg-white/[.09]" style={oauthStyle} whileTap={{ scale: .975 }}>
-              <span className="flex items-center gap-2.5"><span className="flex h-6 w-6 items-center justify-center rounded-lg bg-violet-300/15 text-[10px] font-bold text-violet-100">U</span>UniSSO</span>
+            <motion.a href="/api/auth/oauth/unisso" className="flex h-11 items-center justify-between rounded-md px-4 text-sm font-medium transition duration-200 hover:border-violet-200/35 hover:bg-white/[.09]" style={oauthStyle} whileTap={{ scale: .975 }}>
+              <span className="flex items-center gap-2.5"><span className="flex h-6 w-6 items-center justify-center rounded-xs bg-violet-300/15 text-[10px] font-bold text-violet-100">U</span>UniSSO</span>
               <ArrowUpRight size={15} className="text-slate-500" />
             </motion.a>
           </div>

@@ -24,6 +24,8 @@ interface PodCardProps {
   members?: number
   role?: string
   node?: string
+  actualNode?: string
+  pinned?: boolean
   reason?: string
   onClick?: () => void
   onStart?: () => void
@@ -41,10 +43,10 @@ const statusVariant: Record<string, 'ok' | 'muted' | 'warn' | 'bad'> = {
 }
 
 const ROLE_BADGE: Record<string, { label: string; cls: string }> = {
-  owner: { label: '负责人', cls: 'bg-ok/10 text-[#1a7f37]' },
-  admin: { label: '管理员', cls: 'bg-accent/10 text-accent-dark' },
-  super: { label: '管理员', cls: 'bg-accent/10 text-accent-dark' },
-  member: { label: '成员', cls: 'bg-black/[0.03] text-muted' },
+  owner: { label: '负责人', cls: 'bg-ok-bg text-ok' },
+  admin: { label: '管理员', cls: 'bg-surface-3 text-ink' },
+  super: { label: '管理员', cls: 'bg-surface-3 text-ink' },
+  member: { label: '成员', cls: 'bg-surface-2 text-muted' },
 }
 
 /** Width of the swipe action area (px) */
@@ -59,7 +61,7 @@ function rubberband(overshoot: number, dim: number, constant = 0.55): number {
   return (overshoot * dim * constant) / (dim + constant * Math.abs(overshoot))
 }
 
-export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members, role, node, reason, onClick, onStart, onStop, onRestart, onDelete }: PodCardProps) {
+export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members, role, node, actualNode, pinned, reason, onClick, onStart, onStop, onRestart, onDelete }: PodCardProps) {
   const isDesktop = useIsDesktop()
   const running = status === 'Running'
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -141,11 +143,11 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
 
   return (
     <>
-      <div className="relative overflow-hidden rounded-2xl">
+      <div className="relative overflow-hidden rounded-md">
         {/* Swipe action backdrop (revealed behind the card) */}
         {!isDesktop && (
           <motion.div
-            className="absolute top-0 right-0 bottom-0 flex items-center justify-end gap-1 pr-3 bg-bad/8"
+            className="absolute top-0 right-0 bottom-0 flex items-center justify-end gap-1 pr-3 bg-bad-bg"
             style={{ width: actionWidth, opacity: actionOpacity }}
           >
             <SwipeActionBtn label={running ? '停' : '启'} onClick={() => { running ? onStop?.() : onStart?.(); snapBack() }}>
@@ -163,7 +165,7 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
         {/* Card content */}
         <motion.div
           ref={cardRef}
-          className="glass-card group/card flex flex-col p-4 rounded-2xl cursor-pointer transition-shadow duration-150 hover:shadow-[0_8px_24px_rgba(0,0,0,0.08)]"
+          className="glass-card group/card flex flex-col p-4 rounded-md cursor-pointer transition-colors duration-150 hover:bg-surface-2"
           style={isDesktop ? undefined : { x }}
           onClick={(e) => {
             // Don't navigate if we just swiped open
@@ -181,11 +183,11 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-semibold text-ink font-mono truncate" title={name}>{name}</h3>
                 {roleInfo && (
-                  <span className={cn('inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold flex-shrink-0', roleInfo.cls)}>
+                  <span className={cn('inline-flex items-center px-1.5 py-0.5 rounded-xs text-[10px] font-semibold flex-shrink-0', roleInfo.cls)}>
                     {roleInfo.label}
                   </span>
                 )}
-                {node && <NodeTag node={node} className="flex-shrink-0" />}
+                <NodeTag node={node} actual={actualNode} pinned={pinned} className="flex-shrink-0" />
               </div>
               <p className="text-xs text-muted truncate mt-0.5">
                 {owner}{members != null && members > 1 ? ` · ${members} 人` : ''}
@@ -193,7 +195,7 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
             </div>
             {/* Action buttons — always visible, touch-friendly, no hover trap */}
             <div className="flex items-center gap-0.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-              <IconBtn icon={aiLoading ? <Loader2 size={14} className="animate-spin text-accent" /> : <Sparkles size={14} className="text-accent" />} title="AI 分析" onClick={handleAiExplain} />
+              <IconBtn icon={aiLoading ? <Loader2 size={14} className="animate-spin text-muted" /> : <Sparkles size={14} className="text-muted" />} title="AI 分析" onClick={handleAiExplain} />
               <IconBtn icon={<Power size={14} className={running ? 'text-muted' : 'text-ok'} />} title={running ? '停止' : '启动'} onClick={running ? onStop : onStart} />
               <IconBtn icon={<RotateCw size={14} className="text-muted" />} title="重启" onClick={onRestart} />
               <IconBtn icon={<Trash2 size={14} />} title="删除" danger onClick={onDelete} />
@@ -211,8 +213,8 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
           )}
 
           {aiTip && (
-            <div className="mt-2 p-2 rounded-lg bg-accent/5 border border-accent/10" onClick={(e) => e.stopPropagation()}>
-              <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-accent"><Sparkles size={9} /> AI 分析</div>
+            <div className="mt-2 p-2 rounded-xs bg-surface-2 border border-line" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-ink-2"><Sparkles size={9} /> AI 分析</div>
               <MarkdownContent content={aiTip} size="xs" />
             </div>
           )}
@@ -237,10 +239,10 @@ function IconBtn({ icon, title, danger, onClick }: { icon: React.ReactNode; titl
       title={title}
       aria-label={title}
       className={cn(
-        'flex items-center justify-center w-8 h-8 rounded-lg transition-colors duration-100',
+        'flex items-center justify-center w-8 h-8 rounded-xs transition-colors duration-100',
         danger
-          ? 'text-muted hover:text-bad hover:bg-bad/10'
-          : 'text-muted hover:text-ink hover:bg-black/[0.05]',
+          ? 'text-muted hover:text-bad hover:bg-bad-bg'
+          : 'text-muted hover:text-ink hover:bg-surface-2',
       )}
       onClick={(e) => { e.stopPropagation(); onClick?.(e) }}
     >
@@ -255,7 +257,7 @@ function SwipeActionBtn({ label, danger, onClick, children }: { label: string; d
       type="button"
       onClick={onClick}
       className={cn(
-        'flex flex-col items-center justify-center w-10 h-10 rounded-lg text-[10px] font-medium transition-colors',
+        'flex flex-col items-center justify-center w-10 h-10 rounded-xs text-[10px] font-medium transition-colors',
         danger ? 'text-bad' : 'text-ink-2',
       )}
     >

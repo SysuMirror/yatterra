@@ -25,12 +25,12 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           id={inputId}
           type={secret && shown ? 'text' : type}
           className={cn(
-            'w-full px-3.5 py-2.5 rounded-[10px] text-sm',
-            'border-[0.5px] border-black/8 bg-white/62',
-            'placeholder:text-muted/60',
-            'focus:outline-none focus:border-accent focus:shadow-[0_0_0_3.5px_rgba(10,132,255,0.18)] focus:bg-white/85',
+            'w-full px-3.5 py-2.5 rounded-xs text-sm h-9',
+            'border border-line bg-surface-0',
+            'placeholder:text-muted',
+            'focus:outline-none focus:border-accent focus:ring-[3.5px] focus:ring-accent/20',
             'transition-all duration-100',
-            error && 'border-bad focus:border-bad focus:shadow-[0_0_0_3.5px_rgba(255,69,58,0.18)]',
+            error && 'border-bad focus:border-bad focus:ring-bad/20',
             secret && 'pr-16',
             className,
           )}

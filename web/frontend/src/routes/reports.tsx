@@ -64,13 +64,27 @@ export default function Reports() {
   const ui = zh ? UI.zh : UI.en
   const list = zh ? reportsZh : reports
   const initialReport = list[0]!
-  const [activeReport, setActiveReport] = useState(initialReport.id)
+  const reportIdFromHash = () => {
+    const id = window.location.hash.replace(/^#/, '')
+    return list.some(item => item.id === id) ? id : null
+  }
+  const [activeReport, setActiveReport] = useState(() => reportIdFromHash() ?? initialReport.id)
   const narrow = useMediaQuery('(max-width: 640px)')
   const [activeSub, setActiveSub] = useState<string | null>(null)
   const [reportQuery, setReportQuery] = useState('')
   const articleRef = useRef<HTMLElement>(null)
 
   const report = list.find(r => r.id === activeReport) ?? initialReport
+
+  useEffect(() => {
+    const sync = () => {
+      const id = window.location.hash.replace(/^#/, '')
+      if (list.some(item => item.id === id)) setActiveReport(id)
+    }
+    sync()
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [list])
   const q = reportQuery.trim().toLowerCase()
   const reportHit = (r: (typeof list)[number]) => {
     if (!q) return true

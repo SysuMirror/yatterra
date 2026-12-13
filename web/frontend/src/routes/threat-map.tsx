@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Shield, AlertTriangle, Ban, MapPin, Crosshair, Sparkles,
-  Radar, Activity, Users, Globe2, Zap, Network,
+  Radar, Activity, Users, Globe2, Zap, Network, ShieldCheck, KeyRound,
 } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
@@ -33,6 +33,8 @@ interface Attack {
   ts: string
   llm_reasoning?: string
   llm_confidence?: number
+  source?: string       // 防护组件 (CrowdSec / fail2ban jail) — 有值即可解封
+  duration?: string     // 决策剩余时长
 }
 
 interface ThreatData {
@@ -49,6 +51,42 @@ interface ThreatData {
   ai_summary?: string
 }
 
+interface DefenseDecision {
+  id: number
+  ip: string
+  type: string        // ban | captcha
+  scenario: string
+  duration?: string
+  origin?: string
+  since?: string
+  country?: string
+  asn?: string
+}
+
+interface DefenseAlert {
+  id: number | string
+  created_at?: string
+  scenario?: string
+  source_ip?: string
+  country?: string
+  service?: string
+  message?: string
+}
+
+interface DefenseData {
+  generated_at: string
+  stale: boolean
+  crowdsec: {
+    decisions: DefenseDecision[]
+    alerts: DefenseAlert[]
+    bouncers: { name: string; type: string; version?: string; last_pull?: string }[]
+  }
+  fail2ban: {
+    jails: { jail: string; banned: number; total_banned: number; failed: number; total_failed: number }[]
+  }
+  totals: { ban: number; captcha: number; f2b_banned: number; alerts: number }
+}
+
 const WINDOWS = [
   { value: '1h', label: '1 小时' },
   { value: '3h', label: '3 小时' },
@@ -60,9 +98,25 @@ const WINDOWS = [
 
 const STATUS_FILTERS = [
   { value: '', label: '全部' },
-  { value: 'active', label: '活跃' },
+  { value: 'active', label: '未处置' },
+  { value: 'monitor', label: '乱码牵制' },
+  { value: 'captcha', label: '人机验证' },
   { value: 'banned', label: '已封禁' },
 ]
+
+/** 每行的防护事实:谁在处置(CrowdSec / fail2ban jail / 蜜罐)、采取了什么措施。 */
+function defenseOf(row: Attack): { who: string; act: string; variant: 'ok' | 'warn' | 'bad' | 'accent' | 'muted' } {
+  if (row.source) {
+    // 边缘防护(CrowdSec 决策 / fail2ban jail)正在处置
+    return row.response === 'captcha'
+      ? { who: row.source, act: '人机验证', variant: 'accent' }
+      : { who: row.source, act: '封禁', variant: 'bad' }
+  }
+  if (row.banned) return { who: '蜜罐', act: '封禁', variant: 'bad' }
+  if (row.response === 'monitor') return { who: '蜜罐', act: '乱码牵制', variant: 'warn' }
+  if (row.response === 'whitelist') return { who: '—', act: '放行', variant: 'ok' }
+  return { who: '—', act: '未处置', variant: 'muted' }
+}
 
 /** Escalating threat ramp — `tone` drives the glow, `text` stays readable. */
 const LEVELS = [
@@ -87,6 +141,7 @@ function attackBlob(a: Attack): string {
 }
 
 export default function ThreatMap() {
+  const qc = useQueryClient()
   const [patternFilter, setPatternFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [timeWindow, setTimeWindow] = useState(THREAT_WINDOW_DEFAULT)
@@ -96,6 +151,29 @@ export default function ThreatMap() {
     queryKey: ['threat-map', timeWindow],
     queryFn: () => api.get(`/threat-map?window=${timeWindow}`),
     refetchInterval: 30_000,
+  })
+
+  // 实时防护状态(统计条 / bouncer 状态灯 / 告警时间线 / fail2ban)
+  const { data: defense } = useQuery<DefenseData>({
+    queryKey: ['defense-overview'],
+    queryFn: () => api.get('/threat-map/defense/overview'),
+    refetchInterval: 60_000,
+  })
+
+  const unban = useMutation({
+    mutationFn: (ip: string) => api.post('/threat-map/defense/unban', { ip }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['defense-overview'] })
+      qc.invalidateQueries({ queryKey: ['threat-map'] })
+    },
+  })
+
+  const ban = useMutation({
+    mutationFn: (ip: string) => api.post('/threat-map/defense/ban', { ip, duration: '4h' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['defense-overview'] })
+      qc.invalidateQueries({ queryKey: ['threat-map'] })
+    },
   })
 
   const attacks = useMemo(() => data?.attacks ?? [], [data])
@@ -112,7 +190,9 @@ export default function ThreatMap() {
   const filtered = useMemo(() => {
     let rows = patternFilter ? attacks.filter((a) => a.pattern === patternFilter) : attacks
     if (statusFilter === 'banned') rows = rows.filter((a) => a.banned)
-    if (statusFilter === 'active') rows = rows.filter((a) => !a.banned)
+    if (statusFilter === 'captcha') rows = rows.filter((a) => a.response === 'captcha')
+    if (statusFilter === 'monitor') rows = rows.filter((a) => !a.banned && a.response === 'monitor')
+    if (statusFilter === 'active') rows = rows.filter((a) => !a.banned && a.response !== 'monitor' && a.response !== 'captcha')
     const q = threatQuery.trim().toLowerCase()
     if (q) rows = rows.filter((a) => attackBlob(a).includes(q))
     return rows
@@ -214,27 +294,56 @@ export default function ThreatMap() {
         ),
       },
       {
-        key: 'response', title: '响应', sortable: true, width: '84px',
-        render: (row: Attack) => <Badge variant={row.response === 'whitelist' ? 'ok' : 'default'}>{row.response}</Badge>,
+        key: 'act', title: '措施', sortable: true, width: '100px',
+        render: (row: Attack) => {
+          const d = defenseOf(row)
+          return <Badge variant={d.variant} dot>{d.act}</Badge>
+        },
+      },
+      {
+        key: 'source', title: '防护方', width: '110px',
+        render: (row: Attack) => {
+          const d = defenseOf(row)
+          return d.who === '—'
+            ? <span className="text-xs text-muted">—</span>
+            : <span className="text-xs text-ink-2 truncate block max-w-[110px]" title={d.who}>{d.who}</span>
+        },
       },
       {
         key: 'ts', title: '时间', sortable: true, width: '130px',
         render: (row: Attack) => <span className="text-xs text-muted tnum">{new Date(row.ts).toLocaleString('zh-CN')}</span>,
       },
       {
-        key: 'banned', title: '状态', width: '80px',
-        render: (row: Attack) =>
-          row.banned ? <Badge variant="bad" dot>已封禁</Badge> : <Badge variant="warn" dot>活跃</Badge>,
+        key: 'duration', title: '剩余', width: '70px',
+        render: (row: Attack) => <span className="text-xs font-mono tnum text-muted">{row.duration || '—'}</span>,
+      },
+      {
+        key: 'act', title: '操作', width: '64px',
+        render: (row: Attack) => row.source ? (
+          <Button
+            variant="secondary" size="sm"
+            disabled={unban.isPending}
+            onClick={() => unban.mutate(row.ip)}
+            title={`解除 ${row.source} 对该 IP 的处置`}
+          >解封</Button>
+        ) : (
+          <Button
+            variant="secondary" size="sm"
+            disabled={ban.isPending}
+            onClick={() => ban.mutate(row.ip)}
+            title="手动加入 CrowdSec 边缘封禁(4 小时)"
+          >封禁</Button>
+        ),
       },
     ],
-    [maxCount],
+    [maxCount, unban, ban],
   )
 
   return (
     <>
       <PageHeader title="攻防态势" description="实时威胁地图与安全事件" doc={{ section: 'ops', item: 2, label: '威胁地图文档' }}>
         <ThreatPill score={riskScore} label={level.label} tone={level.tone} text={level.text} />
-        <PageAiAssistant page="threat-map" context={attacks.length > 0 ? `威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}\n攻击类型: ${[...new Set(attacks.map(a => a.pattern))].join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ts ?? ''} ${a.ip ?? '?'} (${a.country ?? '?'}/${a.city ?? '?'}) x${a.count ?? 0} ${a.pattern}${a.banned ? ' [已封禁]' : ''}`).join('\n')}` : '暂无威胁数据'} />
+        <PageAiAssistant page="threat-map" context={attacks.length > 0 ? `威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}\n攻击类型: ${[...new Set(attacks.map(a => a.pattern))].join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ts ?? ''} ${a.ip ?? '?'} (${a.country ?? '?'}/${a.city ?? '?'}) x${a.count ?? 0} ${a.pattern} [${(() => { const d = defenseOf(a); return d.who !== '—' ? `${d.who}·${d.act}` : d.act })()}]`).join('\n')}` : '暂无威胁数据'} />
         <Select onboardingTarget="threat-window" value={timeWindow} onChange={setTimeWindow} options={WINDOWS} className="w-[110px]" />
       </PageHeader>
       {/* ── Interactive AI insight ── */}
@@ -244,7 +353,7 @@ export default function ThreatMap() {
           page="threat-map"
           title="威胁态势洞察"
           promptHint="请根据以下威胁数据生成安全洞察摘要，包括：主要威胁来源、攻击模式分析、封禁状态、安全建议。控制在 3-5 行以内。"
-          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} ${a.banned ? '[封禁]' : '[活跃]'}`).join('\n')}`}
+          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} [${(() => { const d = defenseOf(a); return d.who !== '—' ? `${d.who}·${d.act}` : d.act })()}]`).join('\n')}`}
         />
         </div>
       )}
@@ -382,42 +491,69 @@ export default function ThreatMap() {
         </Card>
       )}
 
-      {/* ── Threat events ── */}
+      {/* ── 威胁事件 · 实时防护(合并) ── */}
       <Card data-onboarding-target="threat-events" padding="lg" className="animate-fade-in-up" style={{ animationDelay: '200ms' }}>
         <div className="flex items-center justify-between gap-4 mb-4 flex-wrap">
           <div className="flex items-center gap-2">
             <Shield size={16} className="text-muted" />
-            <h2 className="text-sm font-semibold">威胁事件</h2>
+            <h2 className="text-sm font-semibold">威胁事件 · 实时防护</h2>
             <Badge variant="bad">{filtered.length}</Badge>
             {patternFilter && <Badge variant="muted">{patLabel(patternFilter)}</Badge>}
+            <span className="text-[11px] text-muted">蜜罐 · CrowdSec · Turnstile · fail2ban</span>
+            {defense?.stale && <Badge variant="warn" dot>防护数据可能过期</Badge>}
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
-            <div data-onboarding-target="threat-status-filter" className="inline-flex rounded-md bg-surface-2 p-0.5">
-              {STATUS_FILTERS.map((f) => (
-                <button
-                  key={f.value}
-                  onClick={() => setStatusFilter(f.value)}
-                  className={`px-3 py-1 rounded-xs text-xs font-medium transition-colors ${
-                    statusFilter === f.value
-                      ? 'bg-[var(--surface-3)] text-ink shadow-1'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <input
-              data-ux="ux-threat-query"
-              value={threatQuery}
-              onChange={(e) => setThreatQuery(e.target.value)}
-              placeholder="搜索 IP 或描述"
-              aria-label="搜索 IP 或描述"
-              className="h-8 w-full sm:w-44 rounded-xs border border-line-strong bg-transparent px-2 text-xs"
+          <span className="text-[11px] text-muted tnum">
+            防护更新于 {defense?.generated_at ? new Date(defense.generated_at).toLocaleString('zh-CN') : '—'}
+          </span>
+        </div>
+
+        {/* 防护状态条 */}
+        {defense && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
+            <DefStat tone="#ff453a" label="CrowdSec 封禁" value={defense.totals.ban} />
+            <DefStat tone="#3b82f6" label="人机验证中" value={defense.totals.captcha} />
+            <DefStat tone="#f0a35e" label="fail2ban 封禁" value={defense.totals.f2b_banned} />
+            <DefStat tone="#a78bfa" label="近期告警" value={defense.totals.alerts} />
+            <DefLamp
+              label="nginx bouncer"
+              ok={bouncerFresh(defense.crowdsec.bouncers.find((b) => b.type?.includes('nginx'))?.last_pull)}
+              sub={(() => { const b = defense.crowdsec.bouncers.find((x) => x.type?.includes('nginx')); return b ? `last pull ${b.last_pull ? new Date(b.last_pull).toLocaleTimeString('zh-CN') : '—'}` : '未注册' })()}
             />
-            <div className="w-full sm:w-48">
-              <Select onboardingTarget="threat-pattern" value={patternFilter} onChange={setPatternFilter} options={patternOptions} />
-            </div>
+            <DefLamp
+              label="firewall bouncer"
+              ok={bouncerFresh(defense.crowdsec.bouncers.find((b) => b.type?.includes('firewall'))?.last_pull)}
+              sub={(() => { const b = defense.crowdsec.bouncers.find((x) => x.type?.includes('firewall')); return b ? `last pull ${b.last_pull ? new Date(b.last_pull).toLocaleTimeString('zh-CN') : '—'}` : '未注册' })()}
+            />
+          </div>
+        )}
+
+        {/* 筛选 */}
+        <div className="flex items-center justify-end gap-2 mb-4 flex-wrap">
+          <div data-onboarding-target="threat-status-filter" className="inline-flex rounded-md bg-surface-2 p-0.5">
+            {STATUS_FILTERS.map((f) => (
+              <button
+                key={f.value}
+                onClick={() => setStatusFilter(f.value)}
+                className={`px-3 py-1 rounded-xs text-xs font-medium transition-colors ${
+                  statusFilter === f.value
+                    ? 'bg-[var(--surface-3)] text-ink shadow-1'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <input
+            data-ux="ux-threat-query"
+            value={threatQuery}
+            onChange={(e) => setThreatQuery(e.target.value)}
+            placeholder="搜索 IP 或描述"
+            aria-label="搜索 IP 或描述"
+            className="h-8 w-full sm:w-44 rounded-xs border border-line-strong bg-transparent px-2 text-xs"
+          />
+          <div className="w-full sm:w-48">
+            <Select onboardingTarget="threat-pattern" value={patternFilter} onChange={setPatternFilter} options={patternOptions} />
           </div>
         </div>
 
@@ -432,8 +568,87 @@ export default function ThreatMap() {
             <p className="text-xs text-muted mt-1">当前筛选条件下没有匹配的事件</p>
           </div>
         )}
+        {(unban.isError || ban.isError) && (
+          <p className="text-xs text-bad mt-2">
+            操作失败：{(unban.error as any)?.message || (ban.error as any)?.message || '远程执行失败'}
+          </p>
+        )}
+
+        {/* 底部: CrowdSec 告警时间线 + fail2ban 监狱 */}
+        {defense && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mt-5 pt-5 border-t border-line">
+            <div>
+              <div className="flex items-center gap-2 mb-2">
+                <Activity size={13} className="text-muted" />
+                <h3 className="text-xs font-semibold">近期告警</h3>
+                <Badge variant="muted">{defense.crowdsec.alerts.length}</Badge>
+              </div>
+              <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
+                {defense.crowdsec.alerts.slice(0, 12).map((a) => (
+                  <div key={a.id} className="flex items-center gap-2 text-xs py-1 border-b border-line last:border-0">
+                    <span className="font-mono text-muted tnum flex-shrink-0 text-[11px]">
+                      {a.created_at ? new Date(a.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '—'}
+                    </span>
+                    <span className="font-mono text-ink-2 flex-shrink-0">{a.source_ip || '?'}</span>
+                    <Badge variant="muted" className="flex-shrink-0">{a.country || '?'}</Badge>
+                    <span className="text-muted truncate" title={a.message}>{a.scenario || a.service || ''}</span>
+                  </div>
+                ))}
+                {defense.crowdsec.alerts.length === 0 && <p className="text-xs text-muted py-4 text-center">暂无告警</p>}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center gap-2 mb-2">
+                <KeyRound size={13} className="text-muted" />
+                <h3 className="text-xs font-semibold">fail2ban 监狱</h3>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {defense.fail2ban.jails.map((j) => (
+                  <div key={j.jail} className="rounded-xs bg-surface-2 px-2.5 py-2">
+                    <div className="text-[11px] text-muted truncate" title={j.jail}>{j.jail}</div>
+                    <div className="text-lg font-bold tnum leading-tight" style={{ color: j.banned > 0 ? '#f0a35e' : '#30d158' }}>{j.banned}</div>
+                    <div className="text-[10px] text-muted tnum">累计 {j.total_banned}</div>
+                  </div>
+                ))}
+                {defense.fail2ban.jails.length === 0 && <p className="text-xs text-muted col-span-3 py-2 text-center">无 jail 数据</p>}
+              </div>
+            </div>
+          </div>
+        )}
       </Card>
     </>
+  )
+}
+
+/* ─────────────── 实时防护: CrowdSec 决策 / 告警 / fail2ban ─────────────── */
+
+function bouncerFresh(lastPull?: string): boolean {
+  if (!lastPull) return false
+  const t = Date.parse(lastPull)
+  return Number.isFinite(t) && Date.now() - t < 2 * 60_000
+}
+
+function DefStat({ tone, label, value }: { tone: string; label: string; value: number }) {
+  const animated = useCountUp(value, { duration: 600 })
+  return (
+    <div className="rounded-xs bg-surface-2 px-3 py-2.5">
+      <div className="text-[11px] text-muted truncate">{label}</div>
+      <div className="text-xl font-bold tnum mt-0.5" style={{ color: tone }}>{animated}</div>
+    </div>
+  )
+}
+
+function DefLamp({ label, ok, sub }: { label: string; ok: boolean; sub: string }) {
+  const tone = ok ? '#30d158' : '#ff9f0a'
+  return (
+    <div className="rounded-xs bg-surface-2 px-3 py-2.5">
+      <div className="flex items-center gap-1.5">
+        <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: tone, boxShadow: `0 0 5px ${tone}` }} />
+        <span className="text-[11px] text-muted truncate">{label}</span>
+      </div>
+      <div className="text-[11px] font-mono tnum mt-1 truncate text-muted" title={sub}>{ok ? '正常' : '异常'} · {sub}</div>
+    </div>
   )
 }
 

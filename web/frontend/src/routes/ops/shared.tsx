@@ -148,12 +148,12 @@ export default function OpsShared() {
             transition-all
           `}
         >
-          <div data-onboarding-target="shared-path" className="px-3 py-2 text-xs font-semibold text-muted border-b border-black/[0.06] flex items-center justify-between">
+          <div data-onboarding-target="shared-path" className="px-3 py-2 text-xs font-semibold text-muted border-b border-line flex items-center justify-between">
             <span>/shared</span>
             {selectedFile && (
               <button
                 onClick={() => setTreeCollapsed(true)}
-                className="md:hidden p-1 rounded-md text-muted hover:text-ink hover:bg-black/[0.06] transition-colors"
+                className="md:hidden p-1 rounded-xs text-muted hover:text-ink hover:bg-surface-2 transition-colors"
               >
                 <ChevronDown size={14} />
               </button>
@@ -189,12 +189,12 @@ export default function OpsShared() {
         >
           {selectedFile ? (
             <div className="h-full flex flex-col">
-              <div className="px-3 sm:px-4 py-2 text-xs font-semibold text-muted border-b border-black/[0.06] flex items-center gap-2 min-w-0">
+              <div className="px-3 sm:px-4 py-2 text-xs font-semibold text-muted border-b border-line flex items-center gap-2 min-w-0">
                 <File size={12} className="flex-shrink-0" />
                 <span className="truncate flex-1 min-w-0">{selectedFile}</span>
                 <button
                   onClick={handleCloseFile}
-                  className="p-1 rounded-md text-muted hover:text-ink hover:bg-black/[0.06] transition-colors flex-shrink-0"
+                  className="p-1 rounded-xs text-muted hover:text-ink hover:bg-surface-2 transition-colors flex-shrink-0"
                   title="关闭"
                 >
                   <X size={14} />
@@ -209,12 +209,12 @@ export default function OpsShared() {
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center h-[180px] sm:h-[220px] md:h-full text-sm text-muted gap-2">
-              <File size={24} className="text-black/[0.08]" />
+              <File size={24} className="text-ink/[0.08]" />
               <span>选择文件查看内容</span>
               {/* On mobile, show hint to expand tree */}
               <button
                 onClick={() => setTreeCollapsed(false)}
-                className="md:hidden text-xs text-accent hover:underline mt-1"
+                className="md:hidden text-xs text-accent-link hover:underline mt-1"
               >
                 <ChevronRight size={12} className="inline -mt-0.5" /> 展开文件树
               </button>
@@ -227,7 +227,7 @@ export default function OpsShared() {
       {treeCollapsed && selectedFile && (
         <button
           onClick={() => setTreeCollapsed(false)}
-          className="md:hidden fixed bottom-4 left-4 z-[var(--z-fab)] flex items-center gap-1.5 px-3 py-2 rounded-full bg-accent/85 glass-blur text-white text-sm font-medium shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed bottom-4 left-4 z-[var(--z-fab)] flex items-center gap-1.5 px-3 py-2 rounded-full bg-accent-solid text-white text-sm font-medium shadow-2 active:scale-95 transition-transform"
         >
           <Folder size={14} />
           文件树

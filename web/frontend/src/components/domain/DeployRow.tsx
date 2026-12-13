@@ -41,7 +41,7 @@ export function DeployRow({ name, status, createdAt, lastRun, onRun, onStop, onD
   }
 
   return (
-    <div className="px-4 py-3 rounded-xl hover:bg-black/[0.02] active:bg-black/[0.04] active:scale-[0.99] transition-all group">
+    <div className="px-4 py-3 rounded-md hover:bg-surface-2 active:bg-surface-3 transition-colors group">
       <div className="group flex items-center gap-4">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
@@ -56,7 +56,7 @@ export function DeployRow({ name, status, createdAt, lastRun, onRun, onStop, onD
 
         <div className="show-on-fine-hover flex items-center gap-1 transition-opacity">
           <Button variant="ghost" size="sm" onClick={handleAiAnalyze} title="AI 分析">
-            {aiLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} className="text-accent" />}
+            {aiLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} className="text-muted" />}
           </Button>
           {status === 'running' ? (
             <Button variant="ghost" size="sm" onClick={onStop}><Square size={14} /> 停止</Button>
@@ -67,8 +67,8 @@ export function DeployRow({ name, status, createdAt, lastRun, onRun, onStop, onD
         </div>
       </div>
       {aiTip && (
-        <div className="mt-2 p-2 rounded-lg bg-accent/5 border border-accent/10">
-          <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-accent"><Sparkles size={9} /> AI 分析</div>
+        <div className="mt-2 p-2 rounded-md bg-surface-2 border border-line">
+          <div className="flex items-center gap-1 mb-0.5 text-[10px] font-semibold text-muted"><Sparkles size={9} /> AI 分析</div>
           <MarkdownContent content={aiTip} size="xs" />
         </div>
       )}

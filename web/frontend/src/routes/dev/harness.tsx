@@ -72,14 +72,14 @@ export default function DevHarness() {
   useEffect(() => {
     const controller = new AbortController()
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-    let connected = false
+    let retry = 0
+    let lastSeq = 0
     const connect = async () => {
-      setStreamState('连接中')
+      setStreamState(retry ? `重连中（${retry}）` : '连接中')
       try {
-        const res = await maintenanceApi.eventStream(controller.signal)
+        const res = await maintenanceApi.eventStream(controller.signal, lastSeq)
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
-        if (connected) { await res.body.cancel(); return }
-        connected = true
+        retry = 0
         reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
@@ -94,18 +94,27 @@ export default function DevHarness() {
             const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n')
             if (!data) continue
             let parsed: MaintenanceEvent
-            try { parsed = JSON.parse(data) } catch { parsed = { data } }
-            setEvents(prev => [parsed, ...prev].slice(0, 200))
+            try {
+              parsed = JSON.parse(data)
+              const id = Number(frame.split('\n').find(l => l.startsWith('id:'))?.slice(3).trim())
+              if (Number.isFinite(id)) lastSeq = id
+              const event = frame.split('\n').find(l => l.startsWith('event:'))?.slice(6).trim()
+              if (event) parsed = { ...parsed, event }
+            } catch { parsed = { data } }
+            setEvents(prev => [parsed, ...prev.filter(e => e.seq !== parsed.seq)].slice(0, 200))
           }
         }
-        if (!controller.signal.aborted) setStreamState('已断开，重连中')
+        if (!controller.signal.aborted) throw new Error('连接已断开')
       } catch (e) {
-        if (!controller.signal.aborted) setStreamState(`连接失败：${e instanceof Error ? e.message : '未知错误'}`)
+        if (!controller.signal.aborted) {
+          retry += 1
+          setStreamState(`连接失败：${e instanceof Error ? e.message : '未知错误'}，重连中`)
+          window.setTimeout(() => { if (!controller.signal.aborted) void connect() }, Math.min(30000, 1000 * 2 ** Math.min(retry, 5)))
+        }
       }
     }
     void connect()
-    const timer = window.setInterval(() => { if (!controller.signal.aborted) setStreamState('重连中') }, 30000)
-    return () => { controller.abort(); window.clearInterval(timer); void reader?.cancel() }
+    return () => { controller.abort(); void reader?.cancel() }
   }, [])
 
   const o = overview.data ?? {}
@@ -197,7 +206,7 @@ export default function DevHarness() {
             </>}
           </div>}
         </Card>}
-        {tab === 'harnesses' && <div className="grid gap-4 xl:grid-cols-2">{rules.map(rows => { const h = rows[0] ?? {}; const name = text(h.name); const active = rows.find(r => r.active || r.status === 'active' || Number(r.revision) === Number(h.active_revision)); const revision = revisionChoice[name] ?? text(active?.revision ?? h.active_revision ?? rows[0]?.revision); return <Card key={name} padding="md"><div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold">{name}</h3><Badge variant={tone(h.status)}>{text(h.status ?? '维护规则')}</Badge></div><p className="mt-2 text-sm text-ink-2">{text(h.description ?? h.purpose ?? '按固定步骤检查、处理并验证重复性运维问题。')}</p><p className="mt-1 text-xs text-muted">当前生效：r{text(active?.revision ?? h.active_revision ?? '—')} · {text(h.runner ?? h.host ?? h.pod ?? '默认执行环境')}</p>
+        {tab === 'harnesses' && <div className="grid gap-4 xl:grid-cols-2">{rules.map(rows => { const h = rows[0] ?? {}; const name = text(h.name); const active = rows.find(r => r.active || r.status === 'active' || Number(r.revision) === Number(h.active_revision)); const revision = revisionChoice[name] ?? text(active?.revision ?? h.active_revision ?? rows[0]?.revision); return <Card key={name} padding="md"><div className="flex flex-wrap items-center gap-2"><GitBranch size={16} /><h3 className="font-semibold">{name}</h3><Badge variant={tone(active?.status ?? h.status)}>{text(active?.status ?? h.status ?? '维护规则')}</Badge></div><p className="mt-2 text-sm text-ink-2">{text(h.description ?? h.purpose ?? '按固定步骤检查、处理并验证重复性运维问题。')}</p><p className="mt-1 text-xs text-muted">当前生效：r{text(active?.revision ?? h.active_revision ?? '—')} · {text(h.runner ?? h.host ?? h.pod ?? '默认执行环境')}</p>
           <HarnessTopology doc={active?.definition ?? active?.document ?? active?.harness ?? active} />
           <div className="mt-3 flex flex-wrap items-center gap-2"><select aria-label={`${name} 目标版本`} className="h-9 rounded-xs border border-line bg-surface-1 px-2 text-sm" value={revision} onChange={e => setRevisionChoice(v => ({ ...v, [name]: e.target.value }))}>{rows.map(r => <option key={text(r.revision)} value={text(r.revision)}>r{text(r.revision)}{Number(r.revision) === Number(active?.revision) ? '（当前）' : ''}</option>)}</select><Button size="sm" variant="outline" disabled={!revision || harnessAction.isPending} onClick={() => setRuleConfirm({ type: 'activate', name, revision })}>激活此版本</Button>{active && <Button size="sm" variant="ghost" disabled={harnessAction.isPending} onClick={() => setRuleConfirm({ type: 'retire', name, revision: text(active.revision) })}>退役规则</Button>}</div>
         </Card> })}{harnesses.isLoading && <Skeleton height={200} />}{!rules.length && !harnesses.isLoading && <Card padding="md"><p className="text-sm text-muted">暂无自动维护规则。AI 修复成功后会产生草稿规则，校验后在此激活。</p></Card>}</div>}
@@ -210,7 +219,7 @@ export default function DevHarness() {
           { key: 'time', title: '开始时间', minWidth: 150, priority: 'secondary', render: r => time(r.started_at ?? r.created_at) },
         ]} data={(runs.data ?? []).filter(r => !runFilter || r.status === runFilter)} keyFn={r => text(r.id)} empty={<p className="py-8 text-center text-sm text-muted">暂无运行记录</p>} /></Card>}
         {tab === 'budgets' && <><Card padding="md"><h3 className="mb-3 text-sm font-semibold">预算使用 <span className="ml-auto text-xs text-muted">{text(o.budgets?.period)}</span></h3>{budgetRows.map(([label, used, limit]) => <div key={String(label)} className="border-b border-line py-3 last:border-0"><div className="flex justify-between text-sm"><span>{label}</span><span className="tnum">{text(used ?? 0)} / {text(limit ?? '不限')}</span></div>{Number(limit) > 0 && <div className="mt-2 h-1.5 rounded-full bg-surface-3"><div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Number(used ?? 0) / Number(limit) * 100)}%` }} /></div>}</div>)}</Card><Card padding="md"><h3 className="mb-3 text-sm font-semibold">安全熔断 <span className="ml-auto text-xs text-muted">{o.breakers?.length ? `${o.breakers.length} 个生效` : '全部正常'}</span></h3>{o.breakers?.length ? o.breakers.map((b: MaintenanceRecord, n: number) => <div key={n} className="py-2 text-sm"><Badge variant="bad">{text(b.scope)}</Badge> {text(b.reason)} · 至 {time(Number(b.until_ts) * 1000)}</div>) : <p className="text-sm text-muted">当前没有熔断。安全类事件仍需人工处理，不会自动送 LLM。</p>}</Card><Card padding="md"><details><summary className="cursor-pointer text-sm font-medium">完整策略参数</summary><JsonBlock value={policy.data ?? {}} /></details></Card></>}
-        {tab === 'events' && <Card padding="md"><div className="mb-3 flex items-center justify-between"><h3 className="mb-3 text-sm font-semibold" title="实时事件" /><div className="flex items-center gap-2"><Badge variant={tone(streamState === '已连接' ? 'ok' : 'warn')}>{streamState}</Badge><Button size="sm" variant="ghost" onClick={() => setEvents([])}>清空</Button></div></div><div className="max-h-[65vh] space-y-2 overflow-auto">{events.map((e, i) => <div key={i} className="rounded-md border border-line p-3"><div className="mb-1 flex flex-wrap gap-2 text-xs text-muted"><span className="font-mono">{text(e.id)}</span><Badge variant={tone(e.type ?? e.event)}>{text(e.type ?? e.event)}</Badge><span>{time(e.ts ?? e.timestamp)}</span></div><p className="whitespace-pre-wrap text-sm">{typeof e.data === 'string' ? e.data : text((e.data as MaintenanceRecord | undefined)?.summary ?? (e.data as MaintenanceRecord | undefined)?.reason ?? (e.data as MaintenanceRecord | undefined)?.status ?? e.data)}</p><details><summary className="mt-1 cursor-pointer text-xs text-muted">详情</summary><JsonBlock value={e} /></details></div>)}{!events.length && <p className="py-10 text-center text-sm text-muted">等待事件…</p>}</div></Card>}
+        {tab === 'events' && <Card padding="md"><div className="mb-3 flex items-center justify-between"><h3 className="mb-3 text-sm font-semibold" title="实时事件" /><div className="flex items-center gap-2"><Badge variant={tone(streamState === '已连接' ? 'ok' : 'warn')}>{streamState}</Badge><Button size="sm" variant="ghost" onClick={() => setEvents([])}>清空</Button></div></div><div className="max-h-[65vh] space-y-2 overflow-auto">{events.map((e, i) => <div key={i} className="rounded-md border border-line p-3"><div className="mb-1 flex flex-wrap gap-2 text-xs text-muted"><span className="font-mono">{text(e.seq ?? e.id)}</span><Badge variant={tone(e.kind ?? e.type ?? e.event)}>{text(e.kind ?? e.type ?? e.event)}</Badge><span>{time(Number(e.created_at ?? e.ts ?? e.timestamp ?? 0) * (e.created_at !== undefined ? 1000 : 1))}</span></div><p className="whitespace-pre-wrap text-sm">{typeof e.data === 'string' ? e.data : text((e.data as MaintenanceRecord | undefined)?.summary ?? (e.data as MaintenanceRecord | undefined)?.reason ?? (e.data as MaintenanceRecord | undefined)?.status ?? e.data)}</p><details><summary className="mt-1 cursor-pointer text-xs text-muted">详情</summary><JsonBlock value={e} /></details></div>)}{!events.length && <p className="py-10 text-center text-sm text-muted">等待事件…</p>}</div></Card>}
         <Dialog open={!!confirm} onClose={() => setConfirm(null)} title={confirm?.type === 'resolve' ? '确认事件已解决' : '暂时抑制事件'} description={confirm?.type === 'resolve' ? '请说明解决原因，此操作会关闭事件。' : '抑制期间不自动调查；到期后重新评估。'}>
           {confirm?.type === 'resolve' ? <textarea aria-label="解决原因" className="min-h-24 w-full rounded-xs border border-line bg-surface-1 p-2 text-sm" value={reason} onChange={e => setReason(e.target.value)} placeholder="例如：服务已恢复，健康检查通过" /> : <div className="space-y-3"><select aria-label="抑制时长" className="h-10 w-full rounded-xs border border-line bg-surface-1 px-2 text-sm" value={seconds} onChange={e => setSeconds(e.target.value)}><option value="3600">1 小时</option><option value="86400">1 天</option><option value="604800">7 天</option></select><textarea aria-label="抑制原因" className="min-h-20 w-full rounded-xs border border-line bg-surface-1 p-2 text-sm" value={reason} onChange={e => setReason(e.target.value)} placeholder="可选：计划维护、已知误报等" /></div>}
           <div className="mt-4 flex justify-end gap-2"><Button variant="outline" onClick={() => setConfirm(null)}>取消</Button><Button variant="danger" loading={incidentAction.isPending} disabled={confirmDisabled} onClick={submitAction}>确认</Button></div>

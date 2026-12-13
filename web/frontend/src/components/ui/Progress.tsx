@@ -11,8 +11,8 @@ interface ProgressProps {
 
 const heights = { sm: 'h-1', md: 'h-2', lg: 'h-3' }
 const barColors = {
-  accent: 'bg-accent',
-  ok: 'bg-ok',
+  accent: 'bg-line-strong',
+  ok: 'bg-line-strong',
   warn: 'bg-warn',
   bad: 'bg-bad',
 }
@@ -22,7 +22,7 @@ export function Progress({ value, size = 'md', color = 'accent', showLabel, clas
 
   return (
     <div className={cn('space-y-1', className)}>
-      <div className={cn('w-full rounded-full bg-black/[0.06] overflow-hidden', heights[size])}>
+      <div className={cn('w-full rounded-full bg-surface-3 overflow-hidden', heights[size])}>
         <motion.div
           className={cn('h-full rounded-full origin-left will-change-transform', barColors[color])}
           initial={{ scaleX: 0 }}

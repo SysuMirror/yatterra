@@ -109,6 +109,12 @@ def references(staging: Path) -> set[str]:
     icons(manifest)
     for shortcut in manifest.get("shortcuts", []): icons(shortcut)
     for rel in found:
+        # /static/** is served by Flask from web/static (permanent, outside
+        # the release bundle) — fonts etc. live there, not in staging.
+        if rel.startswith("static/"):
+            if not (WEB / "static" / rel[len("static/"):]).is_file():
+                fail(f"missing static asset: /{rel}")
+            continue
         target = staging / rel
         if not target.is_file() or target.is_symlink():
             fail(f"missing local entry asset: /{rel}")

@@ -13,17 +13,17 @@ const icons = {
 }
 
 const colors = {
-  success: 'border-ok/20 bg-ok-bg',
-  error: 'border-bad/20 bg-bad-bg',
-  warning: 'border-warn/20 bg-warn-bg',
-  info: 'border-accent/20 bg-accent-light',
+  success: 'border-line bg-ok-bg',
+  error: 'border-line bg-bad-bg',
+  warning: 'border-line bg-warn-bg',
+  info: 'border-line bg-surface-2',
 }
 
 const iconColors = {
   success: 'text-ok',
   error: 'text-bad',
   warning: 'text-warn',
-  info: 'text-accent',
+  info: 'text-ink-2',
 }
 
 function ToastItem({ toast }: { toast: ToastType }) {
@@ -65,18 +65,15 @@ function ToastItem({ toast }: { toast: ToastType }) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -12, scale: 0.95 }}
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-      className={`flex items-start gap-3 px-4 py-3 rounded-xl border-[0.5px] ${colors[toast.type]} shadow-2 max-w-[380px]`}
-      style={{
-        y,
-        backdropFilter: 'blur(20px)',
-      }}
+      className={`flex items-start gap-3 px-4 py-3 rounded-md border ${colors[toast.type]} shadow-2 max-w-[380px]`}
+      style={{ y }}
       {...motionBind(bind())}
     >
       <Icon size={18} className={iconColors[toast.type]} />
       <p className="flex-1 text-sm text-ink">{toast.message}</p>
       <button
         onClick={() => remove(toast.id)}
-        className="w-8 h-8 flex items-center justify-center rounded-lg text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors flex-shrink-0 -mr-1 -my-1"
+        className="w-8 h-8 flex items-center justify-center rounded-xs text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors flex-shrink-0 -mr-1 -my-1"
       >
         <X size={14} />
       </button>

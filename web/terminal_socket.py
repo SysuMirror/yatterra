@@ -4,6 +4,7 @@ Disconnect/detach closes only the kubectl attachment; tmux keeps running.
 Leases and attachments are guarded per-terminal so takeover is atomic in this
 single-worker deployment.  Every input checks the current writer lease.
 """
+import codecs
 import logging
 import os
 import re
@@ -134,7 +135,8 @@ class TerminalSocket:
                 master, proc = self.backend.attach(row["pod"], row, cols, rows, self.child_setup)
                 rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
                        "master": master, "proc": proc, "seq": 0, "closed": False,
-                       "thread": None, "alive": True, "read_only": read_only}
+                       "thread": None, "alive": True, "read_only": read_only,
+                       "decoder": codecs.getincrementaldecoder("utf-8")("replace")}
                 if read_only:
                     self.observers.setdefault(tid, []).append(rec)
                 else:
@@ -291,11 +293,22 @@ class TerminalSocket:
                     continue
                 data = os.read(rec["master"], 4096)
                 if not data:
+                    tail = rec["decoder"].decode(b"", final=True)
+                    if tail and not rec["closed"]:
+                        rec["seq"] += 1
+                        self._safe_send(rec["sid"], "terminal_output",
+                                        {"terminal_id": rec["tid"], "seq": rec["seq"], "data": tail})
                     break
+                # PTY reads may split a multibyte character.  Keep decoder
+                # state per attachment so CJK/emoji never become U+FFFD just
+                # because a socket packet boundary fell inside the character.
+                text = rec["decoder"].decode(data, final=False)
+                if not text:
+                    continue
                 rec["seq"] += 1
                 if not self._safe_send(rec["sid"], "terminal_output",
                                        {"terminal_id": rec["tid"], "seq": rec["seq"],
-                                        "data": data.decode("utf-8", "replace")}):
+                                        "data": text}):
                     break
         except OSError:
             if not rec["closed"]:

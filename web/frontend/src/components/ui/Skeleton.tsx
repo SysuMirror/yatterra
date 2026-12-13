@@ -7,10 +7,10 @@ interface SkeletonProps {
   rounded?: string
 }
 
-export function Skeleton({ className, width, height, rounded = 'rounded-lg' }: SkeletonProps) {
+export function Skeleton({ className, width, height, rounded = 'rounded-md' }: SkeletonProps) {
   return (
     <div
-      className={cn('animate-pulse bg-black/[0.06]', rounded, className)}
+      className={cn('animate-pulse bg-surface-2', rounded, className)}
       style={{ width, height }}
     />
   )
@@ -18,7 +18,7 @@ export function Skeleton({ className, width, height, rounded = 'rounded-lg' }: S
 
 export function SkeletonCard() {
   return (
-    <div className="p-5 rounded-2xl border-[0.5px] border-black/[0.06] bg-[var(--surface-1)] space-y-3">
+    <div className="p-5 rounded-md border border-line bg-surface-0 shadow-1 space-y-3">
       <Skeleton width="60%" height={20} />
       <Skeleton width="100%" height={14} />
       <Skeleton width="40%" height={14} />

@@ -22,12 +22,28 @@ export interface RenameStep {
  */
 export function RenameProgressDialog({
   open, onClose, jobId, podName, onDone,
+  title = '正在改名',
+  description,
+  streamBase = '/api/pods/rename-jobs',
+  doneText = '改名完成',
+  doneLabel = '前往新 Pod',
+  failPrefix = '改名失败',
+  runningHint = '改名在后台进行，请勿关闭页面',
+  autoAdvance = true,
 }: {
   open: boolean
   onClose: () => void
   jobId: string | null
   podName: string
   onDone: (newName: string) => void
+  title?: string
+  description?: string
+  streamBase?: string
+  doneText?: string
+  doneLabel?: string
+  failPrefix?: string
+  runningHint?: string
+  autoAdvance?: boolean
 }) {
   const [steps, setSteps] = useState<RenameStep[]>([])
   const [pct, setPct] = useState(0)
@@ -46,7 +62,7 @@ export function RenameProgressDialog({
     navigated.current = false
   }, [jobId])
 
-  const url = open && jobId && !finished ? `/api/pods/rename-jobs/${jobId}/stream` : null
+  const url = open && jobId && !finished ? `${streamBase}/${jobId}/stream` : null
   useSSE(url, {
     onMessage: (data) => {
       let ev: any
@@ -69,7 +85,8 @@ export function RenameProgressDialog({
         return
       }
       if (ev.type === 'result') {
-        setPct(100); setPhase('done'); setNewName(ev.name || ''); setFinished(true)
+        setPct(100); setPhase('done'); setNewName(ev.name || ev.node || ''); setFinished(true)
+        if (ev.detail) setNote(ev.detail)
         return
       }
       if (ev.type === 'failed') {
@@ -80,11 +97,11 @@ export function RenameProgressDialog({
 
   // Auto-jump to the renamed pod once it's up.
   useEffect(() => {
-    if (phase !== 'done' || !newName || navigated.current) return
+    if (!autoAdvance || phase !== 'done' || !newName || navigated.current) return
     navigated.current = true
     const t = setTimeout(() => onDone(newName), 1200)
     return () => clearTimeout(t)
-  }, [phase, newName, onDone])
+  }, [phase, newName, onDone, autoAdvance])
 
   const running = phase === 'running'
 
@@ -92,8 +109,8 @@ export function RenameProgressDialog({
     <Dialog
       open={open}
       onClose={() => { if (!running) onClose() }}
-      title="正在改名"
-      description={`${podName} → 新名字（公网端口不变）`}
+      title={title}
+      description={description || `${podName} → 新名字（公网端口不变）`}
       width="max-w-md"
     >
       <div className="space-y-4">
@@ -139,27 +156,27 @@ export function RenameProgressDialog({
         </ol>
 
         {phase === 'done' && (
-          <p className="text-sm text-ok">改名完成{newName ? `：${newName}` : ''}，正在跳转…</p>
+          <p className="text-sm text-ok">{doneText}{newName ? `：${newName}` : ''}{autoAdvance ? '，正在跳转…' : ''}</p>
         )}
-        {phase === 'done' && note.includes('注意：') && (
-          <p className="text-xs text-warn break-all">{note.split('注意：').slice(1).join('注意：')}</p>
+        {phase === 'done' && note && (
+          <p className="text-xs text-warn break-all">{note}</p>
         )}
         {phase === 'error' && (
-          <p className="text-sm text-bad break-all">改名失败：{err}</p>
+          <p className="text-sm text-bad break-all">{failPrefix}：{err}</p>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
           {running ? (
             <span className="text-xs text-muted mr-auto flex items-center gap-1">
-              <Circle size={8} className="fill-current" /> 改名在后台进行，请勿关闭页面
+              <Circle size={8} className="fill-current" /> {runningHint}
             </span>
           ) : (
             <Button
               size="sm"
               variant={phase === 'error' ? 'secondary' : 'primary'}
-              onClick={() => (phase === 'done' && newName ? onDone(newName) : onClose())}
+              onClick={() => (phase === 'done' && newName && autoAdvance ? onDone(newName) : onClose())}
             >
-              {phase === 'done' ? '前往新 Pod' : '关闭'}
+              {phase === 'done' ? doneLabel : '关闭'}
             </Button>
           )}
         </div>

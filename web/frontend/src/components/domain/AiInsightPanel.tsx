@@ -261,25 +261,25 @@ export function AiInsightPanel({
   const tsLabel = insightTs ? `更新于 ${Math.round((Date.now() / 1000 - insightTs) / 60)} 分钟前` : ''
 
   return (
-    <div className={`rounded-xl border border-accent/15 bg-accent/[0.03] overflow-hidden ${className ?? ''}`}>
+    <div className={`rounded-md border border-line bg-surface-2 overflow-hidden ${className ?? ''}`}>
       {/* Header */}
       <div
-        className={`flex items-center gap-2 px-4 py-2.5 ${collapsible ? 'cursor-pointer hover:bg-accent/[0.05]' : ''} transition-colors`}
+        className={`flex items-center gap-2 px-4 py-2.5 ${collapsible ? 'cursor-pointer hover:bg-surface-3' : ''} transition-colors`}
         onClick={handleToggle}
       >
-        <Sparkles size={14} className="text-accent flex-shrink-0" />
-        <span className="text-sm font-semibold text-accent flex-1">{title}</span>
+        <Sparkles size={14} className="text-muted flex-shrink-0" />
+        <span className="text-title font-semibold text-ink flex-1">{title}</span>
         {tsLabel && !loading && (
           <span className="text-[10px] text-muted/50 font-mono">{tsLabel}</span>
         )}
         {page && (
           <span className="text-[10px] text-muted/60 font-mono uppercase tracking-wide">{page}</span>
         )}
-        {loading && <Loader2 size={13} className="animate-spin text-accent/60" />}
+        {loading && <Loader2 size={13} className="animate-spin text-muted" />}
         {!loading && !collapsed && summary && (
           <button
             onClick={(e) => { e.stopPropagation(); handleRefresh() }}
-            className="p-1 rounded-md text-muted hover:text-accent hover:bg-accent/10 transition-colors"
+            className="p-1 rounded-xs text-muted hover:text-ink hover:bg-surface-3 transition-colors"
             title="刷新"
           >
             <RefreshCw size={12} />
@@ -298,16 +298,16 @@ export function AiInsightPanel({
           {loading && !summary && (
             <div className="flex items-center gap-2 py-2">
               <div className="flex gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-accent/40 animate-bounce" style={{ animationDelay: '0ms' }} />
-                <span className="w-1.5 h-1.5 rounded-full bg-accent/40 animate-bounce" style={{ animationDelay: '150ms' }} />
-                <span className="w-1.5 h-1.5 rounded-full bg-accent/40 animate-bounce" style={{ animationDelay: '300ms' }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-muted animate-bounce" style={{ animationDelay: '0ms' }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-muted animate-bounce" style={{ animationDelay: '150ms' }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-muted animate-bounce" style={{ animationDelay: '300ms' }} />
               </div>
               <span className="text-xs text-muted">正在分析数据...</span>
             </div>
           )}
           {error && <p className="text-xs text-bad py-1">{error}</p>}
           {!summary && !loading && !hasRequested && (
-            <button type="button" onClick={() => generate(context)} className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 px-2.5 py-1.5 text-xs text-accent">
+            <button type="button" onClick={() => generate(context)} className="inline-flex items-center gap-1.5 rounded-xs border border-line px-2.5 py-1.5 text-xs text-accent-link">
               <Sparkles size={12} /> 分析当前数据
             </button>
           )}
@@ -321,7 +321,7 @@ export function AiInsightPanel({
           )}
           {warmSummary && warmSummary.trim() !== summary.trim() && (
             <details className="mt-2 group">
-              <summary className="text-[11px] text-muted/70 cursor-pointer select-none hover:text-accent transition-colors">
+              <summary className="text-[11px] text-muted/70 cursor-pointer select-none hover:text-ink transition-colors">
                 画像保温摘要(podwatch)
               </summary>
               <div className="mt-1 text-ink-2 text-sm opacity-80" style={{ maxHeight: '160px', overflowY: 'auto' }}>
@@ -332,11 +332,11 @@ export function AiInsightPanel({
 
           {/* Inline chat toggle */}
           {summary && !loading && (
-            <div className="mt-2 pt-2 border-t border-accent/10">
+            <div className="mt-2 pt-2 border-t border-line">
               {!chatOpen ? (
                 <button
                   onClick={() => setChatOpen(true)}
-                  className="flex items-center gap-1.5 text-xs text-accent/80 hover:text-accent transition-colors"
+                  className="flex items-center gap-1.5 text-xs text-accent-link hover:underline transition-colors"
                 >
                   <MessageSquare size={12} />
                   <span>追问 / 继续对话</span>
@@ -358,8 +358,8 @@ export function AiInsightPanel({
                           <div
                             className={
                               m.role === 'user'
-                                ? 'rounded-lg bg-accent/15 px-2.5 py-1.5 text-sm max-w-[85%]'
-                                : 'rounded-lg bg-muted/10 px-2.5 py-1.5 text-sm max-w-[85%] space-y-1'
+                                ? 'rounded-xs bg-surface-3 px-2.5 py-1.5 text-sm max-w-[85%]'
+                                : 'rounded-xs bg-surface-0 px-2.5 py-1.5 text-sm max-w-[85%] space-y-1'
                             }
                           >
                             {m.role === 'assistant'
@@ -384,12 +384,12 @@ export function AiInsightPanel({
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleChatSend() } }}
                       placeholder="基于当前数据追问..."
                       disabled={chatLoading}
-                      className="flex-1 rounded-lg border border-accent/15 bg-[var(--surface-1)] px-2.5 py-1.5 text-sm focus:outline-none focus:border-accent/40 disabled:opacity-50"
+                      className="flex-1 rounded-xs border border-line bg-surface-0 px-2.5 py-1.5 text-sm focus:outline-none focus:border-line-strong disabled:opacity-50"
                     />
                     {chatLoading ? (
                       <button
                         onClick={handleChatStop}
-                        className="p-1.5 rounded-lg text-bad hover:bg-bad/10 transition-colors"
+                        className="p-1.5 rounded-xs text-bad hover:bg-bad-bg transition-colors"
                         title="停止"
                       >
                         <StopCircle size={14} />
@@ -398,7 +398,7 @@ export function AiInsightPanel({
                       <button
                         onClick={() => handleChatSend()}
                         disabled={!chatInput.trim()}
-                        className="p-1.5 rounded-lg text-accent hover:bg-accent/10 transition-colors disabled:opacity-30"
+                        className="p-1.5 rounded-xs text-accent-link hover:bg-surface-3 transition-colors disabled:opacity-30"
                         title="发送"
                       >
                         <Send size={14} />
@@ -406,7 +406,7 @@ export function AiInsightPanel({
                     )}
                     <button
                       onClick={() => { setChatOpen(false); setChatMsgs([]); handleChatStop() }}
-                      className="p-1.5 rounded-lg text-muted hover:bg-muted/10 transition-colors"
+                      className="p-1.5 rounded-xs text-muted hover:bg-surface-3 transition-colors"
                       title="关闭对话"
                     >
                       <X size={14} />

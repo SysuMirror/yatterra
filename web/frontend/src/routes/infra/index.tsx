@@ -11,7 +11,6 @@ import { Badge } from '@/components/ui/Badge'
 import { Progress } from '@/components/ui/Progress'
 import { SkeletonCard } from '@/components/ui/Skeleton'
 import { api } from '@/api/client'
-import InfraNav from '@/components/infra/InfraNav'
 import { archLabel, fleetCards } from '@/lib/fleetMachines'
 
 export default function InfraOverview() {
@@ -123,7 +122,6 @@ export default function InfraOverview() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="hub-right"
         header={

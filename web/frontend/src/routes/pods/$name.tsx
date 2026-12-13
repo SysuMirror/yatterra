@@ -208,7 +208,7 @@ export default function PodDetail() {
           <Button variant="secondary" size="sm" onClick={() => actOnPod('restart', '重启中')}>
             <RotateCw size={14} /> 重启
           </Button>
-          <PageAiAssistant page={`pod:${name}`} context={pod ? `Pod: ${pod.name}, 状态: ${pod.status}, CPU: ${pod.cpu}核, 内存: ${pod.mem}GB, 存储: ${pod.storage}GB, GPU: ${(pod.gpus ?? []).join(',')}, 类型: ${pod.type ?? ''}, 创建者: ${pod.creator_label ?? pod.creator ?? ''}` : ''} />
+          <PageAiAssistant page={`pod:${name}`} context={pod ? `Pod: ${pod.name}, 状态: ${pod.status}, CPU: ${pod.cpu}核, 内存: ${sizeUnit(pod.mem)?.n ?? pod.mem}${sizeUnit(pod.mem)?.unit ?? ''}, 存储: ${sizeUnit(pod.storage)?.n ?? pod.storage}${sizeUnit(pod.storage)?.unit ?? ''}, GPU: ${(pod.gpus ?? []).join(',')}, 类型: ${pod.type ?? ''}, 创建者: ${pod.creator_label ?? pod.creator ?? ''}` : ''} />
         </div>
       </div>
         )}
@@ -218,7 +218,7 @@ export default function PodDetail() {
       <AiInsightPanel
         page={`pod:${name}`}
         title={`Pod ${name} 洞察`}
-        context={pod ? `Pod: ${pod.name}, 状态: ${pod.status}, CPU: ${pod.cpu}核, 内存: ${pod.mem}GB, 存储: ${pod.storage}GB, GPU: ${(pod.gpus ?? []).join(',')}, 类型: ${pod.type ?? ''}, 创建者: ${pod.creator_label ?? pod.creator ?? ''}, 成员: ${(pod.members ?? []).map((m: string) => pod.labels?.[m] || m).join(', ')}, 角色: ${pod.my_role ?? ''}` : ''}
+        context={pod ? `Pod: ${pod.name}, 状态: ${pod.status}, CPU: ${pod.cpu}核, 内存: ${sizeUnit(pod.mem)?.n ?? pod.mem}${sizeUnit(pod.mem)?.unit ?? ''}, 存储: ${sizeUnit(pod.storage)?.n ?? pod.storage}${sizeUnit(pod.storage)?.unit ?? ''}, GPU: ${(pod.gpus ?? []).join(',')}, 类型: ${pod.type ?? ''}, 创建者: ${pod.creator_label ?? pod.creator ?? ''}, 成员: ${(pod.members ?? []).map((m: string) => pod.labels?.[m] || m).join(', ')}, 角色: ${pod.my_role ?? ''}` : ''}
       />
       </div>
 
@@ -285,9 +285,9 @@ export default function PodDetail() {
             <p className="text-sm font-medium">资源</p>
             <div className="grid grid-cols-1 gap-1.5 @sm:grid-cols-2">
               <MetricCard size="sm" icon={<Cpu size={13} />} label="CPU 规格" value={pod?.cpu ?? '—'} suffix="核" />
-              <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存规格" value={pod?.mem ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<MemoryStick size={13} />} label="内存规格" value={sizeUnit(pod?.mem)?.n ?? pod?.mem ?? '—'} suffix={sizeUnit(pod?.mem)?.unit ?? ''} />
               <MetricCard size="sm" icon={<Monitor size={13} />} label="GPU 规格" value={(pod?.gpus ?? []).length} suffix="卡" />
-              <MetricCard size="sm" icon={<HardDrive size={13} />} label="存储规格" value={pod?.storage ?? '—'} suffix="GB" />
+              <MetricCard size="sm" icon={<HardDrive size={13} />} label="存储规格" value={sizeUnit(pod?.storage)?.n ?? pod?.storage ?? '—'} suffix={sizeUnit(pod?.storage)?.unit ?? ''} />
             </div>
             {metrics && (
               <>

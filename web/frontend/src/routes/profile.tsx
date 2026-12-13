@@ -17,7 +17,7 @@ import { api } from '@/api/client'
 import { aiApi } from '@/api/ai'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
-import { checkForUpdate } from '@/lib/sw-update'
+import { checkForUpdate, acceptUpdate } from '@/lib/sw-update'
 import { isPushSupported, getSubscriptionState, subscribePush, unsubscribePush, type PushState } from '@/lib/push'
 import { usePwaInstall } from '@/lib/pwa-install'
 import { isBadgeSupported } from '@/lib/app-badge'
@@ -71,10 +71,14 @@ export default function Profile() {
   const handleCheckUpdate = async () => {
     setChecking(true)
     const found = await checkForUpdate()
-    setChecking(false)
     if (found) {
-      toast({ type: 'info', message: '发现新版本，即将刷新…' })
-    } else {
+      // found 只意味着 waiting/instaling worker 存在——必须再 acceptUpdate()
+      // (发 SKIP_WAITING→controllerchange→main.tsx reload),否则「即将刷新」永远不发生。
+      toast({ type: 'info', message: '发现新版本，正在更新…' })
+      await acceptUpdate()
+    }
+    setChecking(false)
+    if (!found) {
       toast({ type: 'success', message: '已是最新版本' })
     }
   }

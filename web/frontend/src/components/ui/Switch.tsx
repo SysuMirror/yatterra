@@ -21,14 +21,12 @@ export function Switch({ checked, onChange, disabled, label, ...rest }: SwitchPr
       <div
         className="relative w-[44px] h-[26px] rounded-full transition-colors duration-200"
         style={{
-          background: checked
-            ? 'var(--accent, #0a84ff)'
-            : 'rgba(120,120,128,0.16)',
+          background: checked ? 'var(--accent-solid)' : 'var(--surface-3)',
         }}
       >
         <motion.div
           className="absolute top-[2px] w-[22px] h-[22px] rounded-full bg-white"
-          style={{ boxShadow: '0 1px 3px rgba(0,0,0,0.15), 0 0 0 0.5px rgba(0,0,0,0.04)' }}
+          style={{ boxShadow: 'var(--shadow-1)' }}
           animate={{ left: checked ? '20px' : '2px' }}
           transition={{ type: 'spring', stiffness: 500, damping: 30 }}
         />

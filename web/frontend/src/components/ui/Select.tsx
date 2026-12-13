@@ -89,7 +89,7 @@ export function Select({ value, onChange, options, placeholder = '选择...', la
         aria-expanded={open}
         aria-controls={listboxId}
         onClick={() => { haptic('light'); setOpen(!open) }}
-        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] text-sm border-[0.5px] border-black/8 bg-white/62 hover:bg-white/72 focus:outline-none focus:border-accent focus:shadow-[0_0_0_3.5px_rgba(10,132,255,0.18)] transition-all duration-100"
+        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 h-9 rounded-xs text-sm border border-line bg-surface-0 hover:bg-surface-2 focus:outline-none focus:border-accent focus:ring-[3.5px] focus:ring-accent/20 transition-all duration-100"
       >
         <span className={selected ? 'text-ink' : 'text-muted'}>
           {selected?.label || placeholder}
@@ -103,7 +103,7 @@ export function Select({ value, onChange, options, placeholder = '选择...', la
             ref={listboxRef}
             id={listboxId}
             role="listbox"
-            className="fixed py-1 rounded-xl border-[0.5px] border-black/[0.06] bg-white/95 backdrop-blur-xl shadow-2 z-[var(--z-popover)] whitespace-normal"
+            className="fixed py-1 rounded-md border border-line bg-surface-0/95 backdrop-blur-xl shadow-2 z-[var(--z-popover)] whitespace-normal"
             style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: 'min(60vh, 320px)', overflowY: 'auto', overscrollBehavior: 'contain' } as React.CSSProperties}
           >
             {options.map((opt) => (
@@ -115,7 +115,7 @@ export function Select({ value, onChange, options, placeholder = '选择...', la
                 onClick={() => { haptic('light'); onChange(opt.value); setOpen(false) }}
                 className={cn(
                   'block w-full text-left px-3.5 py-2 text-sm transition-all active:scale-[0.98]',
-                  opt.value === value ? 'text-accent font-medium bg-accent-light' : 'text-ink hover:bg-black/[0.03]',
+                  opt.value === value ? 'text-accent-link font-medium bg-accent-light' : 'text-ink hover:bg-surface-2',
                 )}
               >
                 {opt.label}

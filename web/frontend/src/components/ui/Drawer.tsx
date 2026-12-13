@@ -57,20 +57,11 @@ export function Drawer({ open, onClose, side = 'right', title, width = 'w-[380px
           {/* Panel */}
           <motion.div
             className={cn(
-              'absolute top-0 bottom-0 flex flex-col',
-              side === 'left' ? 'left-0' : 'right-0',
+              'absolute top-0 bottom-0 flex flex-col bg-surface-0/90 backdrop-blur-xl shadow-2',
+              side === 'left' ? 'left-0 border-r border-line' : 'right-0 border-l border-line',
               width,
               className,
             )}
-            style={{
-              background: 'rgba(255,255,255,0.88)',
-              backdropFilter: 'blur(40px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-              border: side === 'left' ? 'right: 0.5px solid rgba(0,0,0,0.06)' : 'left: 0.5px solid rgba(0,0,0,0.06)',
-              boxShadow: side === 'left'
-                ? '4px 0 24px rgba(0,0,0,0.08)'
-                : '-4px 0 24px rgba(0,0,0,0.08)',
-            }}
             variants={slideVariants[side]}
             initial="initial"
             animate="animate"
@@ -78,11 +69,11 @@ export function Drawer({ open, onClose, side = 'right', title, width = 'w-[380px
             transition={{ type: 'spring', stiffness: 300, damping: 30 }}
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-5 h-14 border-b border-black/[0.06]">
+            <div className="flex items-center justify-between px-5 h-14 border-b border-line">
               {title && <h3 className="text-sm font-semibold">{title}</h3>}
               <button
                 onClick={onClose}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-black/[0.04] active:bg-black/[0.06] transition-colors ml-auto"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-surface-2 active:bg-surface-3 transition-colors ml-auto"
               >
                 <X size={16} />
               </button>

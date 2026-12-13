@@ -15,10 +15,10 @@ export function Disclosure({ title, defaultOpen = false, children, className }: 
   const [open, setOpen] = useState(defaultOpen)
 
   return (
-    <div className={cn('border-[0.5px] border-black/[0.06] rounded-xl overflow-hidden', className)}>
+    <div className={cn('border border-line rounded-md overflow-hidden bg-surface-0', className)}>
       <button
         onClick={() => { haptic('light'); setOpen(!open) }}
-        className="w-full flex items-center gap-2 px-4 py-3 text-sm font-semibold text-ink hover:bg-black/[0.02] active:scale-[0.98] transition-all"
+        className="w-full flex items-center gap-2 px-4 py-3 text-sm font-semibold text-ink hover:bg-surface-2 active:scale-[0.98] transition-all"
       >
         <motion.span
           animate={{ rotate: open ? 90 : 0 }}

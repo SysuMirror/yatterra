@@ -129,14 +129,14 @@
     "page": "/infra/fleet",
     "inconvenience": "所有主机卡片铺满，选中一台之后图表仍和卡片抢同一层。",
     "kind": "radical",
-    "source": "frontend/src/routes/infra/fleet.tsx",
+    "source": "frontend/src/routes/infra/host.tsx",
     "marker": "ux-fleet-rail"
   },
   {
     "page": "/infra/fleet",
     "inconvenience": "主机按目录顺序排，磁盘最满的节点不会排到前面。",
     "kind": "fix",
-    "source": "frontend/src/routes/infra/fleet.tsx",
+    "source": "frontend/src/routes/infra/host.tsx",
     "marker": "ux-fleet-disk-sort"
   },
   {
@@ -311,14 +311,14 @@
     "page": "/ops/orders",
     "inconvenience": "订单没有按状态分开看。",
     "kind": "fix",
-    "source": "frontend/src/routes/ops/orders.tsx",
+    "source": "frontend/src/routes/ops/pricing.tsx",
     "marker": "ux-orders-status"
   },
   {
     "page": "/ops/orders",
     "inconvenience": "不能按用户或订单号收窄订单。",
     "kind": "fix",
-    "source": "frontend/src/routes/ops/orders.tsx",
+    "source": "frontend/src/routes/ops/pricing.tsx",
     "marker": "ux-orders-find"
   },
   {
@@ -339,14 +339,14 @@
     "page": "/billing/overview",
     "inconvenience": "账户列表不能按组名或 ID 收窄。",
     "kind": "fix",
-    "source": "frontend/src/routes/billingOverview.tsx",
+    "source": "frontend/src/routes/billing.tsx",
     "marker": "ux-billov-find"
   },
   {
     "page": "/billing/overview",
     "inconvenience": "余额高低不决定顺序，余额最多的组要自己找。",
     "kind": "fix",
-    "source": "frontend/src/routes/billingOverview.tsx",
+    "source": "frontend/src/routes/billing.tsx",
     "marker": "ux-billov-sort"
   },
   {
@@ -563,14 +563,14 @@
     "page": "/infra/fleet",
     "inconvenience": "机器对比加载失败只剩一句错误，没有就地重试。",
     "kind": "fix",
-    "source": "frontend/src/routes/infra/fleet.tsx",
+    "source": "frontend/src/routes/infra/host.tsx",
     "marker": "ux-fleet-retry"
   },
   {
     "page": "/infra/fleet",
     "inconvenience": "图表和表格的切换按钮在手机上太矮。",
     "kind": "fix",
-    "source": "frontend/src/routes/infra/fleet.tsx",
+    "source": "frontend/src/routes/infra/host.tsx",
     "marker": "ux-fleet-view-tap"
   },
   {

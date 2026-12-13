@@ -32,8 +32,8 @@ export function DocHint({ section, item = 0, label = '文档', title, className,
       to={`/docs?s=${encodeURIComponent(section)}&i=${item}`}
       title={title ?? '查看相关文档'}
       className={cn(
-        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted',
-        'hover:text-accent hover:bg-accent/[0.08] transition-colors',
+        'inline-flex items-center gap-1 rounded-xs px-1.5 py-0.5 text-xs text-muted',
+        'hover:text-accent-link hover:bg-surface-2 transition-colors',
         className,
       )}
     >

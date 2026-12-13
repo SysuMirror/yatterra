@@ -88,13 +88,13 @@ export function Tabs({ tabs, active, onChange, className, swipeable = false, onb
     <div className={cn('relative', className)} {...(swipeable ? swipeBind() : {})}>
       <div
         ref={containerRef}
-        className="relative flex gap-0.5 p-1 rounded-xl bg-black/[0.03] overflow-x-auto"
+        className="relative flex gap-0.5 p-1 rounded-md bg-surface-2 overflow-x-auto"
         role="tablist"
         style={{ scrollbarWidth: 'none' }}
       >
         {/* Sliding indicator */}
         <motion.div
-          className="absolute top-1 bottom-1 rounded-lg bg-white/90 shadow-1"
+          className="absolute top-1 bottom-1 rounded-xs bg-surface-0 shadow-1"
           animate={{ left: indicator.left, width: indicator.width }}
           transition={{ type: 'spring', stiffness: 400, damping: 30 }}
         />
@@ -112,7 +112,7 @@ export function Tabs({ tabs, active, onChange, className, swipeable = false, onb
             role="tab"
             aria-selected={active === tab.key}
             className={cn(
-              'relative z-10 flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap flex-shrink-0',
+              'relative z-10 flex items-center gap-1.5 px-3.5 py-2.5 rounded-xs text-sm font-medium transition-colors duration-150 whitespace-nowrap flex-shrink-0',
               active === tab.key ? 'text-ink' : 'text-muted hover:text-ink-2 active:text-ink',
             )}
           >

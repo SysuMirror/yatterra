@@ -6,6 +6,8 @@
 # ── 密钥与凭证 ──────────────────────────────────────────────────────────────
 .env
 .env.*
+.runtime-*.env
+maintenance.status
 !.env.example
 *.conf
 !gunicorn.conf.py
@@ -106,6 +108,7 @@ htmlcov/
 
 # ── Node / 前端 ─────────────────────────────────────────────────────────────
 node_modules/
+.pnpm-store/
 web/frontend/node_modules/
 web/frontend/dist/
 web/frontend/.vite/

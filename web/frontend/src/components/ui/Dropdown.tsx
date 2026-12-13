@@ -43,7 +43,7 @@ export function Dropdown({ trigger, items, align = 'right', className }: Dropdow
             id={menuId}
             role="menu"
             className={cn(
-              'absolute top-full mt-1 py-1 min-w-[180px] rounded-xl border-[0.5px] border-black/[0.06] bg-white/95 backdrop-blur-xl shadow-2 z-[var(--z-popover)]',
+              'absolute top-full mt-1 py-1 min-w-[180px] rounded-md border border-line bg-surface-0/95 backdrop-blur-xl shadow-2 z-[var(--z-popover)]',
               align === 'right' ? 'right-0' : 'left-0',
             )}
             style={{ paddingBottom: 'calc(0.25rem + var(--sab, 0px))' }}
@@ -61,7 +61,7 @@ export function Dropdown({ trigger, items, align = 'right', className }: Dropdow
                 onClick={() => { haptic(item.danger ? 'heavy' : 'light'); item.onClick(); setOpen(false) }}
                 className={cn(
                   'w-full flex items-center gap-2.5 px-3.5 py-2 text-sm transition-all active:scale-[0.98]',
-                  item.danger ? 'text-bad hover:bg-bad-bg' : 'text-ink hover:bg-black/[0.03]',
+                  item.danger ? 'text-bad hover:bg-bad-bg' : 'text-ink hover:bg-surface-2',
                   item.disabled && 'opacity-40 pointer-events-none',
                 )}
               >

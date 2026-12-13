@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Box, Server, HardDrive, Database, Globe, Monitor,
   Workflow, Plug, Bot, Code2, ShieldCheck, FolderOpen, Users, User,
   BookOpen, Swords, ChevronLeft, ChevronRight, X, ShieldQuestion, ScanSearch,
-  Wallet, Coins, BarChart3,
+  Wallet, Coins, BarChart3, Activity,
 } from 'lucide-react'
 import { useSidebarStore } from '@/stores/sidebar'
 import { openPodPicker } from '@/ide/PodPicker'

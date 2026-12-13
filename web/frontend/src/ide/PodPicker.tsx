@@ -20,11 +20,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Check, ChevronRight } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronRight, Clock3, LayoutGrid } from 'lucide-react'
 import { api } from '@/api/client'
 import { Dialog } from '@/components/ui/Dialog'
 import { SearchBar } from '@/components/ui/SearchBar'
-import { Badge } from '@/components/ui/Badge'
 import { podStatusLabel } from '@/lib/format'
 import { haptic } from '@/lib/haptic'
 import { cn } from '@/lib/cn'
@@ -40,14 +39,6 @@ export interface PodLite {
   status?: string
   my_role?: string | null
   my_role_for_display?: string | null
-}
-
-const STATUS_VARIANT: Record<string, 'ok' | 'muted' | 'warn' | 'bad'> = {
-  Running: 'ok',
-  Stopped: 'muted',
-  Pending: 'warn',
-  Failed: 'bad',
-  Succeeded: 'ok',
 }
 
 const ROLE_LABEL: Record<string, string> = {
@@ -126,7 +117,9 @@ function PodPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   }
 
   return (
-    <Dialog open={open} onClose={onClose} title="切换 Pod" description="各 Pod 的 IDE 布局独立保存" width="max-w-md">
+    <Dialog open={open} onClose={onClose} title="切换工作区" description="文件、终端与面板布局按 Pod 独立保存" width="max-w-xl"
+      className="ide-pod-picker rounded-2xl p-0 sm:p-0 [&>div:nth-child(2)]:border-b [&>div:nth-child(2)]:border-line [&>div:nth-child(2)]:px-5 [&>div:nth-child(2)]:pb-5 [&>div:nth-child(2)]:pt-6 [&>div:nth-child(2)_h3]:text-lg sm:[&>div:nth-child(2)]:px-6">
+      <div className="px-5 pb-5 pt-1 sm:px-6 sm:pb-6">
       <SearchBar value={q} onChange={setQ} placeholder="搜索 Pod…" className="mb-3" />
 
       {isLoading && pods.length === 0 ? (
@@ -157,11 +150,16 @@ function PodPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
       <button
         type="button"
         onClick={() => { haptic('light'); onClose(); navigate('/pods') }}
-        className="mt-3 w-full flex items-center justify-center gap-1 py-2.5 rounded-xl text-sm font-medium text-accent hover:bg-accent/8 active:bg-accent/12 transition-colors"
+        className="mt-4 flex min-h-11 w-full items-center gap-3 rounded-xl border border-line bg-surface-1 px-3.5 py-3 text-left transition hover:border-accent/30 hover:bg-accent/5 active:bg-accent/10"
       >
-        浏览全部 Pod
-        <ChevronRight size={14} />
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent"><LayoutGrid size={15} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-medium text-ink">浏览全部 Pod</span>
+          <span className="mt-0.5 block text-[11px] text-muted">查看资源状态或创建新工作区</span>
+        </span>
+        <ChevronRight size={16} className="shrink-0 text-muted" />
       </button>
+      </div>
     </Dialog>
   )
 }
@@ -169,8 +167,10 @@ function PodPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div>
-      <div className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">{title}</div>
-      <div className="space-y-0.5">{children}</div>
+      <div className="mb-2 flex items-center gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+        {title === '最近' ? <Clock3 size={12} /> : <LayoutGrid size={12} />}{title}
+      </div>
+      <div className="space-y-1">{children}</div>
     </div>
   )
 }
@@ -183,22 +183,33 @@ function PodRow({ pod, current, onPick }: { pod: PodLite; current: boolean; onPi
       onClick={() => onPick(pod.name)}
       aria-current={current ? 'true' : undefined}
       className={cn(
-        'w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-left transition-all active:scale-[0.98]',
-        current ? 'bg-accent/8' : 'hover:bg-black/[0.04] active:bg-black/[0.06]',
+        'group flex min-h-14 w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all active:scale-[0.99]',
+        current
+          ? 'border-accent/25 bg-accent/8'
+          : 'border-transparent hover:border-line hover:bg-surface-1 active:bg-surface-2',
       )}
     >
-      <span className="w-4 h-4 shrink-0 grid place-items-center">
-        {current && <Check size={15} className="text-accent" />}
+      <span className={cn(
+        'grid size-9 shrink-0 place-items-center rounded-lg border font-mono text-[11px] font-semibold',
+        current ? 'border-accent/20 bg-accent/12 text-accent' : 'border-line bg-surface-2 text-muted group-hover:text-ink',
+      )}>
+        {pod.name.slice(0, 2).toUpperCase()}
       </span>
-      <span className="min-w-0 flex-1 font-mono text-[13px] font-medium text-ink truncate" title={pod.name}>
-        {pod.name}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="truncate font-mono text-[13px] font-medium text-ink" title={pod.name}>{pod.name}</span>
+          {current && <span className="shrink-0 rounded bg-accent/12 px-1.5 py-0.5 text-[9px] font-medium text-accent">当前</span>}
+        </span>
+        <span className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+          {role || '工作区'}
+          <span className="size-0.5 rounded-full bg-line-strong" />
+          <span className={cn('size-1.5 rounded-full', pod.status === 'Running' ? 'bg-emerald-500' : pod.status === 'Failed' ? 'bg-red-500' : 'bg-muted/50')} />
+          {podStatusLabel(pod.status || 'Stopped')}
+        </span>
       </span>
-      {role && <span className="shrink-0 text-[11px] text-muted">{role}</span>}
-      {pod.status && (
-        <Badge variant={STATUS_VARIANT[pod.status] ?? 'muted'} dot>
-          {podStatusLabel(pod.status)}
-        </Badge>
-      )}
+      {current
+        ? <Check size={16} className="shrink-0 text-accent" />
+        : <ArrowUpRight size={15} className="shrink-0 text-muted/50 transition group-hover:text-accent" />}
     </button>
   )
 }

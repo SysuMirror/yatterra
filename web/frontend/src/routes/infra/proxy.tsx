@@ -20,7 +20,6 @@ import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
 import { AiFormHelper } from '@/components/domain/AiFormHelper'
 import { api } from '@/api/client'
-import InfraNav from '@/components/infra/InfraNav'
 import { useToastStore } from '@/stores/toast'
 import { DOMAIN } from '@/lib/site'
 
@@ -86,7 +85,6 @@ export default function InfraProxy() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="list"
         header={

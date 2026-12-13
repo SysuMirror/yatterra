@@ -29,6 +29,7 @@ RUN sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh
 RUN printf '%s\n' \
       'export MODULEPATH=/shared/modules/Core:/shared/modules${MODULEPATH:+:$MODULEPATH}' \
       '[ -r /etc/profile.d/lmod.sh ] && . /etc/profile.d/lmod.sh' \
+      '[ -r /shared/scripts/default-modules.sh ] && . /shared/scripts/default-modules.sh' \
       > /etc/profile.d/00-yatterra-modules.sh \
     && chmod 0644 /etc/profile.d/00-yatterra-modules.sh \
     && printf '%s\n' '[ -r /etc/profile.d/00-yatterra-modules.sh ] && . /etc/profile.d/00-yatterra-modules.sh' >> /etc/bash.bashrc

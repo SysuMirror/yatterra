@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logutil  # noqa: E402
 import siteconf  # noqa: E402
 from maintenance_executor import execute_plan  # noqa: E402
-from maintenance_ingest import collect  # noqa: E402
+from maintenance_ingest import collect, _in_scope  # noqa: E402
 from maintenance_learning import learn_terminal, record_outcome, stage_harness_candidates  # noqa: E402
 from maintenance_planner import investigate  # noqa: E402
 from maintenance_store import MaintenanceStore  # noqa: E402
@@ -33,9 +33,13 @@ def heartbeat(enabled):
     """Expose daemon state to the web process without sharing its environment."""
     path = siteconf.path("maintenance.status")
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"enabled": enabled, "ts": time.time()}, f)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump({"enabled": enabled, "ts": time.time()}, f)
+        os.replace(tmp, path)
+    except OSError as exc:
+        # Discovery must continue even if the status directory is unavailable.
+        log(f"heartbeat failed: {exc}")
 
 
 def _learn_results(store):
@@ -82,7 +86,7 @@ def tick(store):
     manually_queued = {row["incident_id"] for row in runs}
     for row in runs:
         incident = store.get_incident(row["incident_id"])
-        if not incident or not store.claim(incident["id"], expected_status=incident["status"]):
+        if not incident or not _in_scope(store, incident) or not store.claim(incident["id"], expected_status=incident["status"]):
             continue
         try:
             if not store.start_run(row["id"]):
@@ -101,14 +105,18 @@ def tick(store):
         except ValueError:
             limit = 1
         candidates = store._conn().execute(
-            "SELECT id FROM maintenance_incidents WHERE status='open' "
-            "AND category!='security' AND lease_until<=? ORDER BY created_at LIMIT ?",
-            (time.time(), limit),
+            "SELECT id FROM maintenance_incidents i WHERE status='open' "
+            "AND category!='security' AND lease_until<=? "
+            "AND NOT EXISTS (SELECT 1 FROM maintenance_cooldowns c "
+            "WHERE c.scope=i.resource AND c.until_ts>?) ORDER BY created_at LIMIT ?",
+            (time.time(), time.time(), limit),
         ).fetchall()
         for candidate in candidates:
             if candidate["id"] in manually_queued:
                 continue
             incident = store.get_incident(candidate["id"])
+            if not incident or not _in_scope(store, incident):
+                continue
             if not store.claim(incident["id"], expected_status=incident["status"]):
                 continue
             rid = None
@@ -127,6 +135,8 @@ def tick(store):
     rows = store._conn().execute("SELECT * FROM maintenance_incidents WHERE status IN ('open','planned','failed') AND category!='security' AND lease_until<=? ORDER BY created_at LIMIT 10", (time.time(),)).fetchall()
     for row in rows:
         incident = store.get_incident(row["id"])
+        if not incident or not _in_scope(store, incident):
+            continue
         ok, reason = store.guard(incident["resource"], incident["id"])
         if not ok:
             continue

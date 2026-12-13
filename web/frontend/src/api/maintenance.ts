@@ -24,5 +24,5 @@ export const maintenanceApi = {
   activate: (name: string, revision: string | number) => api.post<MaintenanceRecord>(`${base}/harnesses/${enc(name)}/activate`, { revision }),
   retire: (name: string, revision: string | number) => api.post<MaintenanceRecord>(`${base}/harnesses/${enc(name)}/retire`, { revision: Number(revision) }),
   /** SSE must not use apiFetch (it owns a timeout/abort and expects a finite response). */
-  eventStream: (signal?: AbortSignal) => fetch(`/api${base}/events/stream`, { credentials: 'same-origin', signal, headers: { Accept: 'text/event-stream' } }),
+  eventStream: (signal?: AbortSignal, after = 0) => fetch(`/api${base}/events/stream?after=${after}`, { credentials: 'same-origin', signal, headers: { Accept: 'text/event-stream' } }),
 }

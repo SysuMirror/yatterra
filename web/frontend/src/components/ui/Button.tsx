@@ -14,21 +14,17 @@ interface ButtonProps extends Omit<HTMLMotionProps<'button'>, 'children'> {
 }
 
 const variants: Record<Variant, string> = {
-  primary:
-    'text-white bg-accent/85 glass-blur shadow-[0_0_0_0.5px_rgba(10,132,255,0.35),0_2px_10px_rgba(10,132,255,0.28)] hover:bg-accent/95 active:bg-accent',
-  secondary:
-    'text-ink bg-[var(--glass-bg)] glass-blur border-[0.5px] border-black/8 shadow-1 hover:bg-[var(--glass-bg-strong)] active:bg-[var(--glass-bg-strong)]',
-  outline:
-    'text-ink-2 bg-[var(--glass-bg-weak)] glass-blur border border-black/12 hover:bg-[var(--glass-bg)] hover:text-ink active:bg-[var(--glass-bg-strong)]',
-  ghost: 'text-ink-2 hover:bg-black/[0.04] active:bg-black/[0.06]',
-  danger:
-    'text-white bg-bad/85 glass-blur shadow-[0_0_0_0.5px_rgba(255,69,58,0.35),0_2px_10px_rgba(255,69,58,0.25)] hover:bg-bad/95 active:bg-bad',
+  primary:   'text-white bg-accent-solid rounded-xs font-semibold hover:brightness-110 active:brightness-95',
+  secondary: 'text-ink bg-surface-2 border border-line rounded-xs hover:bg-surface-3',
+  outline:   'text-ink-2 bg-transparent border border-line rounded-xs hover:border-line-strong hover:text-ink',
+  ghost:     'text-ink-2 bg-transparent rounded-xs hover:bg-surface-2',
+  danger:    'text-white bg-bad rounded-xs font-semibold hover:brightness-110',
 }
 
 const sizes: Record<Size, string> = {
-  sm: 'px-3 py-1.5 text-xs rounded-lg gap-1.5',
-  md: 'px-4 py-2 text-sm rounded-xl gap-2',
-  lg: 'px-5 py-2.5 text-[15px] rounded-xl gap-2',
+  sm: 'px-3 h-7 text-xs gap-1.5',
+  md: 'px-4 h-9 text-sm gap-2',
+  lg: 'px-5 h-10 text-[15px] gap-2',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -36,7 +32,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     <motion.button
       ref={ref}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center whitespace-nowrap font-semibold transition-colors duration-100 select-none',
+        'inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-colors duration-100 select-none',
         'focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-accent/25',
         variants[variant],
         sizes[size],

@@ -18,7 +18,7 @@ import { Select } from '@/components/ui/Select'
 import { CodeChip } from '@/components/ui/CodeChip'
 import { FileBrowser, type FileEntry } from '@/components/domain/FileBrowser'
 import { api } from '@/api/client'
-import InfraNav from '@/components/infra/InfraNav'
+import { HostStorageCapacity, CapacityNotice } from '@/components/domain/ServiceCapacity'
 import { useToastStore } from '@/stores/toast'
 import { useAuth } from '@/hooks/useAuth'
 import { useState } from 'react'
@@ -253,7 +253,6 @@ export default function InfraStorage() {
 
   return (
     <>
-      <InfraNav />
       <PageShell
         archetype="list"
         header={
@@ -269,6 +268,12 @@ export default function InfraStorage() {
         }
         main={
           <>
+
+      <section>
+        <SectionHeader title="宿主存储容量" meta="每 30 秒刷新" />
+        <CapacityNotice />
+        <HostStorageCapacity />
+      </section>
 
       {/* AI Insight */}
       {!isLoading && data && (

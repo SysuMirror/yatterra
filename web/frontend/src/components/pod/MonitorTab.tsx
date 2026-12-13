@@ -9,6 +9,7 @@ import { MarkdownContent } from '@/components/ai'
 import { api } from '@/api/client'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { sizeUnit } from '@/lib/format'
 
 // Lazy-load the recharts-dependent chart panel (~495 KiB).
 // This prevents recharts and its shared deps (redux, reselect, immer)
@@ -28,7 +29,7 @@ export function MonitorTab({ metrics, history, pod }: { metrics: any; history: a
       ...(metrics?.gpus?.length > 0
         ? metrics.gpus.map((g: any) => `GPU ${g.index}: 利用率 ${g.util}%, 显存 ${formatBytes((g.mem_used ?? 0) * 1024 * 1024)}/${formatBytes((g.mem_total ?? 0) * 1024 * 1024)}, 温度 ${g.temp}°C`)
         : []),
-      `Pod 规格: CPU ${pod?.cpu ?? '?'}核, 内存 ${pod?.mem ?? '?'}GB, 存储 ${pod?.storage ?? '?'}GB`,
+      `Pod 规格: CPU ${pod?.cpu ?? '?'}核, 内存 ${sizeUnit(pod?.mem)?.n ?? pod?.mem}${sizeUnit(pod?.mem)?.unit ?? ''}, 存储 ${sizeUnit(pod?.storage)?.n ?? pod?.storage}${sizeUnit(pod?.storage)?.unit ?? ''}`,
     ].join('\n')
     try {
       const res = await aiApi.analyze({
