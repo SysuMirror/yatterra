@@ -83,7 +83,7 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
       className={cn('ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] transition hover:bg-white/10 hover:text-white', menu === 'list' ? 'bg-white/10 text-white' : 'text-white/40')}>
       <List size={15} /><span className="hidden sm:inline">会话</span><span className="tabular-nums text-white/30">{sessions.length}</span>
     </button>
-    {menu === 'list' && <div className="absolute right-2 top-12 z-30 max-h-[min(420px,70dvh)] w-[min(320px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#2c2c2e] p-2 text-xs text-white shadow-2xl">
+    <div className={cn('absolute right-2 top-12 z-30 max-h-[min(420px,70dvh)] w-[min(320px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#2c2c2e] p-2 text-xs text-white shadow-2xl', menu !== 'list' && !menu?.startsWith('session:') && 'hidden')}>
       <div className="flex items-center justify-between px-2 pb-2 pt-1"><span className="font-medium text-white/85">全部会话</span><span className="text-[10px] text-white/30">关闭标签不会结束会话</span></div>
       {sessions.length === 0 && <p className="px-2 py-8 text-center text-white/35">还没有会话</p>}
       {(['personal', 'shared'] as const).map((scope) => {
@@ -103,12 +103,12 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
               <button onClick={() => { setMenu(null); onFlags(s.id, { pinned: !s.pinned }) }} className={menuItem}>{s.pinned ? <PinOff size={13} /> : <Pin size={13} />}{s.pinned ? '取消置顶' : '固定置顶'}</button>
               <button onClick={() => { setMenu(null); onFlags(s.id, { locked: !s.locked }) }} className={menuItem}>{s.locked ? <LockOpen size={13} /> : <Lock size={13} />}{s.locked ? '解除锁定' : '锁定会话'}</button>
               <div className="my-1 h-px bg-white/8" />
-              <button disabled={s.locked} title={s.locked ? '请先解除锁定' : '终止会话及其进程'} onClick={() => { setMenu(null); setKillId(s.id) }} className={cn(menuItem, 'text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30')}><Power size={13} />结束会话</button>
+              <button disabled={s.locked} title={s.locked ? '请先解除锁定' : '永久删除 tmux 会话及其进程'} onClick={() => { setMenu(null); setKillId(s.id) }} className={cn(menuItem, 'text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30')}><Power size={13} />永久删除会话</button>
             </div>}
           </div>)}
         </div>
       })}
-    </div>}
+    </div>
 
     {transferId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setTransferId(null)}>
       <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">
@@ -122,11 +122,11 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
     </div>}
     {killId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setKillId(null)}>
       <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">
-        <h3 className="text-sm font-semibold">结束终端会话？</h3>
-        <p className="mt-2 text-xs leading-5 text-white/60">“{byId.get(killId)?.name}” 中正在运行的进程将被终止。关闭标签页不会结束会话。</p>
+        <h3 className="text-sm font-semibold">永久删除 tmux 会话？</h3>
+        <p className="mt-2 text-xs leading-5 text-white/60">“{byId.get(killId)?.name}” 的 tmux 会话及其中正在运行的进程将被永久终止，此操作不可恢复。关闭标签页不会结束会话。</p>
         <div className="mt-5 flex justify-end gap-2">
           <button onClick={() => setKillId(null)} className="rounded px-3 py-1.5 text-xs text-white/70 hover:bg-white/10">取消</button>
-          <button onClick={() => { const id = killId; setKillId(null); onKill(id) }} className="rounded bg-red-600 px-3 py-1.5 text-xs hover:bg-red-500">结束会话</button>
+          <button onClick={() => { const id = killId; setKillId(null); onKill(id) }} className="rounded bg-red-600 px-3 py-1.5 text-xs hover:bg-red-500">永久删除</button>
         </div>
       </div>
     </div>}
