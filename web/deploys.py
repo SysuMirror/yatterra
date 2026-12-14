@@ -141,6 +141,8 @@ def get(group, did):
 
 
 def _mutate(group, did, fn):
+    import quarantine
+    quarantine.assert_mutable(group)
     fd = _state_lock()          # load/改/save 全程持锁, 避免与其它写者互相覆盖
     try:
         state = load()
@@ -156,6 +158,8 @@ def _mutate(group, did, fn):
 
 
 def add(group, spec):
+    import quarantine
+    quarantine.assert_mutable(group)
     _fd = _state_lock()
     state = load()
     deps = state.setdefault("deploys", {}).setdefault(group, [])
@@ -212,6 +216,9 @@ def _group_cards(group):
         return False, []
     if not g:
         return False, []
+    import quarantine
+    if quarantine.member_status(group)["quarantined"]:
+        return True, []
     if g.get("type") != "gpu":
         return True, []
     return True, sorted(g.get("gpus") or [])

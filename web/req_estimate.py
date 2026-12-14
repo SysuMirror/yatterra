@@ -253,7 +253,8 @@ def request_for(g):
     triggers restarts on its own.
     """
     name = g.get("name", "")
-    limit_cpu = parse_cpu(g.get("cpu", "1"))
+    quarantined = bool(g.get("_quarantined"))
+    limit_cpu = 0.01 if quarantined else parse_cpu(g.get("cpu", "1"))
     limit_mem = parse_mem_gi(g.get("mem", "1Gi"))
     limit_storage = parse_storage_gi(g.get("storage", "1Gi"))
     st = load_state()
@@ -265,11 +266,11 @@ def request_for(g):
     storage_req = fmt_storage_gi(min(limit_storage, FLOOR_STORAGE_GI))
     if e.get("cpu_ewma") is None or e.get("samples", 0) < 3:
         # not enough history → conservative fallback
-        cpu_req = fmt_cpu(min(limit_cpu, max(FLOOR_CPU, limit_cpu * DEFAULT_REQ_FRACTION)))
+        cpu_req = "10m" if quarantined else fmt_cpu(min(limit_cpu, max(FLOOR_CPU, limit_cpu * DEFAULT_REQ_FRACTION)))
         mem_req = fmt_mem_gi(min(limit_mem, max(FLOOR_MEM_GI, limit_mem * DEFAULT_REQ_FRACTION)))
         return cpu_req, mem_req, storage_req
     eff_cpu, eff_mem = eff_cpu_mem(e)
-    cpu_req = fmt_cpu(_target_cpu(eff_cpu, limit_cpu))
+    cpu_req = "10m" if quarantined else fmt_cpu(_target_cpu(eff_cpu, limit_cpu))
     mem_req = fmt_mem_gi(_target_mem_gi(eff_mem, limit_mem))
     return cpu_req, mem_req, storage_req
 

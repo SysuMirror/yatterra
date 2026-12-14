@@ -546,6 +546,25 @@ def pod_limits():
     return jsonify(quota.limits(g.api_user))
 
 
+@pods_bp.route("/<name>/quarantine", methods=["GET"])
+@api_pod("member")
+def get_pod_quarantine(name):
+    import quarantine
+    row = quarantine.member_status(name)
+    reason = ""
+    since = None
+    if row.get("quarantined") and row.get("id"):
+        q = quarantine.get(row["id"], include_steps=False)
+        reason = ((q or {}).get("target") or {}).get("reason", "")
+        since = (q or {}).get("updated")
+    item = dict(row, reason=reason, since=since) if row.get("quarantined") else None
+    return jsonify({"quarantined": bool(row.get("quarantined")),
+                    "status": row.get("status", "none"),
+                    "reason": reason, "since": since,
+                    "generation": row.get("generation", 0),
+                    "items": [item] if item else []})
+
+
 # ═══════════════════════════════════════════════════════════════
 #  GET /api/pods/<name>  — pod detail (status, role, creds, env, deps)
 # ═══════════════════════════════════════════════════════════════
@@ -562,12 +581,15 @@ def get_pod(name):
     grp_mk = [_minio_cred_card(k) for k in minio_mod.list_keys() if (k.get("label") or "").lower() == _gn]
     env = pod.get("env", {})
     deps = deploys.list_for(name)
+    import quarantine
+    quarantine_info = quarantine.member_status(name)
     _owners = pod.get("owners", [])
     _members = pod.get("members", [])
     _labels = users.user_labels(list(_owners) + list(_members)
                                 + [pod.get("creator", "")])
     return jsonify({
         "name": name,
+        "quarantine": quarantine_info,
         # connection info (was on the old SSR detail page, lost in SPA rewrite)
         "ssh": {
             "host": siteconf.PUBLIC_HOST,

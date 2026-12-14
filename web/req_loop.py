@@ -284,6 +284,10 @@ def resize_pod_inplace(pod, cpu_str, mem_str):
 
 
 def reconcile(name, g, sample, now):
+    import quarantine
+    if g.get("_quarantined"):
+        return False
+    quarantine.assert_mutable(name)
     """Maybe in-place resize the pod's request. Returns True if resized."""
     limit_cpu = _parse_cpu(g.get("cpu", "1"))
     limit_mem = _parse_mem_gi(g.get("mem", "1Gi"))

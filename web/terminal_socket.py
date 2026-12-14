@@ -153,10 +153,16 @@ class TerminalSocket:
                     self.registry.update(tid, last_attached_at=time.time())
                 thread = Thread(target=self._reader, args=(rec,), daemon=True)
                 rec["thread"] = thread
+            try:
+                import quarantine
+                quarantine_info = quarantine.member_status(row["pod"])
+            except Exception:
+                quarantine_info = {"quarantined": False, "status": "none"}
             self._safe_send(request.sid, "terminal_attached",
                             {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,
                              "snapshot": snapshot, "snapshot_seq": 0, "read_only": read_only,
                              "writer": live["cid"] if read_only else None,
+                             "quarantine": quarantine_info,
                              "history_may_be_incomplete": True})
             # Start the reader only after the snapshot event: clients can rely
             # on seq=0 snapshot preceding every incremental output packet.

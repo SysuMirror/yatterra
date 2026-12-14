@@ -127,6 +127,186 @@ def scan_finding_status(fingerprint):
     return jsonify({"ok": True})
 
 
+# ── 凭证暴露与人工确认封禁 ────────────────────────────────────────────────
+def _q_error(fn):
+    try:
+        return fn()
+    except (ValueError, KeyError) as e:
+        return jsonify({"error": str(e)}), 400
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 403
+
+
+def _quarantine_dto(row):
+    if not row:
+        return None
+    target = row.get("target") or {}
+    return {"id": row["id"], "generation": row["generation"],
+            "status": row["status"], "group": row["group_name"],
+            "target": row["group_name"], "reason": target.get("_quarantine", {}).get("reason", ""),
+            "options": target.get("_quarantine", {}).get("options", {}), "error": row.get("error"),
+            "created_at": row.get("updated"), "original": row.get("original"),
+            "target_config": target, "steps": row.get("steps", [])}
+
+
+@security_bp.route("/credentials", methods=["GET"])
+@require_auth(min_role="super")
+def credentials():
+    import credential_exposure
+    import quarantine
+    limit = min(1000, max(1, int(request.args.get("limit", 200))))
+    scope = (request.args.get("scope") or request.args.get("group") or "").strip() or None
+    items = credential_exposure.list_exposures(scope=scope, limit=limit)
+    latest = {}
+    for row in quarantine.list_for():
+        if row["status"] not in ("released", "failed"):
+            latest.setdefault(row["group_name"], row["id"])
+    for row in items:
+        row["id"] = row["identity"]
+        row["exposure_id"] = row["identity"]
+        row["group"] = row.get("scope") if str(row.get("scope", "")).startswith("group-") else None
+        row["pod"] = row["group"]
+        row["kind"] = "private-key"
+        row["severity"] = "high"
+        row["status"] = "open"
+        row["title"] = "私钥暴露（内容已脱敏）"
+        row["path"] = row.get("file")
+        row["advice"] = "人工复核后填写封禁原因并确认；平台不自动删除文件或轮换密钥。"
+        row["quarantine_id"] = latest.get(row["group"])
+    return jsonify({"items": items, "summary": {"total": len(items), "open": len(items)}})
+
+
+@security_bp.route("/quarantine-drafts", methods=["POST"])
+@require_auth(min_role="super")
+def create_quarantine_draft():
+    import quarantine
+    b = request.get_json(silent=True) or {}
+    name = str(b.get("group") or b.get("pod") or "").strip()
+    reason = str(b.get("reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "封禁原因不能为空"}), 400
+    target = {k: v for k, v in (b.get("options") or {}).items()
+              if k in ("cpu_minutes", "disable_gpu", "deny_egress", "preserve_files")}
+    target["reason"] = reason
+    target["exposure_ids"] = [str(x) for x in (b.get("exposure_ids") or [])][:100]
+    row = quarantine.create(name, target, idempotency_key=b.get("idempotency_key"),
+                            actor=current_username() or "unknown",
+                            reason=target.get("reason", ""), options=target)
+    return jsonify(_quarantine_dto(row)), 201
+
+
+@security_bp.route("/quarantine-drafts/<qid>", methods=["PATCH"])
+@require_auth(min_role="super")
+def update_quarantine_draft(qid):
+    import quarantine
+    b = request.get_json(silent=True) or {}
+    old = quarantine.get(qid)
+    if not old:
+        return jsonify({"error": "隔离记录不存在"}), 404
+    if old["status"] != "draft":
+        return jsonify({"error": "只有草稿可以修改"}), 409
+    target = dict(old.get("target") or {})
+    target.update(b.get("options") or {})
+    if "reason" in b:
+        target["reason"] = str(b.get("reason") or "").strip()
+    if "exposure_ids" in b:
+        target["exposure_ids"] = [str(x) for x in (b.get("exposure_ids") or [])][:100]
+    old_meta = dict(target.get("_quarantine") or {})
+    old_meta["options"] = dict(b.get("options") or {})
+    old_meta["reason"] = str(b.get("reason") or old_meta.get("reason") or "").strip()
+    target["_quarantine"] = old_meta
+    row = quarantine.update_draft(qid, target)
+    return jsonify(_quarantine_dto(row))
+
+
+@security_bp.route("/quarantine-drafts/<qid>/confirm", methods=["POST"])
+@require_auth(min_role="super")
+def confirm_quarantine_draft(qid):
+    import quarantine
+    b = request.get_json(silent=True) or {}
+    if b.get("confirmed") is not True:
+        return jsonify({"error": "需要明确确认封禁"}), 400
+    old = quarantine.get(qid)
+    if not old:
+        return jsonify({"error": "隔离记录不存在"}), 404
+    if int(b.get("generation", -1)) != int(old["generation"]):
+        return jsonify({"error": "封禁代次已变化，请刷新后重试"}), 409
+    key = str(b.get("idempotency_key") or "").strip()
+    if len(key) < 8:
+        return jsonify({"error": "缺少幂等键"}), 400
+    if not quarantine.by_idempotency(key):
+        row = quarantine.confirm(qid, idempotency_key=key, expected_generation=old["generation"])
+    else:
+        row = quarantine.by_idempotency(key)
+        if row["id"] != qid:
+            return jsonify({"error": "幂等键已用于其他封禁"}), 409
+    audit.record("security_quarantine_confirm", detail=f"id={qid} generation={old['generation']}",
+                 actor=current_username() or "unknown")
+    return jsonify(_quarantine_dto(row)), 202
+
+
+@security_bp.route("/quarantines", methods=["GET"])
+@require_auth(min_role="super")
+def list_quarantines():
+    import quarantine
+    name = (request.args.get("group") or "").strip() or None
+    return jsonify({"items": [_quarantine_dto(r) for r in quarantine.list_for(name)]})
+
+
+@security_bp.route("/quarantines/<qid>", methods=["GET"])
+@require_auth(min_role="super")
+def get_quarantine(qid):
+    import quarantine
+    row = quarantine.get(qid)
+    if not row:
+        return jsonify({"error": "隔离记录不存在"}), 404
+    return jsonify(_quarantine_dto(row))
+
+
+@security_bp.route("/quarantines/<qid>/retry", methods=["POST"])
+@require_auth(min_role="super")
+def retry_quarantine(qid):
+    import quarantine
+    row = quarantine.retry(qid)
+    if not row:
+        return jsonify({"error": "隔离记录不存在"}), 404
+    return jsonify(_quarantine_dto(row)), 202
+
+
+@security_bp.route("/quarantines/<qid>/release", methods=["POST"])
+@require_auth(min_role="super")
+def release_quarantine(qid):
+    import quarantine
+    b = request.get_json(silent=True) or {}
+    old = quarantine.get(qid)
+    if not old:
+        return jsonify({"error": "隔离记录不存在"}), 404
+    if int(b.get("generation", -1)) != int(old["generation"]):
+        return jsonify({"error": "封禁代次已变化，请刷新后重试"}), 409
+    row = quarantine.release(qid, str(b.get("reason") or ""))
+    audit.record("security_quarantine_release", detail=f"id={qid} generation={old['generation']}",
+                 actor=current_username() or "unknown")
+    return jsonify(_quarantine_dto(row)), 202
+
+
+@security_bp.route("/pods/<name>/security", methods=["GET"])
+@require_auth(min_role="super")
+def pod_security(name):
+    import quarantine
+    state = groups.load_state().get("groups", {})
+    if name not in state:
+        return jsonify({"error": "Pod 不存在"}), 404
+    findings = scan_svc.list_findings(scope=name, limit=200)
+    try:
+        import podwatch
+        patrol = podwatch.get_profile(name)
+    except Exception:
+        patrol = {}
+    return jsonify({"pod": name, "findings": {"items": findings},
+                    "patrol": patrol or {},
+                    "quarantines": {"items": [_quarantine_dto(r) for r in quarantine.list_for(name)]}})
+
+
 # ── ARTEX 端到端渗透 ────────────────────────────────────────────────────────
 def _artex_guard(fn):
     """把 ArtexError 收敛成 502。"""

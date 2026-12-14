@@ -6,6 +6,7 @@ import audit
 import req_estimate
 import siteconf
 import nodes
+import quarantine
 
 # --- constants ---
 STATE_FILE = siteconf.path("groups.json")
@@ -265,13 +266,36 @@ def load_state():
         return json.load(f)
 
 
-def save_state(state):
+def quarantine_save_state(state):
+    """Serialize state writers and atomically replace groups.json."""
+    import fcntl, tempfile
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(state, f, indent=2, sort_keys=True)
-    os.replace(tmp, STATE_FILE)
-    os.chmod(STATE_FILE, 0o600)
+    lock_path = STATE_FILE + ".lock"
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd, tmp = tempfile.mkstemp(prefix=".groups-", suffix=".tmp",
+                                   dir=os.path.dirname(STATE_FILE))
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(state, f, indent=2, sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, STATE_FILE)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def save_state(state):
+    quarantine_save_state(state)
+
+
+def assert_mutable_current(state):
+    if getattr(quarantine._local, "bypass", False):
+        return
+    for name in (state.get("groups") or {}):
+        quarantine.assert_mutable(name)
 
 
 def gen_password(n=16):
@@ -290,10 +314,10 @@ def alloc_index(state):
 
 
 # --- kubectl ---
-def kubectl(*args, check=True, timeout=30):
+def kubectl(*args, check=True, timeout=30, input=None):
     cmd = ["kubectl", "-n", NS] + list(args)
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input)
     except subprocess.TimeoutExpired:
         if check:
             raise RuntimeError(f"kubectl {' '.join(args)} timed out after {timeout}s")
@@ -529,6 +553,8 @@ def _windows_deployment_yaml(g):
             continue
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(v)}')
     for k, v in sorted((g.get("env") or {}).items()):
+        if g.get("_quarantined") and k.upper() in ("NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "CUDA_VISIBLE_DEVICES"):
+            continue
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(str(v))}')
     env_block = "\n".join(env_lines)
     return f"""apiVersion: apps/v1
@@ -565,7 +591,7 @@ spec:
         - containerPort: 8080
         resources:
           limits:
-            cpu: "{g['cpu']}"
+            cpu: "{('10m' if g.get('_quarantined') else g['cpu'])}"
             memory: "{g['mem']}"
             ephemeral-storage: "{g['storage']}"
           requests:
@@ -620,7 +646,7 @@ def _android_deployment_yaml(g):
         # Pick a sensible device profile; overridable via group env below.
         '        - name: EMULATOR_DEVICE\n          value: "Samsung Galaxy S10"',
         # GPU acceleration: host mode leverages KVM for hardware GL.
-        '        - name: EMULATOR_GPU\n          value: "host"',
+        '        - name: EMULATOR_GPU\n          value: "' + ('off' if g.get('_quarantined') else 'host') + '"',
         # Set ADB port explicitly (default 5555).
         f'        - name: ADB_PORT\n          value: "{ANDROID_ADB_PORT}"',
     ]
@@ -633,6 +659,8 @@ def _android_deployment_yaml(g):
             continue
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(v)}')
     for k, v in sorted((g.get("env") or {}).items()):
+        if g.get("_quarantined") and k.upper() in ("NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "CUDA_VISIBLE_DEVICES"):
+            continue
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(str(v))}')
     env_block = "\n".join(env_lines)
     return f"""apiVersion: apps/v1
@@ -691,7 +719,7 @@ spec:
         - containerPort: {ANDROID_APPIUM_PORT}
         resources:
           limits:
-            cpu: "{g['cpu']}"
+            cpu: "{('10m' if g.get('_quarantined') else g['cpu'])}"
             memory: "{g['mem']}"
             ephemeral-storage: "{g['storage']}"
           requests:
@@ -731,8 +759,8 @@ def deployment_yaml(g):
         return _windows_deployment_yaml(g)
     if g.get("type") == "android":
         return _android_deployment_yaml(g)
-    is_gpu = g["type"] == "gpu"
-    cpu = g["cpu"]; mem = g["mem"]
+    is_gpu = g["type"] == "gpu" and not g.get("_quarantined")
+    cpu = "10m" if g.get("_quarantined") else g["cpu"]; mem = g["mem"]
     # limits = user-set cap; requests = EWMA estimate from actual usage
     req_cpu, req_mem, req_storage = req_estimate.request_for(g)
     env_lines = [
@@ -784,6 +812,8 @@ def deployment_yaml(g):
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(v)}')
     # admin-managed custom env vars (g["env"] = {KEY: VALUE})
     for k, v in sorted((g.get("env") or {}).items()):
+        if g.get("_quarantined") and k.upper() in ("NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "CUDA_VISIBLE_DEVICES"):
+            continue
         env_lines.append(f'        - name: {k}\n          value: {json.dumps(str(v))}')
     env_block = "\n".join(env_lines)
     cmd = _cmd_block(g)
@@ -1096,6 +1126,7 @@ def write_manifest(g):
 
 
 def apply_group(g):
+    quarantine.assert_mutable(g["name"])
     path = write_manifest(g)
     kubectl("apply", "-f", path)
     # If the internal-port list is now empty the manifest no longer contains the
@@ -1684,6 +1715,7 @@ def _purge_group_artifacts(name):
 
 
 def reset_password(name):
+    quarantine.assert_mutable(name)
     state = load_state()
     if name not in state["groups"]:
         raise ValueError(f"组 {name} 不存在")
@@ -1744,6 +1776,7 @@ def _qty_bytes(value):
 
 
 def resize_group(name, cpu, mem, storage=None):
+    quarantine.assert_mutable(name)
     """Change CPU, memory, and the /data cap. Returns ``(group, info)``.
 
     CPU and memory limits are applied by a rollout restart. Storage only grows
@@ -1873,6 +1906,7 @@ def _retarget_store_labels(old, new):
 
 
 def rename_group(old, new, progress=None):
+    quarantine.assert_mutable(old)
     """Rename a group. Ports and index stay, so the ssemarket entry does not move.
 
     The directory is renamed on the node that holds it, then the state key,
@@ -2277,6 +2311,8 @@ def _check_env_key(key):
 
 
 def set_env(name, key, value):
+    quarantine.assert_mutable(name)
+    quarantine.assert_mutable(name)
     state = load_state()
     if name not in state["groups"]:
         raise ValueError(f"组 {name} 不存在")
@@ -2292,6 +2328,8 @@ def set_env(name, key, value):
 
 
 def delete_env(name, key):
+    quarantine.assert_mutable(name)
+    quarantine.assert_mutable(name)
     state = load_state()
     if name not in state["groups"]:
         raise ValueError(f"组 {name} 不存在")
