@@ -133,7 +133,7 @@ class TmuxBackend:
             "printf \"%s\\n\" \"$geometry\"; "
             "case \"$geometry\" in *\"\\t1\\t\"*) flag=-a;; *) flag=;; esac; "
             "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
-            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -500 -t \"$2\"")
+            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -10000 -t \"$2\"")
         scripts = {
             "ensure": "exec runuser -u cloud -- mkdir -p " + TMUX_DIR + " && exec runuser -u cloud -- chmod 700 " + TMUX_DIR,
             "cap": "exec runuser -u cloud -- tmux -V",
@@ -313,14 +313,14 @@ class TmuxBackend:
         screen_lines = screen.splitlines()[-300:]
         if height > 0 and not alt and history:
             history = b"\n".join(history.splitlines()[:-height])
-        history_lines = history.splitlines()[-2000:]
+        history_lines = history.splitlines()[-10000:]
         if alt:
             history_lines = []
         out = bytearray(b"\x1b[?1049l")
         if alt:
             out += b"\x1b[?1049h"
         if history_lines:
-            out += b"\n".join(history_lines[-2000:]) + b"\n"
+            out += b"\n".join(history_lines[-10000:]) + b"\n"
         # Absolute positioning avoids scrolling/line-wrapping differences for
         # wide glyphs, box drawing and fullscreen TUIs.  EL clears stale cells.
         for index, line in enumerate(screen_lines):

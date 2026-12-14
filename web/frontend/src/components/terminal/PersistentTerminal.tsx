@@ -74,6 +74,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let socket: TerminalSocket | null = null
       let term: any = null
       let observer: ResizeObserver | null = null
+      let wheelTarget: HTMLElement | null = null
+      let onWheel: ((event: WheelEvent) => void) | null = null
       let retryTimer: ReturnType<typeof setTimeout> | null = null
       let attachAttempts = 0
       let oscHandler: { dispose(): void } | null = null
@@ -90,7 +92,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           term = new XTerm({
             cursorBlink: true, fontSize,
             fontFamily: '"SF Mono", "Menlo", "Consolas", monospace',
-            scrollback: 3000, allowProposedApi: true,
+            scrollback: 10000, allowProposedApi: true,
             theme: {
               background: '#1d1d1f', foreground: '#f5f5f7', cursor: '#0a84ff',
               selectionBackground: 'rgba(10,132,255,0.25)',
@@ -103,6 +105,18 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           const fit = new FitAddon()
           term.loadAddon(fit); term.open(hostRef.current); termRef.current = term
+          // Own wheel scrolling at the terminal surface. This prevents parent
+          // panes from stealing the gesture and works even when a fullscreen
+          // application has focus; positive amounts move toward older output.
+          wheelTarget = hostRef.current
+          onWheel = (event: WheelEvent) => {
+            if (!event.deltaY || !term) return
+            event.preventDefault()
+            const lineHeight = Math.max(12, term.options.fontSize || 14)
+            const lines = Math.max(1, Math.min(20, Math.ceil(Math.abs(event.deltaY) / lineHeight)))
+            term.scrollLines(event.deltaY < 0 ? lines : -lines)
+          }
+          wheelTarget.addEventListener('wheel', onWheel, { passive: false })
           // xterm's parser buffers OSC sequences across writes and handles
           // both BEL and ST terminators, including sequences split by sockets.
           oscHandler = term.parser.registerOscHandler(52, (data: string) => {
@@ -228,6 +242,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         clipboardWritable.current = false
         oscHandler?.dispose()
         observer?.disconnect()
+        if (wheelTarget && onWheel) wheelTarget.removeEventListener('wheel', onWheel)
         if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
         try { socket?.close() } catch { /* ignore */ }
         try { term?.dispose() } catch { /* ignore */ }
