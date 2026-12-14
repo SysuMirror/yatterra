@@ -3,6 +3,7 @@
 Only HMAC fingerprints and metadata are stored. Legacy exposure rows remain the
 migration baseline (historical/pending rescan), never authoritative presence.
 """
+import base64
 import hashlib
 from contextlib import closing, contextmanager
 import logging
@@ -61,6 +62,18 @@ def _key_file(path):
 
 
 def _parse(blob):
+    # PEM candidates also match regex/source literals. Require a strict base64
+    # body before asking the key parsers (which may ignore invalid bytes).
+    lines = blob.strip().splitlines()
+    if len(lines) < 3 or not re.fullmatch(rb"-----BEGIN [A-Z0-9 ]+-----", lines[0]) or \
+            lines[-1] != b"-----END " + lines[0][11:]:
+        return None
+    try:
+        body = base64.b64decode(b"".join(lines[1:-1]), validate=True)
+    except ValueError:
+        return None
+    if blob.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----") and not body.startswith(b"openssh-key-v1\x00"):
+        return None
     if b"-----BEGIN CERTIFICATE-----" in blob:
         try:
             cert = x509.load_pem_x509_certificate(blob)

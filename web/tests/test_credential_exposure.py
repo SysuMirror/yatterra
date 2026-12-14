@@ -43,6 +43,11 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(list(ce.detect(pub, "id_rsa.pub")), [])
         self.assertIsNone(ce._parse(pub))
 
+    def test_detector_source_literals_are_not_credentials(self):
+        with open(ce.__file__, "rb") as fh:
+            source = fh.read()
+        self.assertEqual(list(ce.detect(source, ce.__file__)), [])
+
     def test_extensionless_and_identity_persistence(self):
         raw = pem(ed25519.Ed25519PrivateKey.generate())
         path = os.path.join(self.tmp.name, "ssh_host_ed25519_key")
