@@ -120,7 +120,7 @@ class TmuxBackend:
             "set-option -t \"$2\" focus-events on \\; "
             "set-option -t \"$2\" extended-keys on \\; "
             "set-option -t \"$2\" base-index 1 \\; "
-            "set-option -t \"$2\" mouse off \\; "
+            "set-option -t \"$2\" mouse on \\; "
             "set-option -t \"$2\" automatic-rename off \\; "
             "set-option -t \"$2\" visual-bell off \\; "
             "set-option -t \"$2\" remain-on-exit off \\; "

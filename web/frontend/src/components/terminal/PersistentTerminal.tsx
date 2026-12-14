@@ -114,7 +114,17 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             event.preventDefault()
             const lineHeight = Math.max(12, term.options.fontSize || 14)
             const lines = Math.max(1, Math.min(20, Math.ceil(Math.abs(event.deltaY) / lineHeight)))
-            term.scrollLines(event.deltaY < 0 ? lines : -lines)
+            if (term.buffer.active.type === 'alternate') {
+              // Fullscreen TUIs own the screen. tmux's WheelUpPane binding
+              // enters copy-mode, whose history survives application redraws.
+              if (!socket?.connected || term.options.disableStdin) return
+              const buffer = term.buffer.active
+              const button = event.deltaY < 0 ? 64 : 65
+              const mouse = `\x1b[<${button};${buffer.cursorX + 1};${buffer.cursorY + 1}M`
+              terminalClient.input(socket, terminalId, connectionId, mouse.repeat(lines))
+            } else {
+              term.scrollLines(event.deltaY < 0 ? lines : -lines)
+            }
           }
           wheelTarget.addEventListener('wheel', onWheel, { passive: false })
           // xterm's parser buffers OSC sequences across writes and handles
