@@ -21,7 +21,9 @@ export interface TerminalWorkspaceHandle extends PersistentTerminalHandle {}
 export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWorkspaceProps>(
   function TerminalWorkspace({ pod, className, headerless = false, footer }, ref) {
     const store = useTerminalSessionsStore()
-    const termRef = useRef<PersistentTerminalHandle>(null)
+    const termRefs = useRef(new Map<string, PersistentTerminalHandle>())
+    const activeIdRef = useRef<string | null>(null)
+    activeIdRef.current = store.activeId
     const [takeOver, setTakeOver] = useState(false)
     const [busy, setBusy] = useState<BusyInfo | null>(null)
     const [creating, setCreating] = useState(false)
@@ -44,14 +46,16 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     }, [])
     useEffect(() => {
       if (!openIds.length) return
-      const timer = window.setInterval(() => { store.load(pod, true).catch(() => {}) }, 10_000)
+      // Presence is pushed by Socket.IO; avoid a kubectl UID + tmux list
+      // probe every ten seconds just to refresh the same rows.
+      const timer = window.setInterval(() => { store.load(pod, true).catch(() => {}) }, 60_000)
       return () => window.clearInterval(timer)
     }, [pod, store.load, openIds.length])
 
     useImperativeHandle(ref, () => ({
-      fit: () => termRef.current?.fit(),
-      getFontSize: () => termRef.current?.getFontSize() ?? 14,
-      setFontSize: (px) => termRef.current?.setFontSize(px),
+      fit: () => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.fit() },
+      getFontSize: () => { const id = activeIdRef.current; return (id && termRefs.current.get(id)?.getFontSize()) || 14 },
+      setFontSize: (px) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.setFontSize(px) },
     }), [])
 
     const create = async (scope: 'personal' | 'shared' = 'personal') => {
@@ -93,11 +97,14 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       }
       catch (e: any) { toast({ type: 'error', message: e?.message || '结束失败' }) }
     }
-    const status = useCallback((state: string, writer: string | null) => {
-      if (active) store.applyStatus(active.id, state, writer)
+    const status = useCallback((state: string, writer: string | null, terminalId: string) => {
+      store.applyStatus(terminalId, state, writer)
       if (state === 'gone' || state === 'lost') store.load(pod, true).catch(() => {})
-    }, [active?.id, pod, store.applyStatus, store.load])
-    const onBusy = useCallback((info: BusyInfo | null) => { setBusy(info); setTakeOver(false) }, [])
+    }, [pod, store.applyStatus, store.load])
+    const onBusy = useCallback((info: BusyInfo | null, terminalId: string) => {
+      if (terminalId !== activeIdRef.current) return
+      setBusy(info); setTakeOver(false)
+    }, [])
 
     return <div className={cn('flex h-full min-h-0 flex-col bg-[#1d1d1f] text-white', className)}>
       <QuarantineNotice pod={pod} compact />
@@ -109,8 +116,18 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
         onTransfer={transfer}
         onKill={kill} />}
       <div className="relative min-h-0 flex-1">
-        {active ? <PersistentTerminal key={active.id} ref={termRef} pod={pod} terminalId={active.id} active
-          canWrite={active.canWrite} takeOver={takeOver} onBusy={onBusy} onStatus={status} /> :
+        {openIds.map((id) => {
+          const session = sessions.find((s) => s.id === id)
+          if (!session) return null
+          return <div key={id} className={cn('absolute inset-0', id !== active?.id && 'hidden')}>
+            <PersistentTerminal ref={(handle) => {
+              if (handle) termRefs.current.set(id, handle)
+              else termRefs.current.delete(id)
+            }} pod={pod} terminalId={id} active canWrite={session.canWrite} takeOver={takeOver}
+              visible={id === active?.id} onBusy={onBusy} onStatus={status} />
+          </div>
+        })}
+        {!active ?
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/45">
             <TerminalSquare size={32} strokeWidth={1.2} />
             {store.capabilities && !store.capabilities.tmuxInstalled ?
@@ -127,7 +144,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
               </button>
             </div>
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
-          </div>}
+          </div> : null}
         {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-[#302a1e]/95 px-4 py-3 text-xs text-amber-100">
           <span className="flex items-center gap-1.5"><ShieldCheck size={14} />{busy.writer ? `“${busy.writer}” 正在使用此终端` : '此终端正被另一连接占用'}</span>
           <button onClick={() => { setBusy(null); setTakeOver(true) }} className="rounded bg-amber-500 px-3 py-1.5 font-medium text-black hover:bg-amber-400">接管并继续</button>

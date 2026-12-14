@@ -14,15 +14,16 @@ export interface PersistentTerminalProps {
   pod: string
   terminalId: string
   active: boolean
+  visible: boolean
   canWrite: boolean
   takeOver: boolean
-  onBusy: (busy: BusyInfo | null) => void
-  onStatus: (state: string, writer: string | null) => void
+  onBusy: (busy: BusyInfo | null, terminalId: string) => void
+  onStatus: (state: string, writer: string | null, terminalId: string) => void
 }
 
 /** One active view only: switching tabs disposes both xterm and its socket. */
 export const PersistentTerminal = forwardRef<PersistentTerminalHandle, PersistentTerminalProps>(
-  function PersistentTerminal({ pod, terminalId, active, takeOver, onBusy, onStatus }, ref) {
+  function PersistentTerminal({ pod, terminalId, active, visible, takeOver, onBusy, onStatus }, ref) {
     const hostRef = useRef<HTMLDivElement>(null)
     const termRef = useRef<any>(null)
     const fitRef = useRef<() => void>(() => {})
@@ -38,6 +39,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const callbacks = useRef({ onBusy, onStatus })
     callbacks.current = { onBusy, onStatus }
     const attachedOnce = useRef(false)
+    const takeOverRef = useRef(takeOver)
+    takeOverRef.current = takeOver
 
     const copyText = async (text: string, fromApp: boolean) => {
       if (!text) return
@@ -75,7 +78,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let attachAttempts = 0
       let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-      setStatus('connecting'); setError(''); callbacks.current.onBusy(null)
+      setStatus('connecting'); setError(''); callbacks.current.onBusy(null, terminalId)
 
       ;(async () => {
         try {
@@ -136,8 +139,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             attachAttempts = 0
             setError('')
             setStatus(readOnly ? 'readonly' : 'open')
-            callbacks.current.onBusy(null)
-            callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null)
+            callbacks.current.onBusy(null, terminalId)
+            callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null, terminalId)
             attachedOnce.current = true
             fitRef.current()
             if (!readOnly) {
@@ -148,7 +151,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           }
           const sendAttach = () => {
             if (disposed || !socket?.connected) return
-            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOver && !attachedOnce.current })
+            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOverRef.current && !attachedOnce.current })
           }
           socket.on('connect', sendAttach)
           socket.on('terminal_attached', attached)
@@ -176,17 +179,17 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               setStatus('closed')
             }
             if (state === 'gone' || state === 'lost' || state === 'closed') setStatus('closed')
-            callbacks.current.onStatus(state, null)
+            callbacks.current.onStatus(state, null, terminalId)
           })
           socket.on('terminal_busy', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
-            callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null, connectedAt: msg.connected_at })
+            callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null, connectedAt: msg.connected_at }, terminalId)
             setStatus('readonly')
           })
           socket.on('terminal_error', (msg: any) => {
             if (disposed || msg?.connection_id !== connectionId) return
             if (msg.code === 'BUSY' || msg.code === 'TAKEOVER_REQUIRED') {
-              callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null })
+              callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null }, terminalId)
               return
             }
             const permanent = ['FORBIDDEN', 'NOT_FOUND', 'POD_NOT_FOUND', 'POD_NOT_RUNNING', 'SESSION_GONE', 'BAD_TERMINAL', 'BAD_CONNECTION', 'RATE_LIMITED']
@@ -199,7 +202,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             }
             setError(msg.error || msg.message || msg.code || '终端连接失败')
             setStatus('error')
-            callbacks.current.onStatus('error', null)
+            callbacks.current.onStatus('error', null, terminalId)
           })
           socket.on('disconnect', () => { if (!disposed) setStatus('connecting') })
           socket.on('connect_error', (e: any) => {
@@ -230,9 +233,20 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         try { term?.dispose() } catch { /* ignore */ }
         termRef.current = null; socket = null; term = null
         fitRef.current = () => {}
-        callbacks.current.onBusy(null)
+        callbacks.current.onBusy(null, terminalId)
       }
-    }, [pod, terminalId, active, takeOver, nonce]) // fontSize is applied live below
+    }, [pod, terminalId, active, nonce]) // fontSize is applied live below
+
+    useEffect(() => {
+      if (!visible) return
+      // A hidden xterm cannot measure its container. Refit and restore focus
+      // when its kept-alive tab becomes visible; no new socket or attach.
+      const frame = requestAnimationFrame(() => {
+        fitRef.current()
+        if (!termRef.current?.options.disableStdin) termRef.current?.focus()
+      })
+      return () => cancelAnimationFrame(frame)
+    }, [visible])
 
     useEffect(() => {
       if (termRef.current) {
