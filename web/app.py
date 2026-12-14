@@ -448,7 +448,21 @@ socketio = SocketIO(app, async_mode='threading',
 
 # Persistent terminals: separate modules, legacy PTY protocol remains below.
 terminal_registry_store = terminal_registry.Registry()
-tmux_backend = tmux_terminal.TmuxBackend()
+class _HostTerminalBackend:
+    """Keep ordinary Pods on kubectl; known remote hosts use direct tmux."""
+    def __init__(self):
+        self.local = tmux_terminal.KubeApiTmuxBackend()
+        self.remote = tmux_terminal.RemoteTmuxBackend(
+            key="/opt/yatterra/.ssh/tencentcloud_ed25519")
+
+    def _pick(self, pod):
+        return self.remote if pod == "tencentcloud" else self.local
+
+    def __getattr__(self, name):
+        return lambda pod, *args, **kwargs: getattr(self._pick(pod), name)(pod, *args, **kwargs)
+
+
+tmux_backend = _HostTerminalBackend()
 
 # --- REST API (all API blueprints) ---
 register_all_blueprints(app)
