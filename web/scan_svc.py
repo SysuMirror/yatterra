@@ -29,6 +29,8 @@ import time
 
 import siteconf
 import runtime_db
+import credential_exposure
+import redaction
 
 log = logging.getLogger(__name__)
 
@@ -1024,11 +1026,65 @@ def scan_host():
     return findings
 
 
-SCANS = {"code": scan_code, "files": scan_files, "k8s": scan_k8s, "host": scan_host}
+def scan_credentials(roots=None):
+    """Bounded private-key inventory; persist and return redacted findings only.
+
+    Coverage is deliberately reported rather than implying exhaustive traversal:
+    files, bytes, skipped/unreadable files and scan limits are all accounted for.
+    """
+    roots = roots or _roots()
+    key = redaction.load_or_create_key(siteconf.path("credential_identity.key"))
+    findings, records = [], []
+    seen, candidates, read_ok, bytes_read = set(), 0, 0, 0
+    capped = False
+    for path in _walk(roots, code_only=False, limit=_MAX_FILES * 2):
+        candidates += 1
+        try:
+            st = os.stat(path)
+            if st.st_size > 1024 * 1024:
+                continue
+            with open(path, "rb") as fh:
+                data = fh.read(1024 * 1024)
+        except OSError:
+            continue
+        read_ok += 1
+        bytes_read += len(data)
+        hits = list(credential_exposure.detect(data, path))
+        if not hits:
+            continue
+        # One exposure record per file keeps noise and storage bounded.
+        line, kind, encrypted, raw = hits[0]
+        identity = redaction.identity(raw, key)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec = {"identity": identity, "file": path, "line": line,
+               "scope": _scope_of(path), "key_type": kind, "encrypted": int(encrypted)}
+        records.append(rec)
+        findings.append(_mk("secret/private-key", "high",
+                            "私钥暴露（内容已脱敏）" + (" [加密]" if encrypted else ""),
+                            path, line, "[REDACTED PRIVATE KEY]",
+                            f"检测到 {kind}；仅保存 HMAC 标识，不保存密钥内容。",
+                            scope=rec["scope"]))
+        findings[-1]["fingerprint"] = identity[:16]
+        if len(findings) >= _CAP_PER_CHECK:
+            capped = True
+            break
+    credential_exposure.upsert(records)
+    coverage = {"files_visited": candidates, "files_read": read_ok,
+                "bytes_read": bytes_read, "exposures": len(findings),
+                "truncated": capped, "max_files": _MAX_FILES * 2,
+                "max_file_bytes": 1024 * 1024, "max_exposures": _CAP_PER_CHECK}
+    log.info("credential scan coverage=%s", coverage)
+    return findings
+
+
+SCANS = {"code": scan_code, "files": scan_files, "k8s": scan_k8s, "host": scan_host,
+         "credentials": scan_credentials}
 
 
 # ── 存储 ────────────────────────────────────────────────────────────────────
-MYSQL_TABLES = ("scan_run", "scan_finding")
+MYSQL_TABLES = ("scan_run", "scan_finding", "credential_exposure")
 MYSQL_DDL = (
     """CREATE TABLE IF NOT EXISTS rt_scan_run (
       id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, ts DOUBLE NOT NULL,
@@ -1251,7 +1307,7 @@ def run_scan(kinds=None, trigger="manual"):
             "n_low,duration_s,error) VALUES(?,?,?,?,?,?,?,?,?,?)" % _table("run"),
             (now, trigger, len(all_f), n_new, counts["critical"], counts["high"],
              counts["medium"], counts["low"], round(now - t0, 2), err))
-        if set(kinds) >= {"code", "files", "k8s", "host"} and not err:
+        if set(kinds) >= {"code", "files", "k8s", "host", "credentials"} and not err:
             _auto_resolve(all_f)
     except Exception as e:
         log.exception("scan persist failed")
@@ -1271,7 +1327,7 @@ def _alert_new(new_hi):
             cert_alerts.notify_admins(
                 f"scan:{f['fingerprint']}", "scan-finding",
                 f"安全巡检发现 [{f['severity']}] {f['title']}",
-                f"[{f.get('scope', '?')}] {f['file']}:{f['line']} — {f['snippet'][:120]}",
+                f"[{f.get('scope', '?')}] {f['file']}:{f['line']} — {redaction.redact(f.get('detail', ''))}",
                 url="/ops/scan", urgency="high")
     except Exception:
         log.exception("scan alert failed")
@@ -1291,13 +1347,14 @@ def candidates_for_scope(scope, limit=30):
     """取某 Pod 的 L1 候选（未忽略、非 llm 来源），供 LLM 复核。"""
     limit = max(1, min(100, int(limit)))
     init_db()
-    return _read(
+    return [dict(r, snippet=redaction.redact(r.get("snippet", ""), 300),
+                detail=redaction.redact(r.get("detail", ""), 600)) for r in _read(
         "SELECT fingerprint,check_id,severity,title,file,line,snippet,detail "
         "FROM %s WHERE scope=? AND status='open' AND "
         "COALESCE(source,'static')!='llm' "
         "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
         "WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ?" % _table("finding"),
-        (scope, limit))
+        (scope, limit))]
 
 
 def apply_llm_verdict(fingerprint, verdict, severity=None, reason=None, model=""):
@@ -1312,7 +1369,7 @@ def apply_llm_verdict(fingerprint, verdict, severity=None, reason=None, model=""
     rows = _read("SELECT detail FROM %s WHERE fingerprint=?" % _table("finding"), (fingerprint,))
     if not rows:
         return False
-    detail = (str(rows[0]["detail"] or "") + " | " + note)[:600]
+    detail = redaction.redact(str(rows[0]["detail"] or "") + " | " + note, 600)
     if v == "false_positive":
         _write("UPDATE %s SET status='ignored', confidence='llm', source='static+llm', "
                "detail=?, last_seen=? WHERE fingerprint=?" % _table("finding"),
@@ -1333,13 +1390,13 @@ def ingest_llm_findings(scope, items, model=""):
     now = time.time()
     findings = []
     for it in items:
-        title = str(it.get("title") or "").strip()
+        title = redaction.redact(it.get("title") or "", 160).strip()
         if not title:
             continue
         sev = str(it.get("severity") or "medium").lower()
         if sev not in ("critical", "high", "medium", "low"):
             sev = "medium"
-        fpath = str(it.get("file") or f"pod/{scope}")
+        fpath = redaction.redact(it.get("file") or f"pod/{scope}", 500)
         try:
             line = int(it.get("line") or 0)
         except (ValueError, TypeError):
@@ -1349,11 +1406,11 @@ def ingest_llm_findings(scope, items, model=""):
         cwe = str(it.get("cwe") or "").strip()
         slug = re.sub(r"[^a-z0-9]+", "-", (cwe or title).lower())[:24].strip("-") or "issue"
         check = f"llm/{slug}"
-        detail = (f"{reason}" + (f" 修复：{fix}" if fix else "")
+        detail = redaction.redact(f"{reason}" + (f" 修复：{fix}" if fix else "")
                   + (f" ({cwe})" if cwe else ""))[:400]
         findings.append({
             "check": check, "severity": sev, "title": title, "file": fpath, "line": line,
-            "snippet": str(it.get("snippet") or reason)[:300], "detail": detail,
+            "snippet": redaction.redact(it.get("snippet") or reason, 300), "detail": detail,
             "scope": scope, "category": "llm", "confidence": "llm", "source": "llm",
             "fingerprint": _fingerprint(check, fpath, line, title + "|" + reason),
         })

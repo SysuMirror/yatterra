@@ -95,7 +95,7 @@ class MySQLContractTests(unittest.TestCase):
         self.env.stop()
 
     def test_migration_exports_and_mysql_sql(self):
-        self.assertEqual(scan_svc.MYSQL_TABLES, ("scan_run", "scan_finding"))
+        self.assertEqual(scan_svc.MYSQL_TABLES, ("scan_run", "scan_finding", "credential_exposure"))
         ddl = " ".join(scan_svc.MYSQL_DDL)
         self.assertIn("rt_scan_run", ddl)
         self.assertIn("BIGINT", ddl)

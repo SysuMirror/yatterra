@@ -1302,6 +1302,8 @@ def _security_review(pod, added, modified, root, prof):
     except Exception as e:
         log.warning("podwatch: candidates_for_scope(%s) failed: %s", pod, e)
     ctx, n_files = _security_context(pod, added, modified, root)
+    import redaction
+    ctx = redaction.redact(ctx, _SEC_MAX_CTX * 2)
     if not cands and n_files == 0:
         return {"candidates": 0, "verified": 0, "new": 0, "model": "", "empty": True}
 
@@ -1312,7 +1314,7 @@ def _security_review(pod, added, modified, root, prof):
             lines.append(
                 f"- fp={c['fingerprint']} [{c['severity']}] {c['check_id']} "
                 f"{c['title']} @ {os.path.relpath(c['file'], root) if root in c['file'] else c['file']}"
-                f":{c['line']} | {str(c['snippet'])[:160]}")
+                f":{c['line']} | {redaction.redact(str(c['snippet'])[:160], 160)}")
     user = "\n".join(lines)
 
     try:
