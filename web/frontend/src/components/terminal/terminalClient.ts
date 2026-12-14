@@ -27,7 +27,7 @@ export interface TerminalSocket {
 }
 const base = (pod: string) => `/pods/${encodeURIComponent(pod)}/terminals`
 export const terminalClient = {
-  list: (pod: string, scope: TerminalScope, signal?: AbortSignal) =>
+  list: (pod: string, scope: TerminalScope | 'all', signal?: AbortSignal) =>
     api.get<TerminalSession[]>(`${base(pod)}?scope=${scope}`, { signal }),
   capabilities: (pod: string, signal?: AbortSignal) =>
     api.get<TerminalCapabilities>(`/pods/${encodeURIComponent(pod)}/terminal-capabilities`, { signal }),

@@ -358,8 +358,11 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           // Fullscreen: a translucent overlay floating above the terminal so it
           // costs no layout height; it fades out after a few idle seconds.
           fullscreen &&
-            'absolute top-0 left-0 right-0 z-20 flex items-center gap-2 px-3 py-2 bg-[#1d1d1f]/85 backdrop-blur-sm transition-opacity duration-300',
-          fullscreen && !chromeVisible && 'opacity-0 pointer-events-none',
+            'absolute top-0 left-0 right-0 z-20 flex items-center gap-2 px-3 py-2 bg-[#1d1d1f]/85 backdrop-blur-sm transition-opacity duration-300 pointer-events-none',
+          // Let terminal content/session controls under the floating chrome receive
+          // clicks; only the actual toolbar buttons should be interactive.
+          '[&_button]:pointer-events-auto',
+          fullscreen && !chromeVisible && 'opacity-0 [&_button]:pointer-events-none',
           !fullscreen && 'flex items-center gap-2 mb-2',
           (fullscreen || rotated) && 'text-white',
         )}

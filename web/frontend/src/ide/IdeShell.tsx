@@ -27,6 +27,7 @@ import { resolveIdeBack } from './navigation'
 import { useIsIdeDesktop } from '@/hooks/useMediaQuery'
 import { haptic } from '@/lib/haptic'
 import { cn } from '@/lib/cn'
+import { QuarantineNotice } from '@/components/quarantine/QuarantineNotice'
 
 interface IdeShellProps {
   podName: string
@@ -117,6 +118,7 @@ export function IdeShell({ podName }: IdeShellProps) {
 
   return (
     <div className="ide-root h-full flex flex-col min-h-0">
+      <QuarantineNotice pod={podName} />
       {/* 桌面 IDE 顶栏:36px,ide-bg 底,底部 1px line(手机顶栏由 MobileIdeLayout 自绘) */}
       {isDesktop && (
         <header className="h-9 shrink-0 flex items-center gap-1 px-1.5 border-b" style={{ background: 'var(--ide-bg)', borderColor: 'var(--ide-line)' }}>

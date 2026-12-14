@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowRightLeft, Check, List, Lock, LockOpen, MoreHorizontal, Pencil, Pin, PinOff, Plus, Power, UserRound, Users, X } from 'lucide-react'
 import type { TerminalSession } from './terminalClient'
 import { cn } from '@/lib/cn'
@@ -20,6 +21,17 @@ const scopeLabel = (scope: 'personal' | 'shared') => scope === 'shared' ? '共�
 
 export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, onCreate, onTransfer, onRename, onFlags, onKill }: TerminalTabsProps) {
   const [menu, setMenu] = useState<string | null>(null)
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
+  const [submenuAnchor, setSubmenuAnchor] = useState<{ top: number; right: number } | null>(null)
+  const openMenu = (value: string, el: HTMLButtonElement) => {
+    const rect = el.getBoundingClientRect()
+    const next = { top: rect.bottom + 4, right: window.innerWidth - rect.right }
+    // The list keeps the coordinate of its trigger; only the submenu follows
+    // the clicked row's three-dot button.
+    if (value === 'list' || !anchor) setAnchor(next)
+    if (value.startsWith('session:')) setSubmenuAnchor(next)
+    setMenu(value)
+  }
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [killId, setKillId] = useState<string | null>(null)
@@ -32,7 +44,7 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
   }, [renaming])
   useEffect(() => {
     if (!menu) return
-    const close = (e: MouseEvent) => { if (!rootRef.current?.contains(e.target as Node)) setMenu(null) }
+    const close = (e: MouseEvent) => { const target = e.target as Element; if (!rootRef.current?.contains(target) && !target.closest('[data-terminal-menu]')) setMenu(null) }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [menu])
@@ -79,11 +91,11 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
         <button onClick={() => { setMenu(null); onCreate('shared') }} className={menuItem}><Users size={15} className="text-violet-400" /><span><span className="block text-white/85">共享终端</span><span className="mt-0.5 block text-[10px] text-white/35">Pod 成员共同使用</span></span></button>
       </div>}
     </div>
-    <button onClick={() => setMenu(menu === 'list' ? null : 'list')} title="全部会话" aria-label="全部会话"
+    <button onMouseDown={(e) => e.preventDefault()} onClick={(e) => openMenu(menu === 'list' ? '' : 'list', e.currentTarget)} title="全部会话" aria-label="全部会话"
       className={cn('ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] transition hover:bg-white/10 hover:text-white', menu === 'list' ? 'bg-white/10 text-white' : 'text-white/40')}>
       <List size={15} /><span className="hidden sm:inline">会话</span><span className="tabular-nums text-white/30">{sessions.length}</span>
     </button>
-    <div className={cn('absolute right-2 top-12 z-30 max-h-[min(420px,70dvh)] w-[min(320px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#2c2c2e] p-2 text-xs text-white shadow-2xl', menu !== 'list' && !menu?.startsWith('session:') && 'hidden')}>
+    {(menu === 'list' || menu?.startsWith('session:')) && anchor && createPortal(<div data-terminal-menu style={{ top: anchor.top, right: anchor.right, maxHeight: `min(640px, calc(100dvh - ${anchor.top + 8}px))` }} className="fixed z-[80] w-[min(360px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#2c2c2e] p-2 text-xs text-white shadow-2xl">
       <div className="flex items-center justify-between px-2 pb-2 pt-1"><span className="font-medium text-white/85">全部会话</span><span className="text-[10px] text-white/30">关闭标签不会结束会话</span></div>
       {sessions.length === 0 && <p className="px-2 py-8 text-center text-white/35">还没有会话</p>}
       {(['personal', 'shared'] as const).map((scope) => {
@@ -96,19 +108,24 @@ export function TerminalTabs({ sessions, openIds, activeId, onSelect, onClose, o
               {row(s)}<span className="min-w-0 flex-1"><span className="flex items-center gap-1.5"><span className="truncate text-white/80">{s.name}</span>{s.pinned && <Pin size={10} className="shrink-0 text-amber-400" />}{s.locked && <Lock size={10} className="shrink-0 text-white/35" />}</span><span className="mt-0.5 block truncate text-[10px] text-white/30">{s.owner}{s.writer ? ' · 正在使用' : ''}</span></span>
               {s.id === activeId && <Check size={13} className="shrink-0 text-sky-400" />}
             </button>
-            {s.canManage && <button aria-label={`${s.name} 菜单`} onClick={() => setMenu(menu === idMenu(s.id) ? 'list' : idMenu(s.id))} className="grid size-8 shrink-0 place-items-center rounded text-white/30 hover:bg-white/10 hover:text-white"><MoreHorizontal size={14} /></button>}
-            {menu === idMenu(s.id) && <div className="absolute right-3 z-40 w-40 rounded-lg border border-white/10 bg-[#38383a] p-1 shadow-xl">
-              <button onClick={() => { onSelect(s.id); setMenu(null); setRenaming(s.id) }} className={menuItem}><Pencil size={13} />重命名</button>
-              <button onClick={() => { setMenu(null); setTransferId(s.id) }} className={menuItem}><ArrowRightLeft size={13} />变更权限</button>
-              <button onClick={() => { setMenu(null); onFlags(s.id, { pinned: !s.pinned }) }} className={menuItem}>{s.pinned ? <PinOff size={13} /> : <Pin size={13} />}{s.pinned ? '取消置顶' : '固定置顶'}</button>
-              <button onClick={() => { setMenu(null); onFlags(s.id, { locked: !s.locked }) }} className={menuItem}>{s.locked ? <LockOpen size={13} /> : <Lock size={13} />}{s.locked ? '解除锁定' : '锁定会话'}</button>
-              <div className="my-1 h-px bg-white/8" />
-              <button disabled={s.locked} title={s.locked ? '请先解除锁定' : '永久删除 tmux 会话及其进程'} onClick={() => { setMenu(null); setKillId(s.id) }} className={cn(menuItem, 'text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30')}><Power size={13} />永久删除会话</button>
-            </div>}
+            {s.canManage && <button aria-label={`${s.name} 菜单`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => openMenu(menu === idMenu(s.id) ? '' : idMenu(s.id), e.currentTarget)} className="grid size-8 shrink-0 place-items-center rounded text-white/30 hover:bg-white/10 hover:text-white"><MoreHorizontal size={14} /></button>}
           </div>)}
         </div>
       })}
-    </div>
+    </div>, document.body)}
+
+    {menu?.startsWith('session:') && submenuAnchor && (() => {
+      const s = byId.get(menu.slice('session:'.length))
+      if (!s) return null
+      return createPortal(<div data-terminal-menu style={{ top: submenuAnchor.top, right: submenuAnchor.right }} className="fixed z-[90] w-48 overflow-hidden rounded-lg border border-white/10 bg-[#38383a] p-1 text-xs shadow-xl">
+        <button onClick={() => { onSelect(s.id); setMenu(null); setRenaming(s.id) }} className={menuItem}><Pencil size={13} />重命名</button>
+        <button onClick={() => { setMenu(null); setTransferId(s.id) }} className={menuItem}><ArrowRightLeft size={13} />变更权限</button>
+        <button onClick={() => { setMenu(null); onFlags(s.id, { pinned: !s.pinned }) }} className={menuItem}>{s.pinned ? <PinOff size={13} /> : <Pin size={13} />}{s.pinned ? '取消置顶' : '固定置顶'}</button>
+        <button onClick={() => { setMenu(null); onFlags(s.id, { locked: !s.locked }) }} className={menuItem}>{s.locked ? <LockOpen size={13} /> : <Lock size={13} />}{s.locked ? '解除锁定' : '锁定会话'}</button>
+        <div className="my-1 h-px bg-white/8" />
+        <button disabled={s.locked} title={s.locked ? '请先解除锁定' : '永久删除 tmux 会话及其进程'} onClick={() => { setMenu(null); setKillId(s.id) }} className={cn(menuItem, 'text-red-400 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30')}><Power size={13} />永久删除会话</button>
+      </div>, document.body)
+    })()}
 
     {transferId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => setTransferId(null)}>
       <div role="alertdialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} className="w-80 rounded-lg border border-white/10 bg-[#252527] p-5 text-white shadow-2xl">

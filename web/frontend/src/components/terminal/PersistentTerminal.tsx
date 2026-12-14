@@ -71,6 +71,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let socket: TerminalSocket | null = null
       let term: any = null
       let observer: ResizeObserver | null = null
+      let retryTimer: ReturnType<typeof setTimeout> | null = null
+      let attachAttempts = 0
       let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
       setStatus('connecting'); setError(''); callbacks.current.onBusy(null)
@@ -131,6 +133,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             const readOnly = msg.read_only === true
             clipboardWritable.current = !readOnly
             term.options.disableStdin = readOnly
+            attachAttempts = 0
+            setError('')
             setStatus(readOnly ? 'readonly' : 'open')
             callbacks.current.onBusy(null)
             callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null)
@@ -142,10 +146,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               setTimeout(() => { if (!disposed) term?.focus() }, 100)
             }
           }
-          socket.on('connect', () => {
-            if (disposed || !socket) return
+          const sendAttach = () => {
+            if (disposed || !socket?.connected) return
             terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOver && !attachedOnce.current })
-          })
+          }
+          socket.on('connect', sendAttach)
           socket.on('terminal_attached', attached)
           socket.on('terminal_output', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId || typeof msg.data !== 'string') return
@@ -184,6 +189,14 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null })
               return
             }
+            const permanent = ['FORBIDDEN', 'NOT_FOUND', 'POD_NOT_FOUND', 'POD_NOT_RUNNING', 'SESSION_GONE', 'BAD_TERMINAL', 'BAD_CONNECTION', 'RATE_LIMITED']
+            if (!permanent.includes(msg.code) && socket?.connected && attachAttempts < 4) {
+              const delay = Math.min(400 * 2 ** attachAttempts, 3000)
+              attachAttempts += 1
+              setStatus('connecting')
+              retryTimer = setTimeout(sendAttach, delay)
+              return
+            }
             setError(msg.error || msg.message || msg.code || '终端连接失败')
             setStatus('error')
             callbacks.current.onStatus('error', null)
@@ -208,6 +221,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       })()
       return () => {
         disposed = true
+        if (retryTimer) clearTimeout(retryTimer)
         clipboardWritable.current = false
         oscHandler?.dispose()
         observer?.disconnect()

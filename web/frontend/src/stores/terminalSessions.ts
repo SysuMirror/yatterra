@@ -34,10 +34,9 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
     if (previousPod !== pod) set({ pod })
     set({ loading: true, error: '' })
     try {
-      const [personal, shared, capabilities] = await Promise.all([
-        terminalClient.list(pod, 'personal'), terminalClient.list(pod, 'shared'), terminalClient.capabilities(pod),
+      const [sessions, capabilities] = await Promise.all([
+        terminalClient.list(pod, 'all'), terminalClient.capabilities(pod),
       ])
-      const sessions = [...personal, ...shared]
       if (get().pod !== pod) return
       const openIds = previousPod === pod
         ? previousIds.filter((id) => sessions.some((s) => s.id === id))

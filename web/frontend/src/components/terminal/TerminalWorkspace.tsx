@@ -7,6 +7,7 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useToastStore } from '@/stores/toast'
 import { cn } from '@/lib/cn'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
+import { QuarantineNotice } from '@/components/quarantine/QuarantineNotice'
 
 export interface TerminalWorkspaceProps {
   pod: string
@@ -99,6 +100,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const onBusy = useCallback((info: BusyInfo | null) => { setBusy(info); setTakeOver(false) }, [])
 
     return <div className={cn('flex h-full min-h-0 flex-col bg-[#1d1d1f] text-white', className)}>
+      <QuarantineNotice pod={pod} compact />
       {!headerless && <TerminalTabs sessions={sessions} openIds={openIds} activeId={store.activeId}
         onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
         onClose={(id) => store.closeView(id)} onCreate={create}
