@@ -41,6 +41,11 @@ def _check_row(row):
 
 
 class TmuxBackend:
+    # Remote hosts can override the execution context without duplicating the
+    # tmux command implementations below.
+    run_as = "runuser -u cloud -- "
+    home = "/home/cloud"
+
     def __init__(self, runner=None, uid_getter=None, status_getter=None,
                  popen=None, capability_ttl=60, list_ttl=2):
         self.runner = runner or groups.kubectl
@@ -108,20 +113,21 @@ class TmuxBackend:
                  "sh", "-c", script, "yt-tmux", row["socket_key"], row["tmux_name"], *params]
         return args
 
-    def _fixed(self, pod, row, command, *params):
+    def _fixed(self, pod, row, command, *params, tty=False):
         configure_body = (
-            "tmux -S \"$1\" set-option -t \"$2\" status off; "
-            "tmux -S \"$1\" set-option -t \"$2\" focus-events on; "
-            "tmux -S \"$1\" set-option -t \"$2\" extended-keys on; "
-            "tmux -S \"$1\" set-option -t \"$2\" base-index 1; "
-            "tmux -S \"$1\" set-option -t \"$2\" mouse off; "
-            "tmux -S \"$1\" set-option -t \"$2\" automatic-rename off; "
-            "tmux -S \"$1\" set-option -t \"$2\" visual-bell off; "
-            "tmux -S \"$1\" set-option -t \"$2\" remain-on-exit off; "
-            "tmux -S \"$1\" set-option -w -t \"$2\" history-limit 10000; "
-            "tmux -S \"$1\" set-option -w -t \"$2\" pane-base-index 1; "
-            "tmux -S \"$1\" set-option -t \"$2\" set-clipboard on; "
-            "tmux -S \"$1\" set-option -t \"$2\" allow-passthrough on")
+            "tmux -S \"$1\" "
+            "set-option -t \"$2\" status off \\; "
+            "set-option -t \"$2\" focus-events on \\; "
+            "set-option -t \"$2\" extended-keys on \\; "
+            "set-option -t \"$2\" base-index 1 \\; "
+            "set-option -t \"$2\" mouse off \\; "
+            "set-option -t \"$2\" automatic-rename off \\; "
+            "set-option -t \"$2\" visual-bell off \\; "
+            "set-option -t \"$2\" remain-on-exit off \\; "
+            "set-option -w -t \"$2\" history-limit 10000 \\; "
+            "set-option -w -t \"$2\" pane-base-index 1 \\; "
+            "set-option -t \"$2\" set-clipboard on \\; "
+            "set-option -t \"$2\" allow-passthrough on")
         capture_body = (
             "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\\t#{cursor_y}\\t#{alternate_on}\\t#{pane_height}\") || exit $?; "
             "printf \"%s\\n\" \"$geometry\"; "
@@ -154,6 +160,8 @@ class TmuxBackend:
                 "exec tmux -S \"$1\" attach-session -t \"$2\"' yt-attach \"$1\" \"$2\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
         }
+        scripts = {key: value.replace("runuser -u cloud -- ", self.run_as).replace("/home/cloud", self.home)
+                   for key, value in scripts.items()}
         # Nested sh -c scripts have their own $1/$2.  Expand the path only
         # in the outer positional arguments, never inside the inner script.
         nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen",
@@ -163,11 +171,21 @@ class TmuxBackend:
             scripts[command] = scripts[command].replace(marker, nested[command] + ' "' + TMUX_DIR + '/$1" "$2"')
         elif command != "ensure" and command != "cap":
             scripts[command] = scripts[command].replace('"$1"', '"' + TMUX_DIR + '/$1"')
-        return self._argv(pod, row, scripts[command], *params)
+        return self._argv(pod, row, scripts[command], *params, tty=tty)
+
+    def _exec_args(self, args):
+        return args[3:]
 
     def _remote(self, pod, row, command, *params, timeout=10):
         try:
-            return self.runner(*self._fixed(pod, row, command, *params)[3:], check=False, timeout=timeout)
+            # Read-only probes tolerate one transient kubectl/API hiccup. Never
+            # retry mutations: a lost response does not prove they did not run.
+            attempts = 2 if command in {"cap", "list", "has", "capture", "restore"} else 1
+            for attempt in range(attempts):
+                result = self.runner(*self._exec_args(self._fixed(pod, row, command, *params)), check=False, timeout=timeout)
+                if result.returncode == 0 or attempt + 1 == attempts:
+                    return result
+                time.sleep(0.15)
         except TerminalError:
             raise
         except Exception as exc:
@@ -323,11 +341,128 @@ class TmuxBackend:
         try:
             import fcntl, struct, termios
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            args = self._fixed(pod, row, "attach")
-            args[4:4] = ["-i", "-t"]
+            args = self._fixed(pod, row, "attach", tty=True)
             proc = self.popen(args,
                               stdin=slave, stdout=slave, stderr=slave,
                               close_fds=True, preexec_fn=lambda: child_setup(slave))
         finally:
             os.close(slave)
         return master, proc
+
+
+class RemoteTmuxBackend(TmuxBackend):
+    """Tmux running on the actual host, not inside a jump Pod.
+
+    SSH ControlMaster keeps one authenticated connection alive, so snapshot
+    and attach share a handshake instead of paying kubectl + nested SSH each
+    time.  Existing terminal rows keep their generated tmux names.
+    """
+    run_as = ""
+    home = "/root"
+
+    def __init__(self, host="ssemarket.cn", user="root", port=22, key=None):
+        if not key:
+            raise ValueError("remote tmux requires an SSH identity")
+        self.host, self.user, self.port, self.key = host, user, port, key
+        super().__init__(runner=self._run, uid_getter=self._host_uid,
+                         status_getter=lambda pod: "Running")
+
+    def _ssh(self):
+        return ["ssh", "-T", "-p", str(self.port), "-i", self.key,
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                "-o", "ConnectTimeout=4", "-o", "ConnectionAttempts=1",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+                "-o", "ControlMaster=auto", "-o", "ControlPersist=300",
+                "-o", "ControlPath=/tmp/yatterra-ssh-%C",
+                f"{self.user}@{self.host}"]
+
+    def _run(self, *args, **kwargs):
+        return subprocess.run(list(args), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=kwargs.get("timeout", 30))
+
+    def _pod(self, pod):
+        return f"remote-{pod}"
+
+    def _host_uid(self, pod):
+        return f"remote:{self.host}:{self.port}"
+
+    def _argv(self, pod, row, script, *params, tty=False):
+        _check_row(row)
+        command = ["env", "TERM=xterm-256color", "COLORTERM=truecolor",
+                   "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "sh", "-c", script,
+                   "yt-tmux", row["socket_key"], row["tmux_name"], *params]
+        return self._ssh() + (["-t"] if tty else []) + command
+
+    def _exec_args(self, args):
+        return args
+
+    def attach(self, pod, row, cols, rows, child_setup):
+        master, slave = pty.openpty()
+        try:
+            import fcntl, struct, termios
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            proc = self.popen(self._fixed(pod, row, "attach", tty=True),
+                              stdin=slave, stdout=slave, stderr=slave,
+                              close_fds=True, preexec_fn=lambda: child_setup(slave))
+        finally:
+            os.close(slave)
+        return master, proc
+
+
+class KubeApiTmuxBackend(TmuxBackend):
+    """Resolve Pod identity through the in-cluster API, not a kubectl process.
+
+    Only `get pod -l ...` is handled here. Exec/attach intentionally retain the
+    audited argv-only kubectl path.
+    """
+    def __init__(self):
+        super().__init__(runner=self._run)
+
+    def _run(self, *args, **kwargs):
+        if len(args) >= 4 and args[0] == "get" and args[1] == "pod" and args[2] == "-l":
+            return self._get_pod(args[3], args[-1] if "-o" in args else "")
+        return groups.kubectl(*args, **kwargs)
+
+    def _get_pod(self, selector, output):
+        import base64
+        import json
+        import ssl
+        import urllib.parse
+        import urllib.request
+        root = os.environ.get("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
+        try:
+            import yaml
+            config = yaml.safe_load(open(root))
+            cluster = config["clusters"][0]["cluster"]
+            user = config["users"][0]["user"]
+            context = ssl.create_default_context(cadata=base64.b64decode(cluster["certificate-authority-data"]).decode())
+            import tempfile
+            cert = tempfile.NamedTemporaryFile(delete=False)
+            key = tempfile.NamedTemporaryFile(delete=False)
+            try:
+                cert.write(base64.b64decode(user["client-certificate-data"])); cert.close()
+                key.write(base64.b64decode(user["client-key-data"])); key.close()
+                context.load_cert_chain(cert.name, key.name)
+                server = cluster["server"]
+            finally:
+                cert.close(); key.close()
+                os.unlink(cert.name); os.unlink(key.name)
+            url = (server + "/api/v1/namespaces/" +
+                   urllib.parse.quote(groups.NS, safe="") + "/pods?" +
+                   urllib.parse.urlencode({"labelSelector": selector}))
+            req = urllib.request.Request(url)
+            with urllib.request.urlopen(req, context=context, timeout=3) as response:
+                items = json.load(response).get("items", [])
+            if not items:
+                return subprocess.CompletedProcess([], 1, "", "pod not found")
+            meta = items[0]["metadata"]
+            if "metadata.uid" in output:
+                value = meta["name"] + "\t" + meta["uid"]
+            else:
+                value = meta["name"]
+            return subprocess.CompletedProcess([], 0, value, "")
+        except Exception:
+            # API hiccups must not turn a healthy Pod into a false "not
+            # running"; fall back to the established kubectl transport.
+            return groups.kubectl("get", "pod", "-l", selector, "-o", output,
+                                  check=False, timeout=3)

@@ -279,11 +279,11 @@ def terminal_bp(registry, backend):
     def list_terminals(pod):
         access(pod)
         scope = request.args.get("scope", "personal")
-        if scope not in _SCOPES:
+        if scope not in (*_SCOPES, "all"):
             raise TerminalError("BAD_SCOPE", "scope 无效")
         cap = backend.capabilities(pod)
         lease = actor()
-        rows = registry.visible(pod, lease, scope)
+        rows = registry.visible(pod, lease, None if scope == "all" else scope)
         descriptions = backend.list_terminals(pod, rows)
         info = access(pod)
         out = []
