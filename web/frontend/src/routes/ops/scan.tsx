@@ -15,7 +15,7 @@ const tabs = [
 
 export default function ScanPage() {
   const [tab, setTab] = useState('exposure')
-  return <PageShell archetype="report" header={<PageHeader title="安全巡检" description="凭据暴露处置 / ARTEX 渗透 / Pod 静态与巡逻合并检查" doc={{ section: 'ops' }} />}
+  return <PageShell archetype="report" header={<PageHeader title="安全巡检" description="凭据暴露处置 / ARTEX 渗透 / Pod 静态检查与巡逻" doc={{ section: 'ops' }} />}
     main={<div className="space-y-4"><Tabs tabs={tabs} active={tab} onChange={setTab} swipeable />
       {tab === 'exposure' ? <ExposureQuarantinePanel /> : tab === 'artex' ? <ArtexPanel /> : <PodInspectionPanel />}
     </div>} />

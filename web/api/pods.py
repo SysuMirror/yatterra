@@ -553,10 +553,6 @@ def get_pod_quarantine(name):
     row = quarantine.member_status(name)
     reason = ""
     since = None
-    if row.get("quarantined") and row.get("id"):
-        q = quarantine.get(row["id"], include_steps=False)
-        reason = ((q or {}).get("target") or {}).get("reason", "")
-        since = (q or {}).get("updated")
     item = dict(row, reason=reason, since=since) if row.get("quarantined") else None
     return jsonify({"quarantined": bool(row.get("quarantined")),
                     "status": row.get("status", "none"),

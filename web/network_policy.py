@@ -7,6 +7,11 @@ LABEL = 'yatterra.io/quarantine'
 
 def apply(group):
     name = groups.NS
+    current = get(group)
+    if current:
+        labels = (current.get('metadata') or {}).get('labels') or {}
+        if labels.get(LABEL) != group:
+            raise RuntimeError('conflicting NetworkPolicy exists; refusing overwrite')
     manifest = {'apiVersion':'networking.k8s.io/v1','kind':'NetworkPolicy',
       'metadata':{'name':'quarantine-'+group,'namespace':name,'labels':{LABEL:group}},
       'spec':{'podSelector':{'matchLabels':{'app':'group-'+group}},

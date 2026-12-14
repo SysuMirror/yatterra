@@ -51,7 +51,7 @@ export function StaticPanel({ podName }: { podName?: string }) {
     refetchInterval: (data: any) => (data?.running ? 4000 : false),
   })
 
-  const findingsKey = ['scan-findings', sev, status, check, scope, category, source, q]
+  const findingsKey = ['scan-findings', podName, sev, status, check, scope, category, source, q]
   const { data: findings, isFetching } = useQuery<any>({
     queryKey: findingsKey,
     queryFn: () => {
@@ -99,8 +99,12 @@ export function StaticPanel({ podName }: { podName?: string }) {
   // 备忘折叠区（合规位置密钥 + 语境降级）：只在展开时才拉
   const [showSecretFiles, setShowSecretFiles] = useState(false)
   const { data: secretFiles, isFetching: secretFetching } = useQuery<any>({
-    queryKey: ['scan-secret-files'],
-    queryFn: () => api.get('/security/findings?confidence=memo&limit=150&status=open'),
+    queryKey: ['scan-secret-files', podName, status],
+    queryFn: () => {
+      const p = new URLSearchParams({ confidence: 'memo', limit: '150', status: status || 'all' })
+      if (podName) p.set('pod', podName)
+      return api.get(`/security/findings?${p.toString()}`)
+    },
     enabled: showSecretFiles,
     staleTime: 30_000,
   })
@@ -181,8 +185,8 @@ export function StaticPanel({ podName }: { podName?: string }) {
             />
             <Select
               value={scope}
-              onChange={(v) => { setScope(v); setCheck('') }}
-              options={scopeOptions}
+              onChange={(v) => { if (!podName) { setScope(v); setCheck('') } }}
+              options={podName ? [{ value: 'pod', label: `Pod · ${podName}` }] : scopeOptions}
               className="w-52"
             />
             <Button

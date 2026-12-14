@@ -94,6 +94,128 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(len(llm), 1)
         self.assertNotIn("BEGIN", str(llm))
 
+    def test_two_keys_same_file_and_copies_across_scopes(self):
+        raw1 = pem(ed25519.Ed25519PrivateKey.generate())
+        raw2 = pem(ec.generate_private_key(ec.SECP256R1()))
+        path = os.path.join(self.tmp.name, "bundle")
+        with open(path, "wb") as f: f.write(raw1 + b"\n" + raw2)
+        rows = ce.scan_file_all(path, scope="pod-a")
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(rows[0]["identity"], rows[1]["identity"])
+        recs = rows + ce.scan_file_all(path, scope="pod-b")
+        ce.apply_scan(recs, {"scan_id": "s1", "scope": "pod-a", "complete": True})
+        locs = ce.list_locations()
+        self.assertEqual(len(locs), 4)
+        self.assertEqual(len({r["fingerprint"] for r in locs}), 2)
+        self.assertEqual(len({r["location_id"] for r in locs}), 4)
+        self.assertNotIn(raw1.decode(), str(locs))
+        lid = locs[0]["location_id"]
+        self.assertEqual(ce.count_locations(), 4)
+        self.assertEqual(ce.summary_locations()["needs_review"], 4)
+        self.assertEqual(len(ce.list_locations(state="needs_review")), 4)
+        self.assertEqual(ce.count_locations(location_ids=[lid]), 1)
+        self.assertEqual(ce.location_detail(lid)["version"], 1)
+        ce.set_disposition(lid, "false_positive", expected_version=1)
+        self.assertEqual(ce.location_detail(lid)["version"], 2)
+        with self.assertRaises(RuntimeError):
+            ce.set_disposition(lid, "open", expected_version=1)
+        self.assertEqual(ce.location_detail(lid)["disposition"], "false_positive")
+        self.assertTrue(all(r["disposition"] == "open" for r in ce.list_locations() if r["location_id"] != lid))
+        self.assertEqual(ce.list_locations(q="bundle", key_type=rows[0]["key_type"])[0]["file"], path)
+        self.assertEqual(len(ce.location_detail(lid)["same_fingerprint_locations"]), 1)
+
+    def test_partial_never_resolves_and_missing_is_transition(self):
+        raw = pem(ed25519.Ed25519PrivateKey.generate())
+        path = os.path.join(self.tmp.name, "key")
+        with open(path, "wb") as f: f.write(raw)
+        rec = ce.scan_file_all(path, scope="x")[0]
+        ce.apply_scan([rec], {"scan_id": "s1", "scope": "x", "complete": True})
+        lid = ce.list_locations(scope="x")[0]["location_id"]
+        ce.apply_scan([], {"scan_id": "s2", "scope": "x", "complete": False})
+        self.assertEqual(ce.location_detail(lid)["present"], 1)
+        ce.apply_scan([], {"scan_id": "s3", "scope": "x", "complete": True})
+        self.assertEqual(ce.location_detail(lid)["present"], 0)
+        ce.apply_scan([], {"scan_id": "s4", "scope": "x", "complete": True})
+        events = ce.location_detail(lid)["events"]
+        self.assertEqual([e["event_type"] for e in events].count("missing"), 1)
+        ce.set_disposition(lid, "acknowledged", actor="tester")
+        ce.set_disposition(lid, "rotated", actor="tester")
+        events = ce.location_detail(lid)["events"]
+        self.assertEqual(events[-1]["disposition"], "rotated")
+        self.assertEqual(events[-2]["disposition"], "acknowledged")
+        self.assertEqual(len(events), 4)
+
+    def test_migration_idempotent_and_historical(self):
+        rec = {"identity": "b" * 64, "file": "/old/key", "line": 1,
+               "scope": "old", "key_type": "RSA", "encrypted": 0}
+        ce.upsert([rec], now=1)
+        ce.upsert([rec], now=2)
+        rows = ce.list_locations(historical=1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["present"], 0)
+        events = ce.location_detail(rows[0]["location_id"])["events"]
+        self.assertEqual([e["event_type"] for e in events].count("historical_baseline"), 1)
+        ce.apply_scan([], {"scan_id": "s", "scope": "old", "complete": True})
+        self.assertEqual(len(ce.list_locations(historical=1)), 1)
+
+    def test_certificate_ca_and_pagination(self):
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes
+        import datetime
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(1)
+                .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        blob = cert.public_bytes(serialization.Encoding.PEM)
+        self.assertEqual(list(ce.detect(blob))[0][1], "certificate-ca")
+        self.assertNotIn("BEGIN", str(list(ce.detect(blob))[0][:3]))
+        for i in range(5):
+            ce.apply_scan([{"identity": str(i) * 64, "file": "/k" + str(i), "line": 1,
+                            "scope": "p", "key_type": "RSA", "encrypted": 0}],
+                          {"scan_id": "s" + str(i), "scope": "p", "complete": False})
+        self.assertEqual(len(ce.list_locations(scope="p", limit=2, offset=1)), 2)
+        self.assertEqual(len(ce.list_coverage(scope="p", limit=2)), 2)
+
+    def test_existing_location_schema_is_migrated_idempotently(self):
+        import sqlite3
+        dbpath = os.path.join(self.tmp.name, "credential_exposure.db")
+        with sqlite3.connect(dbpath) as db:
+            db.execute("""CREATE TABLE credential_location (
+              location_id TEXT PRIMARY KEY, fingerprint TEXT, scope TEXT, file TEXT,
+              line INTEGER, key_type TEXT, encrypted INTEGER, present INTEGER DEFAULT 0,
+              historical INTEGER DEFAULT 0, first_seen REAL, last_seen REAL, last_scan_id TEXT)""")
+        ce.init_db()
+        ce.init_db()
+        with sqlite3.connect(dbpath) as db:
+            columns = {r[1] for r in db.execute("PRAGMA table_info(credential_location)")}
+        self.assertIn("location_disposition", columns)
+        self.assertIn("version", columns)
+
+    def test_read_apis_baseline_old_db_without_scan(self):
+        rec = {"identity": "c" * 64, "file": "/legacy/key", "line": 7,
+               "scope": "legacy", "key_type": "RSA", "encrypted": 0}
+        ce.init_db()
+        ce.upsert([rec], now=1)
+        ce._BASELINED.clear()
+        # Simulate fresh process: only old exposure table has been populated.
+        rows = ce.list_locations()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["historical"], 1)
+        self.assertEqual(rows[0]["present"], 0)
+        self.assertEqual(ce.count_locations(), 1)
+        self.assertEqual(len(ce.list_locations(state="needs_review")), 1)
+        self.assertEqual(ce.count_locations(state="needs_review"), 1)
+        self.assertEqual(ce.summary_locations()["needs_review"], 1)
+        self.assertEqual(ce.summary_locations()["present"], 0)
+        detail = ce.location_detail(rows[0]["location_id"])
+        self.assertEqual(detail["events"][0]["event_type"], "historical_baseline")
+        self.assertEqual(len(ce.list_coverage()), 0)
+
     def test_redaction_assignments(self):
         text = 'api_key = "abcdefghijk"\n-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----'
         out = redaction.redact(text)

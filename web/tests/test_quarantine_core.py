@@ -24,7 +24,7 @@ class QuarantineTest(unittest.TestCase):
         with self.assertRaises(ValueError): quarantine.confirm(a['id'],expected_generation=2)
         self.assertEqual(quarantine.confirm(a['id'],expected_generation=1)['status'],'confirm_queue')
     def test_gpu_metadata_preserved(self):
-        r=quarantine.create_draft('b',{'cpu':'10m'},'g')
+        r=quarantine.create_draft('b',{'cpu':'10m'},'g',reason='test')
         self.assertEqual(r['target']['type'],'gpu'); self.assertEqual(r['target']['gpus'],[0])
         self.assertEqual(r['original']['cpu'],'4')
     def test_guard_and_member(self):
@@ -32,7 +32,7 @@ class QuarantineTest(unittest.TestCase):
         q=quarantine.confirm(self.row()['id'])
         with self.assertRaises(PermissionError): quarantine.assert_mutable('a')
         self.assertEqual(quarantine.member_status('a')['reason'],'test')
-        quarantine.release(q['id']); self.assertEqual(quarantine.member_status('a')['status'],'releasing')
+        quarantine.release(q['id'],'test release'); self.assertEqual(quarantine.member_status('a')['status'],'releasing')
     def test_cpu_deterministic_memory_preserved(self):
         g=dict(self.state['groups']['a'], _quarantined=True)
         cpu,mem,storage=req_estimate.request_for(g)
@@ -57,9 +57,65 @@ class QuarantineTest(unittest.TestCase):
         self.assertTrue(quarantine_store.claim(q['id'],'one'))
         self.assertFalse(quarantine_store.claim(q['id'],'two'))
         quarantine_store.update(q['id'],lease_until=0)
-        self.assertEqual(quarantine_store.retry_expired(),[])
+        self.assertEqual(quarantine_store.retry_expired(),0)
     def test_release_returns_row(self):
-        q=self.row(); quarantine.confirm(q['id']); self.assertIsInstance(quarantine.release(q['id']),dict)
+        q=self.row(); quarantine.confirm(q['id']); self.assertIsInstance(quarantine.release(q['id'],'test release'),dict)
+
+    def test_concurrent_confirm_and_idem_immutable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        q=self.row()
+        def one(i):
+            try: return quarantine.confirm(q['id'],'confirm-key',1)['status']
+            except ValueError: return 'conflict'
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            self.assertEqual(set(ex.map(one,range(16))),{'confirm_queue'})
+        self.assertEqual(quarantine.confirm(q['id'],'confirm-key',1)['status'],'confirm_queue')
+        self.assertEqual(quarantine_store.by_idem('confirm-key')['idem'],'confirm-key')
+        self.assertEqual([s['step'] for s in quarantine_store.steps(q['id'])].count('confirm'),1)
+        with self.assertRaises(ValueError): quarantine.confirm(q['id'],'different-key',1)
+    def test_lease_owner_fencing_and_atomic_journal(self):
+        from concurrent.futures import ThreadPoolExecutor
+        q=self.row(); quarantine.confirm(q['id'])
+        self.assertTrue(quarantine_store.claim(q['id'],'one'))
+        self.assertFalse(quarantine_store.claim(q['id'],'two'))
+        self.assertFalse(quarantine_store.renew(q['id'],'two'))
+        self.assertEqual(quarantine_store.update(q['id'],expected_owner='two',status='active'),0)
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(lambda i: quarantine_store.journal(q['id'],'event',str(i)),range(30)))
+        seqs=[s for s in quarantine_store.steps(q['id']) if s['step']=='event']
+        self.assertEqual(len(seqs),30)
+        quarantine_store.release_lease(q['id'],'two')
+        self.assertTrue(quarantine_store.renew(q['id'],'one'))
+        quarantine_store.release_lease(q['id'],'one')
+        self.assertTrue(quarantine_store.claim(q['id'],'two'))
+    def test_sanitized_dto_and_truthful_containment(self):
+        q=quarantine.create('a',{},'secret-key',reason='token=abcdefghijklmnop',
+                            options={'cpu_minutes':999,'password':'raw-secret'},
+                            exposure_ids=['e1'])
+        dto=quarantine.dto(quarantine.get(q['id']))
+        self.assertNotIn('raw-secret',str(dto)); self.assertNotIn('abcdefghijklmnop',str(dto))
+        self.assertNotIn('original',dto); self.assertNotIn('target_config',dto)
+        self.assertEqual(dto['policy']['cpu'],'10m'); self.assertTrue(dto['options_accepted_but_ignored'])
+        self.assertFalse(dto['safe']); self.assertFalse(dto['partial'])
+        quarantine.confirm(q['id'],'secret-key',1)
+        quarantine_store.journal(q['id'],'egress_denied')
+        c=quarantine.containment(quarantine.get(q['id']))
+        self.assertTrue(c['partial']); self.assertFalse(c['safe'])
+    def test_evidence_snapshot_immutable_and_projection_preview(self):
+        q=quarantine.create('a',{},'ev',reason='test',exposure_ids=['e1'],location_ids=['l1'])
+        ev=quarantine_store.get(q['id'])['evidence']
+        self.assertEqual(ev['exposure_ids'],['e1']); self.assertEqual(ev['location_ids'],['l1'])
+        self.assertEqual(ev['policy']['cpu'],'10m')
+        q2=quarantine.create('b',{},'ev2',reason='test')
+        self.assertEqual(quarantine_store.get(q2['id'])['evidence']['exposure_ids'],[])
+        p=quarantine.preview('a',{'cpu':'99'})
+        self.assertEqual(p['cpu'],'10m'); self.assertTrue(p['deny_egress']); self.assertTrue(p['disable_gpu'])
+    def test_explicit_retry_release_reasons(self):
+        q=self.row(); quarantine.confirm(q['id'])
+        with self.assertRaises(ValueError): quarantine.release(q['id'],'')
+        quarantine_store.update(q['id'],status='failed')
+        with self.assertRaises(ValueError): quarantine.retry(q['id'],'')
+        self.assertEqual(quarantine.retry(q['id'],'fixed')['status'],'confirm_queue')
 
 if __name__=='__main__': unittest.main()
 
@@ -80,7 +136,7 @@ class WorkerTest(unittest.TestCase):
         import quarantine_worker
         quarantine_worker.run_one(self.q)
         self.assertEqual([c[0] for c in self.net.method_calls],['get','apply'])
-        apply.assert_called_once(); self.s.update.assert_any_call(self.q,status='active')
+        apply.assert_called_once(); self.assertTrue(any(c.kwargs.get('status')=='active' for c in self.s.update.call_args_list))
     @mock.patch('quarantine_worker.groups._group_pods',return_value=(1,'Running',True,''))
     @mock.patch('quarantine_worker.groups.load_state')
     def test_verify_accepts_api_omitted_empty_egress(self,state,pods):
@@ -100,5 +156,6 @@ class WorkerTest(unittest.TestCase):
     def test_failure_and_lease_cleanup(self,apply,verify):
         import quarantine_worker
         quarantine_worker.run_one(self.q)
-        self.s.update.assert_any_call(self.q,status='failed',error='bad')
-        self.s.release_lease.assert_called_once_with(self.q)
+        self.assertTrue(any(c.kwargs.get('status')=='failed' for c in self.s.update.call_args_list))
+        self.s.release_lease.assert_called_once()
+        self.assertEqual(self.s.release_lease.call_args.args[0],self.q)

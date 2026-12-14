@@ -25,6 +25,14 @@ class QuarantineApi(SecurityArtexApi):
         self.q.retry = MagicMock(return_value=self.q.get.return_value)
         self.q.release = MagicMock(return_value=dict(self.q.get.return_value, status="releasing"))
         self.q.member_status = MagicMock(return_value={"quarantined": False, "status": "none"})
+        self.q.dto = MagicMock(side_effect=lambda row: {
+            "id": row["id"], "status": row["status"], "reason": "密钥泄露",
+            "group": row["group_name"], "containment": {"safe": False},
+            "policy": {"cpu": "10m", "deny_egress": True, "disable_gpu": True},
+            "evidence": {"exposure_ids": ["e1"], "location_ids": []}})
+        self.q.pod_security = MagicMock(return_value={"quarantined": False, "contained": False})
+        self.q.preview = MagicMock(return_value={"cpu": "10m", "deny_egress": True})
+        self.q.evidence_snapshot = MagicMock(return_value={"group": "pod1", "exposure_ids": [], "location_ids": []})
         sys.modules["quarantine"] = self.q
 
     def test_all_admin_endpoints_require_super(self):
@@ -61,6 +69,33 @@ class QuarantineApi(SecurityArtexApi):
         # api/pods has its own blueprint tests; here ensure the status helper does
         # not require super and exposes only non-secret metadata when called.
         self.assertFalse(self.q.member_status("pod1")["quarantined"])
+
+
+    def test_sanitized_dto_contract_and_reasons(self):
+        self._login("root")
+        r=self.client.get("/api/security/quarantines/q1")
+        self.assertEqual(r.status_code,200)
+        for forbidden in ("original","target_config","target"):
+            self.assertNotIn(forbidden,r.json)
+        self.assertEqual(r.json["policy"]["cpu"],"10m")
+        self.assertEqual(self.client.post("/api/security/quarantines/q1/retry",json={}).status_code,400)
+        self.assertEqual(self.client.post("/api/security/quarantines/q1/release",json={"generation":1}).status_code,400)
+        r=self.client.post("/api/security/quarantines/q1/release",json={"generation":1,"reason":"fixed"})
+        self.assertEqual(r.status_code,202)
+        self.q.release.assert_called_once_with("q1","fixed",expected_generation=1)
+    def test_pod_security_findings_shape(self):
+        self._login("root")
+        with patch("api.security.scan_svc.list_findings",return_value={"items":[{"id":"f"}],"total":1}), \
+             patch("api.security.groups.load_state",return_value={"groups":{"pod1":{"name":"pod1"}}}):
+            r=self.client.get("/api/security/pods/pod1/security")
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json["findings"]["items"],[{"id":"f"}])
+        self.assertIn("quarantine",r.json)
+    def test_preview_uses_server_projection(self):
+        self._login("root")
+        r=self.client.post("/api/security/quarantine-drafts/preview",json={"group":"pod1"})
+        self.assertEqual(r.status_code,200)
+        self.assertTrue(r.json["deny_egress"])
 
 
 if __name__ == "__main__":

@@ -1027,56 +1027,55 @@ def scan_host():
 
 
 def scan_credentials(roots=None):
-    """Bounded private-key inventory; persist and return redacted findings only.
-
-    Coverage is deliberately reported rather than implying exhaustive traversal:
-    files, bytes, skipped/unreadable files and scan limits are all accounted for.
-    """
+    """Enumerate every key location; persist honest per-scope scan coverage."""
     roots = roots or _roots()
     key = redaction.load_or_create_key(siteconf.path("credential_identity.key"))
     findings, records = [], []
-    seen, candidates, read_ok, bytes_read = set(), 0, 0, 0
-    capped = False
-    for path in _walk(roots, code_only=False, limit=_MAX_FILES * 2):
-        candidates += 1
+    started = time.time()
+    scanned, bytes_read, skipped = set(), 0, 0
+    # No finding cap: only file traversal is bounded.
+    paths = credential_exposure.walk_roots(roots, _MAX_FILES * 2, skip={
+        "dirs": _SKIP_DIRS, "dir_rx": _SKIP_DIR_RX, "names": _SKIP_NAMES,
+        "suffixes": _SKIP_SUFFIX, "path_rx": _SKIP_PATH_RX})
+    for path in paths:
         try:
-            st = os.stat(path)
-            if st.st_size > 1024 * 1024:
-                continue
             with open(path, "rb") as fh:
-                data = fh.read(1024 * 1024)
+                data = fh.read(credential_exposure.MAX_FILE_BYTES)
         except OSError:
+            skipped += 1
             continue
-        read_ok += 1
         bytes_read += len(data)
-        hits = list(credential_exposure.detect(data, path))
-        if not hits:
-            continue
-        # One exposure record per file keeps noise and storage bounded.
-        line, kind, encrypted, raw = hits[0]
-        identity = redaction.identity(raw, key)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        rec = {"identity": identity, "file": path, "line": line,
-               "scope": _scope_of(path), "key_type": kind, "encrypted": int(encrypted)}
-        records.append(rec)
-        findings.append(_mk("secret/private-key", "high",
-                            "私钥暴露（内容已脱敏）" + (" [加密]" if encrypted else ""),
-                            path, line, "[REDACTED PRIVATE KEY]",
-                            f"检测到 {kind}；仅保存 HMAC 标识，不保存密钥内容。",
-                            scope=rec["scope"]))
-        findings[-1]["fingerprint"] = identity[:16]
-        if len(findings) >= _CAP_PER_CHECK:
-            capped = True
-            break
-    credential_exposure.upsert(records)
-    coverage = {"files_visited": candidates, "files_read": read_ok,
-                "bytes_read": bytes_read, "exposures": len(findings),
-                "truncated": capped, "max_files": _MAX_FILES * 2,
-                "max_file_bytes": 1024 * 1024, "max_exposures": _CAP_PER_CHECK}
-    log.info("credential scan coverage=%s", coverage)
+        scope = _scope_of(path)
+        scanned.add(scope)
+        for line, kind, encrypted, raw in credential_exposure.detect(data, path):
+            fingerprint = redaction.identity(raw, key)
+            lid = credential_exposure.location_id(scope, path, line, fingerprint)
+            records.append({"identity": fingerprint, "file": path, "line": line,
+                            "scope": scope, "key_type": kind, "encrypted": int(encrypted)})
+            finding = _mk("secret/private-key", "high",
+                          "私钥暴露（内容已脱敏）" + (" [加密]" if encrypted else ""),
+                          path, line, "[REDACTED PRIVATE KEY]",
+                          f"检测到 {kind}；仅保存 HMAC 标识，不保存密钥内容。", scope=scope)
+            finding.update(fingerprint=fingerprint, credential_id=fingerprint,
+                           location_id=lid, stable_id=lid)
+            findings.append(finding)
+    complete = skipped == 0 and not paths.truncated
+    for scope in sorted(scanned):
+        credential_exposure.apply_scan([r for r in records if r["scope"] == scope], {
+            "scan_id": redaction.identity(str(started) + scope, key), "scope": scope,
+            "files_visited": paths.count, "files_read": paths.count - skipped,
+            "bytes_read": bytes_read, "skipped_files": skipped,
+            "truncated": bool(paths.truncated), "complete": complete})
+    global _LAST_CREDENTIAL_COVERAGE
+    _LAST_CREDENTIAL_COVERAGE = {
+        "files_visited": paths.count, "files_read": paths.count - skipped,
+        "bytes_read": bytes_read, "exposures": len(findings), "truncated": bool(paths.truncated),
+        "complete": complete, "skipped_files": skipped, "max_exposures": None}
+    log.info("credential scan coverage=%s", _LAST_CREDENTIAL_COVERAGE)
     return findings
+
+
+_LAST_CREDENTIAL_COVERAGE = {}
 
 
 SCANS = {"code": scan_code, "files": scan_files, "k8s": scan_k8s, "host": scan_host,

@@ -171,6 +171,7 @@ def atomic_copy(src: Path, dst: Path) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
     try:
         with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
+            os.fchmod(out.fileno(), 0o644)
             shutil.copyfileobj(inp, out)
             out.flush()
             os.fsync(out.fileno())

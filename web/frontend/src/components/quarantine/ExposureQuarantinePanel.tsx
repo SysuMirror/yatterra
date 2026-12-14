@@ -1,106 +1,124 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, LockKeyhole, RefreshCw, ShieldAlert, ShieldCheck, Unlock } from 'lucide-react'
+import { CheckCircle2, ClipboardCopy, KeyRound, LockKeyhole, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
-import { quarantineApi, type Quarantine } from '@/lib/security/quarantine'
+import { quarantineApi, quarantineStatusLabel, quarantineEffectLabel, quarantineEffectTone, type CredentialDetail, type CredentialExposure, type Quarantine, type QuarantineDraft } from '@/lib/security/quarantine'
 import { formatDatetime } from '@/lib/format'
 
-const text = (v: unknown) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
-const rows = (v: any): Quarantine[] => Array.isArray(v) ? v : (v?.items || [])
-const tone = (status: string) => ['released', 'succeeded', 'success'].includes(status) ? 'ok' : ['failed', 'error'].includes(status) ? 'bad' : 'warn'
+const text = (v: unknown) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v)
+const tone = (status: string) => status === 'active' ? 'ok' : status === 'failed' ? 'bad' : 'warn'
+const errorText = (e: unknown) => e instanceof Error ? e.message : '请求失败'
+const stateLabel: Record<string, string> = { present: '仍存在', missing: '已移除', needs_review: '待复核' }
+const dispositionLabel: Record<string, string> = { acknowledged: '已知悉', false_positive: '误报', rotated: '已轮换' }
 
-interface AdviceDialogProps {
-  exposure: any
-  onClose: () => void
-}
-export function QuarantineAdviceDialog({ exposure, onClose }: AdviceDialogProps) {
+export function CredentialDrawer({ exposure, onClose }: { exposure: CredentialExposure; onClose: () => void }) {
   const qc = useQueryClient()
-  const [target, setTarget] = useState(text(exposure.group || exposure.target || exposure.pod || ''))
-  const [reason, setReason] = useState(text(exposure.reason || exposure.advice || exposure.title || exposure.check_id))
-  const [cpuMinutes, setCpuMinutes] = useState(10)
-  const [disableGpu, setDisableGpu] = useState(true)
-  const [denyEgress, setDenyEgress] = useState(true)
-  const [draft, setDraft] = useState<any>(null)
-  const [confirmed, setConfirmed] = useState(false)
+  const [reason, setReason] = useState('')
+  const [rotationTime, setRotationTime] = useState('')
+  const [rotationNote, setRotationNote] = useState('')
+  const [quarantine, setQuarantine] = useState(false)
+  const detail = useQuery({ queryKey: ['security-credential', exposure.exposure_id], queryFn: () => quarantineApi.credential(exposure.exposure_id) })
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['security-quarantines'] })
     qc.invalidateQueries({ queryKey: ['security-credentials'] })
+    qc.invalidateQueries({ queryKey: ['security-credential', exposure.exposure_id] })
+    qc.invalidateQueries({ queryKey: ['security-quarantines'] })
   }
-  const create = useMutation({
-    mutationFn: () => quarantineApi.createDraft({ group: target.trim(), exposure_ids: [text(exposure.id || exposure.exposure_id)], reason: reason.trim(), options: { cpu_minutes: cpuMinutes, disable_gpu: disableGpu, deny_egress: denyEgress } }),
-    onSuccess: (d) => { setDraft(d); setConfirmed(false) },
+  const disposition = useMutation({
+    mutationFn: (value: 'acknowledged' | 'false_positive' | 'rotated') => quarantineApi.disposition(exposure.exposure_id, { disposition: value, reason: value === 'rotated' && rotationNote.trim() ? `${reason.trim()}\n${rotationNote.trim()}` : reason.trim(), expected_version: detail.data?.item.version ?? exposure.version ?? 2, ...(value === 'rotated' ? { rotated_at: new Date(rotationTime).toISOString() } : {}) }),
+    onSuccess: (d: CredentialDetail) => { setReason(''); setRotationTime(''); setRotationNote(''); qc.setQueryData(['security-credential', exposure.exposure_id], d); invalidate() },
   })
-  const update = useMutation({
-    mutationFn: () => quarantineApi.updateDraft(draft.id, { group: target.trim(), reason: reason.trim(), options: { cpu_minutes: cpuMinutes, disable_gpu: disableGpu, deny_egress: denyEgress } }),
-    onSuccess: (d) => { setDraft(d); setConfirmed(false) },
-  })
-  const confirm = useMutation({ mutationFn: () => quarantineApi.confirmDraft(draft.id, draft.generation), onSuccess: () => { invalidate(); onClose() } })
-  return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="隔离建议">
-    <Card padding="lg" className="w-full max-w-lg max-h-[90dvh] overflow-y-auto space-y-4">
-      <div className="flex items-center gap-2"><ShieldAlert className="text-warn" /><h2 className="font-medium">处置凭据暴露</h2></div>
-      <p className="text-xs text-muted break-all">建议已自动填写，可修改后保存。正文不会展示凭据明文。</p>
-      <label className="block space-y-1"><span className="text-sm">目标 Pod / 组</span><Input value={target} onChange={(e) => { setTarget(e.target.value); setDraft(null) }} /></label>
-      <label className="block space-y-1"><span className="text-sm">处置原因</span><textarea value={reason} onChange={(e) => { setReason(e.target.value); setDraft(null) }} className="min-h-20 w-full rounded-md border border-line bg-surface-0 p-2 text-sm" /></label>
-      <label className="block space-y-1"><span className="text-sm">CPU 限制（分钟）</span><Input type="number" min={1} value={cpuMinutes} onChange={(e) => { setCpuMinutes(Number(e.target.value)); setDraft(null) }} /></label>
-      <div className="flex gap-4 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={disableGpu} onChange={(e) => { setDisableGpu(e.target.checked); setDraft(null) }} />禁用 GPU</label><label className="flex items-center gap-2"><input type="checkbox" checked={denyEgress} onChange={(e) => { setDenyEgress(e.target.checked); setDraft(null) }} />拒绝出网</label></div>
-      {draft && <Badge variant="muted">草稿已保存 · generation {text(draft.generation)}</Badge>}
-      <label className="flex items-start gap-2 text-sm text-warn"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />我确认目标与处置原因无误，立即执行隔离。</label>
-      {(create.error || update.error || confirm.error) && <p className="text-xs text-bad">{text((create.error || update.error || confirm.error as any)?.message)}</p>}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={onClose}>取消</Button>
-        {draft ? <Button variant="ghost" disabled={update.isPending} onClick={() => update.mutate()}>保存修改</Button> : <Button disabled={!target.trim() || !reason.trim() || cpuMinutes < 1 || create.isPending} onClick={() => create.mutate()}>生成草稿</Button>}
-        {draft && <Button disabled={!confirmed || confirm.isPending} onClick={() => confirm.mutate()}><LockKeyhole size={14} className="mr-1" />确认隔离</Button>}
-      </div>
+  const item = detail.data?.item ?? exposure
+  const copyLocations = async () => {
+    const value = (detail.data?.locations ?? []).map((l) => `${l.path}${l.line ? `:${l.line}` : ''}`).join('\n')
+    if (value) await navigator.clipboard.writeText(value)
+  }
+  return <div className="fixed inset-0 z-[100] flex justify-end bg-black/50" role="dialog" aria-modal="true" aria-label="凭据暴露详情">
+    <Card padding="lg" className="h-full w-full max-w-xl overflow-y-auto space-y-5 rounded-none">
+      <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><h2 className="font-medium break-all">{item.title}</h2><p className="text-xs text-muted break-all mt-1">{item.credential_ref}</p></div><Button variant="ghost" onClick={onClose}>关闭</Button></div>
+      <div className="flex flex-wrap gap-2"><Badge variant={item.state === 'present' ? 'bad' : 'muted'}>{stateLabel[item.state] ?? item.state}</Badge><Badge variant="muted">{item.key_type}</Badge>{item.encrypted && <Badge variant="ok">已加密</Badge>}{item.disposition && <Badge variant="muted">{dispositionLabel[item.disposition] ?? item.disposition}</Badge>}{item.quarantine_id && <Badge variant={quarantineEffectTone(item.quarantine_effect ?? '')}>{quarantineEffectLabel(item.quarantine_effect ?? '')}</Badge>}</div>
+      <div className="grid grid-cols-2 gap-3 text-sm"><div><div className="text-xs text-muted">组 / 范围</div>{item.group} / {item.scope_name || item.scope_kind}</div><div><div className="text-xs text-muted">首次 / 最近出现</div>{formatDatetime(item.first_seen)}<br />{formatDatetime(item.last_seen)}</div>{item.missing_since && <div><div className="text-xs text-muted">移除时间</div>{formatDatetime(item.missing_since)}</div>}</div>
+      {item.advice && <p className="text-sm text-muted">{item.advice}</p>}
+      <section className="space-y-2"><div className="flex items-center gap-2"><h3 className="font-medium">位置</h3><Button size="sm" variant="ghost" disabled={!detail.data?.locations.length} onClick={copyLocations}><ClipboardCopy size={14} className="mr-1" />复制位置</Button></div>
+        {detail.isLoading && <p className="text-sm text-muted">加载中…</p>}{detail.error && <p className="text-sm text-bad">{errorText(detail.error)}</p>}
+        {detail.data?.locations.map((l, i) => <div key={`${l.path}-${i}`} className="text-xs font-mono break-all rounded border border-line p-2">{l.path}{l.line ? `:${l.line}` : ''}{l.missing_since && <span className="block font-sans text-muted">最近移除 {formatDatetime(l.missing_since)}</span>}</div>)}
+      </section>
+      {detail.data && <section className="space-y-2"><h3 className="font-medium">时间线</h3>{detail.data.events.length === 0 ? <p className="text-sm text-muted">暂无事件</p> : detail.data.events.map((e, i) => <div key={e.id ?? i} className="border-l-2 border-line pl-3 text-sm"><div className="text-xs text-muted">{formatDatetime(e.ts)} · {e.kind}{e.actor ? ` · ${e.actor}` : ''}</div>{e.detail || e.reason}</div>)}</section>}
+      {!quarantine ? <div className="space-y-3 border-t border-line pt-4"><label className="block text-sm">处置原因（留痕）<textarea value={reason} onChange={(e) => setReason(e.target.value)} className="mt-1 min-h-20 w-full rounded-md border border-line bg-surface-0 p-2" /></label>
+        <div className="grid gap-2 sm:grid-cols-2"><label className="text-sm">轮换时间<input type="datetime-local" value={rotationTime} onChange={(e) => setRotationTime(e.target.value)} className="mt-1 min-h-[44px] w-full rounded-md border border-line bg-surface-0 p-2" /></label><label className="text-sm">轮换备注<textarea value={rotationNote} onChange={(e) => setRotationNote(e.target.value)} className="mt-1 min-h-20 w-full rounded-md border border-line bg-surface-0 p-2" /></label></div>
+        <div className="flex flex-wrap gap-2"><Button variant="ghost" disabled={!reason.trim() || disposition.isPending} onClick={() => disposition.mutate('acknowledged')}>确认已知悉</Button><Button variant="ghost" disabled={!reason.trim() || disposition.isPending} onClick={() => disposition.mutate('false_positive')}>标记误报</Button><Button variant="ghost" disabled={!reason.trim() || !rotationTime || Number.isNaN(new Date(rotationTime).getTime()) || disposition.isPending} onClick={() => disposition.mutate('rotated')}>标记已轮换</Button><Button variant="ghost" onClick={() => setQuarantine(true)}><LockKeyhole size={14} className="mr-1" />创建隔离</Button></div>
+        {disposition.error && <p className="text-sm text-bad">{errorText(disposition.error)}</p>}
+      </div> : <QuarantineWizard exposure={item} onClose={onClose} onDone={() => setQuarantine(false)} />}
     </Card>
   </div>
 }
 
-function QuarantineRow({ q }: { q: Quarantine }) {
+export function QuarantineWizard({ exposure, onClose, onDone }: { exposure: CredentialExposure; onClose?: () => void; onDone?: () => void }) {
   const qc = useQueryClient()
-  const [open, setOpen] = useState(false)
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['security-quarantines'] }); qc.invalidateQueries({ queryKey: ['security-quarantine', q.id] }) }
-  const retry = useMutation({ mutationFn: () => quarantineApi.retry(q.id), onSuccess: refresh })
-  const release = useMutation({ mutationFn: () => quarantineApi.release(q.id, q.generation), onSuccess: refresh })
-  return <Card padding="sm" className="space-y-2">
-    <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpen(!open)}>
-      <span className="font-medium">{text(q.target || q.group || q.id)}</span><Badge variant={tone(q.status)}>{text(q.status)}</Badge>
-      <span className="text-xs text-muted">{text(q.reason)}</span><span className="ml-auto text-xs text-muted">gen {text(q.generation)}</span>
-    </button>
-    {open && <div className="space-y-3 border-t border-line pt-3 text-sm">
-      <div className="flex flex-wrap gap-3 text-xs text-muted"><span>CPU {text(q.options?.cpu_minutes ?? 10)}m</span><span>GPU {q.options?.disable_gpu ? '禁用' : '允许'}</span><span>出网 {q.options?.deny_egress ? '拒绝' : '允许'}</span>{q.created_at && <span>{formatDatetime(q.created_at)}</span>}</div>
-      {q.error && <p className="text-xs text-bad">{q.error}</p>}
-      <div className="flex gap-2"><Button size="sm" variant="ghost" disabled={retry.isPending || q.status === 'released'} onClick={() => retry.mutate()}><RefreshCw size={13} className="mr-1" />重试</Button><Button size="sm" variant="ghost" disabled={release.isPending || q.status === 'released'} onClick={() => release.mutate()}><Unlock size={13} className="mr-1" />解除隔离</Button></div>
-      {(retry.error || release.error) && <p className="text-xs text-bad">{text((retry.error || release.error as any)?.message)}</p>}
-    </div>}
+  const [reason, setReason] = useState(exposure.advice || '')
+  const [draft, setDraft] = useState<QuarantineDraft | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+  const [submitted, setSubmitted] = useState<Quarantine | null>(null)
+  const idempotency = useState(() => crypto.randomUUID())[0]
+  const invalidate = () => { qc.invalidateQueries({ queryKey: ['security-credentials'] }); qc.invalidateQueries({ queryKey: ['security-quarantines'] }) }
+  const create = useMutation({ mutationFn: () => quarantineApi.createDraft({ group: exposure.group, exposure_ids: [exposure.exposure_id], location_ids: [exposure.location_id], reason: reason.trim(), idempotency_key: idempotency }), onSuccess: setDraft })
+  const confirm = useMutation({ mutationFn: () => {
+    if (!draft) throw new Error('草稿尚未生成')
+    return quarantineApi.confirmDraft(draft.id, { confirmed: true, generation: draft.generation, idempotency_key: crypto.randomUUID(), snapshot_hash: draft.preview.snapshot_hash })
+  }, onSuccess: (q) => { setSubmitted(q); invalidate(); onDone?.() } })
+  return <div className="space-y-4">
+    <div className="rounded border border-line p-3 text-sm"><div className="font-medium mb-2">固定隔离策略</div><div className="grid grid-cols-3 gap-2 text-xs"><span>CPU 10 millicores</span><span>GPU 禁用</span><span>拒绝出网</span></div><p className="text-xs text-muted mt-2">策略由服务端固定，不能在前端放宽。</p></div>
+    <label className="block text-sm">处置原因<textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={!!draft} className="mt-1 min-h-20 w-full rounded-md border border-line bg-surface-0 p-2" /></label>
+    {draft && <div className="space-y-2 rounded border border-line p-3 text-sm"><Badge variant="muted">草稿 · generation {draft.generation}</Badge><div>目标组：{draft.group}</div>{draft.preview.warnings.length > 0 && <div className="text-warn">{draft.preview.warnings.map((w, i) => <p key={i}>{w}</p>)}</div>}{draft.preview.blockers.length > 0 && <div className="text-bad">{draft.preview.blockers.map((w, i) => <p key={i}>{w}</p>)}</div>}<details><summary className="cursor-pointer min-h-[44px]">当前与预期策略</summary><pre className="overflow-x-auto text-xs">{JSON.stringify({ current: draft.preview.current, effective: draft.preview.effective }, null, 2)}</pre></details></div>}
+    {submitted && <div className="text-sm"><Badge variant={tone(submitted.status)}>{quarantineStatusLabel(submitted)}</Badge><p className="text-muted mt-1">请求已提交；只有服务端验证完成后才显示“已隔离生效”。</p></div>}
+    {!draft && !submitted && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />确认目标组与处置原因无误，提交服务端隔离预览。</label>}
+    {draft && !submitted && <label className="flex items-start gap-2 text-sm text-warn"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />确认预览与固定策略，执行隔离。</label>}
+    {(create.error || confirm.error) && <p className="text-sm text-bad">{errorText(create.error || confirm.error)}</p>}
+    <div className="flex justify-end gap-2">{onClose && <Button variant="ghost" onClick={onClose}>关闭</Button>}{!draft && !submitted && <Button disabled={!reason.trim() || !confirmed || create.isPending} onClick={() => create.mutate()}>生成预览</Button>}{draft && !submitted && <Button disabled={!confirmed || !!draft.preview.blockers.length || confirm.isPending} onClick={() => confirm.mutate()}>确认隔离</Button>}</div>
+  </div>
+}
+
+function QuarantineJournal({ q }: { q: Quarantine }) {
+  const detail = useQuery({ queryKey: ['security-quarantine', q.id], queryFn: () => quarantineApi.get(q.id), initialData: q, staleTime: 10_000 })
+  const current = detail.data ?? q
+  const [reason, setReason] = useState('')
+  const qc = useQueryClient()
+  const invalidate = () => { qc.invalidateQueries({ queryKey: ['security-quarantines'] }); qc.invalidateQueries({ queryKey: ['security-quarantine', q.id] }) }
+  const retry = useMutation({ mutationFn: () => quarantineApi.retry(q.id, reason.trim()), onSuccess: invalidate })
+  const release = useMutation({ mutationFn: () => quarantineApi.release(q.id, current.generation, reason.trim()), onSuccess: invalidate })
+  return <Card padding="sm" className="space-y-3"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{current.group}</span><Badge variant={tone(current.status)}>{quarantineStatusLabel(current)}</Badge><span className="text-xs text-muted">gen {current.generation}</span>{current.created_at && <span className="ml-auto text-xs text-muted">{formatDatetime(current.created_at)}</span>}</div>
+    <p className="text-xs text-muted">原因：{current.reason}</p>
+    {detail.error && <p className="text-xs text-bad">{errorText(detail.error)}</p>}
+    {current.error && <p className="text-xs text-bad">失败：{current.error}</p>}
+    {current.status === 'failed' && <div className="rounded border border-bad/40 p-2 text-xs"><div className="text-bad font-medium">实际隔离状态（containment）</div><pre className="whitespace-pre-wrap break-all mt-1">{text(current.containment)}</pre></div>}
+    <details><summary className="cursor-pointer text-sm min-h-[44px]">执行日志（{current.steps?.length ?? 0}）</summary><div className="space-y-2 border-l border-line pl-3">{current.steps?.map((s, i) => <div key={i} className="text-xs"><div>{s.ts ? formatDatetime(s.ts) : ''} · {s.step}</div>{s.detail && <div className="text-muted">{s.detail}</div>}</div>)}</div></details>
+    <label className="block text-sm">操作原因（重试 / 解除必填）<textarea value={reason} onChange={(e) => setReason(e.target.value)} className="mt-1 min-h-16 w-full rounded-md border border-line bg-surface-0 p-2" /></label>
+    <div className="flex gap-2"><Button size="sm" variant="ghost" disabled={!reason.trim() || retry.isPending || current.status === 'released'} onClick={() => retry.mutate()}>重试</Button><Button size="sm" variant="ghost" disabled={!reason.trim() || release.isPending || current.status === 'released'} onClick={() => release.mutate()}>解除隔离</Button></div>
+    {(retry.error || release.error) && <p className="text-xs text-bad">{errorText(retry.error || release.error)}</p>}
   </Card>
 }
 
 export function ExposureQuarantinePanel() {
-  const [advice, setAdvice] = useState<any>(null)
-  const [q, setQ] = useState('')
-  const [status, setStatus] = useState('')
-  const credentials = useQuery({ queryKey: ['security-credentials'], queryFn: quarantineApi.credentials, staleTime: 10_000 })
+  const [filters, setFilters] = useState({ state: '', disposition: '', group: '', q: '', key_type: '', offset: 0 })
+  const [selected, setSelected] = useState<CredentialExposure | null>(null)
+  const limit = 20
+  const credentials = useQuery({ queryKey: ['security-credentials', filters], queryFn: () => quarantineApi.credentials({ ...filters, limit }), staleTime: 10_000 })
   const quarantines = useQuery({ queryKey: ['security-quarantines'], queryFn: quarantineApi.list, staleTime: 10_000 })
-  const events: any[] = credentials.data?.items || []
-  const filtered = events.filter((e) => (!status || e.status === status) && JSON.stringify(e).toLowerCase().includes(q.toLowerCase()))
-  const qs = rows(quarantines.data)
+  const update = (key: keyof typeof filters, value: string) => setFilters((f) => ({ ...f, [key]: value, offset: 0 }))
+  const summary = credentials.data?.summary
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">
-      <Card padding="sm"><div className="text-xs text-muted">暴露事件</div><div className="text-2xl tnum">{credentials.data?.summary?.total ?? events.length}</div></Card>
-      <Card padding="sm"><div className="text-xs text-muted">待处置</div><div className="text-2xl tnum text-warn">{credentials.data?.summary?.open ?? events.filter((e) => !e.quarantine_id).length}</div></Card>
-      <Card padding="sm"><div className="text-xs text-muted">隔离记录</div><div className="text-2xl tnum">{qs.length}</div></Card>
-    </div>
-    <div className="flex flex-wrap items-center gap-2"><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索 Pod、类型或位置…" className="w-64" /><Select value={status} onChange={setStatus} options={[{ value: '', label: '全部状态' }, { value: 'open', label: '待处置' }, { value: 'quarantined', label: '已隔离' }]} /><Button variant="ghost" size="sm" onClick={() => { credentials.refetch(); quarantines.refetch() }}><RefreshCw size={14} className="mr-1" />刷新</Button></div>
+    <div className="grid gap-3 grid-cols-2 lg:grid-cols-4"><Card padding="sm"><div className="text-xs text-muted">暴露总数</div><div className="text-2xl tnum">{summary?.total ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">仍存在</div><div className="text-2xl tnum text-warn">{summary?.present ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">待复核</div><div className="text-2xl tnum">{summary?.needs_review ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">隔离失败</div><div className="text-2xl tnum text-bad">{summary?.quarantine_failed ?? '—'}</div></Card></div>
+    <div className="flex flex-wrap items-center gap-2"><Input value={filters.q} onChange={(e) => update('q', e.target.value)} placeholder="搜索引用、组或路径…" className="w-56" /><Input value={filters.group} onChange={(e) => update('group', e.target.value)} placeholder="组" className="w-32" /><Select value={filters.state} onChange={(v) => update('state', v)} options={[{ value: '', label: '全部存在状态' }, { value: 'present', label: '仍存在' }, { value: 'missing', label: '已移除' }, { value: 'needs_review', label: '待复核' }]} /><Select value={filters.disposition} onChange={(v) => update('disposition', v)} options={[{ value: '', label: '全部处置' }, ...Object.entries(dispositionLabel).map(([value, label]) => ({ value, label }))]} /><Input value={filters.key_type} onChange={(e) => update('key_type', e.target.value)} placeholder="密钥类型" className="w-32" /><Button variant="ghost" size="sm" onClick={() => credentials.refetch()}><RefreshCw size={14} className="mr-1" />刷新</Button></div>
     <section className="space-y-2"><h2 className="font-medium flex items-center gap-2"><KeyRound size={16} />凭据暴露</h2>
-      {credentials.isLoading ? <EmptyState title="加载中" /> : filtered.length === 0 ? <EmptyState icon={<ShieldCheck size={30} />} title="暂无暴露事件" description="未发现待显示的凭据暴露记录。" /> : filtered.map((e, i) => <Card key={text(e.id || i)} padding="sm" className="flex flex-wrap items-center gap-2"><Badge variant={e.severity === 'critical' ? 'bad' : 'warn'}>{text(e.severity || e.kind || 'exposure')}</Badge><span className="font-medium">{text(e.pod || e.group || e.target)}</span><span className="min-w-0 flex-1 truncate text-xs text-muted">{text(e.location || e.path || e.check_id)}</span>{e.quarantine_id && <Badge variant="ok">已隔离</Badge>}<Button size="sm" variant="ghost" onClick={() => setAdvice(e)}>处置建议</Button></Card>)}
-      {credentials.error && <p className="text-sm text-bad">{text(credentials.error.message)}</p>}
+      {credentials.error && <p className="text-sm text-bad">{errorText(credentials.error)}</p>}
+      {credentials.isLoading ? <EmptyState title="加载中" /> : credentials.data?.items.length === 0 ? <EmptyState icon={<ShieldCheck size={30} />} title="暂无匹配的暴露记录" description="调整过滤条件后重试。" /> : <Card padding="none"><div className="divide-y divide-line">{credentials.data?.items.map((e) => <button key={e.exposure_id} onClick={() => setSelected(e)} className="flex min-h-[44px] w-full flex-wrap items-center gap-2 p-3 text-left hover:bg-surface-2"><Badge variant={e.state === 'present' ? 'bad' : 'muted'}>{stateLabel[e.state] ?? e.state}</Badge><span className="font-medium">{e.group}</span><span className="min-w-0 flex-1 truncate text-xs text-muted">{e.path}{e.line ? `:${e.line}` : ''}</span><span className="text-xs text-muted">{e.key_type}</span>{e.historical && <Badge variant="muted">历史</Badge>}{e.disposition && <Badge variant="muted">{dispositionLabel[e.disposition] ?? e.disposition}</Badge>}{e.quarantine_id && <Badge variant={quarantineEffectTone(e.quarantine_effect ?? '')}>{quarantineEffectLabel(e.quarantine_effect ?? '')}</Badge>}</button>)}</div></Card>}
+      {credentials.data && <div className="flex items-center justify-between text-sm"><span className="text-muted">共 {credentials.data.total} 条</span><div className="flex gap-2"><Button variant="ghost" size="sm" disabled={filters.offset === 0 || credentials.isFetching} onClick={() => setFilters((f) => ({ ...f, offset: Math.max(0, f.offset - limit) }))}>上一页</Button><Button variant="ghost" size="sm" disabled={filters.offset + limit >= credentials.data.total || credentials.isFetching} onClick={() => setFilters((f) => ({ ...f, offset: f.offset + limit }))}>下一页</Button></div></div>}
     </section>
-    <section className="space-y-2"><h2 className="font-medium flex items-center gap-2"><LockKeyhole size={16} />隔离状态</h2>{qs.length ? qs.map((x) => <QuarantineRow key={x.id} q={x} />) : <EmptyState title="暂无隔离记录" />}</section>
-    {advice && <QuarantineAdviceDialog exposure={advice} onClose={() => setAdvice(null)} />}
+    <section className="space-y-2"><h2 className="font-medium flex items-center gap-2"><LockKeyhole size={16} />隔离记录与日志</h2>{quarantines.error && <p className="text-sm text-bad">{errorText(quarantines.error)}</p>}{quarantines.data?.items.map((q) => <QuarantineJournal key={q.id} q={q} />)}</section>
+    {selected && <CredentialDrawer exposure={selected} onClose={() => setSelected(null)} />}
   </div>
 }

@@ -14,7 +14,7 @@ export function PatrolPanel({ selected, onSelect }: { selected?: string; onSelec
   const qc = useQueryClient()
   const [q, setQ] = useState('')
 
-  const { data, isLoading } = useQuery<any>({
+  const { data, isLoading, error } = useQuery<any>({
     queryKey: ['patrol', q],
     queryFn: () => {
       const p = new URLSearchParams()
@@ -34,6 +34,7 @@ export function PatrolPanel({ selected, onSelect }: { selected?: string; onSelec
   })
 
   const pods: any[] = data?.pods || []
+  const hygiene = (p: any): string[] => Array.isArray(p.hygiene) ? p.hygiene : []
   const flagged = data?.flagged ?? 0
   const totalHomeGb = Math.round(pods.reduce((a: number, p: any) => a + (p.home_mb || 0), 0) / 1024)
 
@@ -58,6 +59,7 @@ export function PatrolPanel({ selected, onSelect }: { selected?: string; onSelec
         <span className="ml-auto text-sm text-muted tnum">{pods.length} 个 Pod</span>
       </div>
 
+      {error && <p className="text-sm text-bad">{error instanceof Error ? error.message : '巡逻加载失败'}</p>}
       {isLoading ? (
         <EmptyState icon={<ScanSearch size={32} />} title="加载中" description="读取巡检画像…" />
       ) : pods.length === 0 ? (
@@ -76,7 +78,7 @@ export function PatrolPanel({ selected, onSelect }: { selected?: string; onSelec
                     </Badge>
                   )}
                   {p.home_mb > 20 * 1024 && <Badge variant="warn" dot>home {Math.round(p.home_mb / 1024)}G</Badge>}
-                  {p.hygiene.length === 0 && <Badge variant="ok" dot>卫生 OK</Badge>}
+                  {hygiene(p).length === 0 && <Badge variant="ok" dot>卫生 OK</Badge>}
                   <div className="ml-auto flex items-center gap-2">
                     {p.last_scan && <span className="text-xs text-muted">{formatDatetime(p.last_scan)}</span>}
                     <Button
@@ -105,9 +107,9 @@ export function PatrolPanel({ selected, onSelect }: { selected?: string; onSelec
                   </div>
                 )}
 
-                {p.hygiene.length > 0 && (
+                {hygiene(p).length > 0 && (
                   <div className="mt-2 space-y-1">
-                    {p.hygiene.map((f: string, i: number) => (
+                    {hygiene(p).map((f: string, i: number) => (
                       <div key={i} className="text-xs text-warn flex items-start gap-1.5">
                         <AlertTriangle size={12} className="mt-0.5 shrink-0" />
                         <span className="break-all">{f}</span>
