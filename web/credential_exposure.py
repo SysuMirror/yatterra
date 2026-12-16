@@ -411,9 +411,20 @@ def _query(sqlite_sql, args=()):
         return [dict(r) for r in db.execute(table_sql, args)]
 
 
+def _risk_clause(column, risk):
+    if risk not in ("expected", "review"):
+        return "", []
+    source = f"{column} LIKE '/opt/yatterra/%'"
+    public = f"(LOWER({column}) LIKE '%.pub' OR (LOWER({column}) LIKE '%.pem' OR LOWER({column}) LIKE '%.crt' OR LOWER({column}) LIKE '%.cer'))"
+    ssh = f"({column} LIKE '%/.ssh/%')"
+    condition = f"({ssh} AND {source}=0)" if risk == "expected" else \
+        f"({source}=0 AND {ssh}=0 AND {public}=0)"
+    return " AND " + condition, []
+
+
 def list_locations(scope=None, present=None, disposition=None, limit=50, offset=0,
                    historical=None, q=None, key_type=None, fingerprint=None,
-                   credential_ref=None, state=None):
+                   credential_ref=None, state=None, risk=None):
     ensure_legacy_baseline()
     limit, offset = max(1, min(1000, int(limit))), max(0, int(offset))
     clauses, args = [], []
@@ -431,13 +442,15 @@ def list_locations(scope=None, present=None, disposition=None, limit=50, offset=
         clauses.append("(l.file LIKE ? OR l.scope LIKE ? OR l.fingerprint LIKE ?)")
         args.extend(["%" + str(q) + "%", "%" + str(q) + "%", "%" + str(q) + "%"])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
-    args += [limit, offset]
+    risk_sql, risk_args = _risk_clause("l.file", risk)
+    where = (where or " WHERE 1=1") + risk_sql
+    args += risk_args + [limit, offset]
     return _query("SELECT l.*,l.location_disposition AS disposition FROM credential_location l" + where + " ORDER BY l.last_seen DESC LIMIT ? OFFSET ?", args)
 
 
 def count_locations(scope=None, present=None, disposition=None, historical=None,
                     q=None, key_type=None, fingerprint=None, credential_ref=None, state=None,
-                    location_ids=None):
+                    location_ids=None, risk=None):
     ensure_legacy_baseline()
     clauses, args = [], []
     for col, val in (("scope", scope), ("present", present),
@@ -460,6 +473,9 @@ def count_locations(scope=None, present=None, disposition=None, historical=None,
         clauses.append("(file LIKE ? OR scope LIKE ? OR fingerprint LIKE ?)")
         args.extend(["%" + str(q) + "%", "%" + str(q) + "%", "%" + str(q) + "%"])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    risk_sql, risk_args = _risk_clause("file", risk)
+    where = (where or " WHERE 1=1") + risk_sql
+    args += risk_args
     rows = _query("SELECT COUNT(*) AS n FROM credential_location" + where, args)
     return int(rows[0]["n"])
 

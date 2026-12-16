@@ -23,6 +23,8 @@ export interface CredentialExposure {
   severity: string
   title: string
   advice: string
+  risk: 'context' | 'expected' | 'review'
+  risk_label: string
   quarantine_id?: string | null
   quarantine_effect?: string | null
   containment?: unknown

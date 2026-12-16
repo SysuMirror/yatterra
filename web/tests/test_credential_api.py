@@ -73,6 +73,17 @@ class CredentialApi(SecurityArtexApi):
         self.assertIsNone(item["missing_since"])
         self.assertEqual(self.ce.list_locations.call_args.kwargs["state"], "needs_review")
 
+    def test_risk_distinguishes_expected_ssh_from_unexpected_location(self):
+        self._login("root")
+        self.ce.list_locations.return_value = [dict(self.row, file="/srv/pod1/deploy.key")]
+        with patch("quarantine.list_for", return_value=[]):
+            r = self.client.get("/api/security/credentials")
+        self.assertEqual(r.json["items"][0]["risk"], "review")
+        self.ce.list_locations.return_value = [dict(self.row, file="/mnt/sdb/groups/pod1/home/.ssh/id_rsa")]
+        with patch("quarantine.list_for", return_value=[]):
+            r = self.client.get("/api/security/credentials")
+        self.assertEqual(r.json["items"][0]["risk"], "expected")
+
     def test_draft_does_not_claim_containment(self):
         self._login("root")
         with patch("quarantine.list_for", return_value=[self._quarantine("draft", False)]), \

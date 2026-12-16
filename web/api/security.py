@@ -9,6 +9,7 @@
 不通过普通权限位下发。前端相应页面/入口也用 super-only 的 ops.scan.read 作标记。
 """
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError, URLError
@@ -199,8 +200,17 @@ def _credential_dto(row, quarantine_rows=()):
         effect = "active"
     elif qdto and qdto["status"] not in ("draft", "released"):
         effect = "pending" if qdto["containment"]["pending"] else "failed"
+    # Location is context, not proof of compromise. SSH agents legitimately keep
+    # private keys under .ssh; public samples and platform source are not leaks.
+    basename = os.path.basename(path)
+    public_material = basename.endswith(".pub") or basename.endswith((".pem", ".crt", ".cer")) and not _key_file(basename)
+    source_literal = path.startswith("/opt/yatterra/")
+    expected_ssh = scope_kind == "pod" and "/.ssh/" in path and not source_literal
+    suspicious_location = not review and not expected_ssh
+    risk = "context" if review or public_material else "expected" if expected_ssh else "review"
+    risk_label = ("需人工复核" if review else "公开/证书材料" if public_material else
+                  "常规 SSH 密钥" if expected_ssh else "异常位置，需复核")
     return {
-        "exposure_id": row.get("location_id"),
         "credential_id": row.get("fingerprint"),
         "credential_ref": row.get("fingerprint"),
         "location_id": row.get("location_id"),
@@ -220,6 +230,8 @@ def _credential_dto(row, quarantine_rows=()):
         "last_seen": row.get("last_seen") or 0,
         "missing_since": min(missing) if missing else None,
         "severity": severity,
+        "risk": risk,
+        "risk_label": risk_label,
         "title": title,
         "advice": advice,
         "historical": bool(row.get("historical")),
@@ -250,7 +262,10 @@ def credentials():
             "key_type": (request.args.get("key_type") or "").strip() or None,
             "fingerprint": (request.args.get("fingerprint") or "").strip() or None,
             "credential_ref": (request.args.get("credential_ref") or "").strip() or None,
+            "risk": (request.args.get("risk") or "").strip() or None,
         }
+        if filters["risk"] not in (None, "expected", "review"):
+            return jsonify({"error": "无效风险分类"}), 400
         if filters["disposition"] not in (None, *_CREDENTIAL_DISPOSITIONS):
             return jsonify({"error": "无效处置状态"}), 400
         qrows = quarantine.list_for()
