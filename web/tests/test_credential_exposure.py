@@ -163,6 +163,18 @@ class CredentialTests(unittest.TestCase):
         ce.apply_scan([], {"scan_id": "s", "scope": "old", "complete": True})
         self.assertEqual(len(ce.list_locations(historical=1)), 1)
 
+    def test_risk_filter_uses_location_not_prefix(self):
+        for identity, path in (("a" * 64, "/home/user/.ssh/id_ed25519"),
+                               ("b" * 64, "/srv/app/deploy.key")):
+            ce.upsert([{"identity": identity, "file": path, "line": 1,
+                        "scope": "pod-a", "key_type": "private", "encrypted": 0}], now=1)
+        self.assertEqual([r["file"] for r in ce.list_locations(risk="expected")],
+                         ["/home/user/.ssh/id_ed25519"])
+        self.assertEqual([r["file"] for r in ce.list_locations(risk="review")],
+                         ["/srv/app/deploy.key"])
+        self.assertEqual(ce.count_locations(risk="review"), 1)
+        self.assertEqual(ce.summary_locations()["historical"], 2)
+
     def test_certificate_ca_and_pagination(self):
         from cryptography import x509
         from cryptography.x509.oid import NameOID

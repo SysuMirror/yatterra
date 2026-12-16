@@ -482,8 +482,8 @@ def count_locations(scope=None, present=None, disposition=None, historical=None,
 
 def summary_locations():
     ensure_legacy_baseline()
-    rows = _query("SELECT COUNT(*) AS total,COALESCE(SUM(present),0) AS present,COALESCE(SUM(CASE WHEN present=0 AND historical=0 THEN 1 ELSE 0 END),0) AS missing,COALESCE(SUM(CASE WHEN historical=1 OR (present=1 AND location_disposition='open') THEN 1 ELSE 0 END),0) AS needs_review FROM credential_location")
-    return {k: int(rows[0][k]) for k in ("total", "present", "missing", "needs_review")}
+    rows = _query("SELECT COUNT(*) AS total,COALESCE(SUM(present),0) AS present,COALESCE(SUM(CASE WHEN present=0 AND historical=0 THEN 1 ELSE 0 END),0) AS missing,COALESCE(SUM(historical),0) AS historical,COALESCE(SUM(CASE WHEN historical=1 OR (present=1 AND location_disposition='open') THEN 1 ELSE 0 END),0) AS needs_review FROM credential_location")
+    return {k: int(rows[0][k]) for k in ("total", "present", "missing", "historical", "needs_review")}
 
 
 def location_detail(location_id_value):

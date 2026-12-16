@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ClipboardCopy, KeyRound, LockKeyhole, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
@@ -110,8 +110,21 @@ export function ExposureQuarantinePanel() {
   const quarantines = useQuery({ queryKey: ['security-quarantines'], queryFn: quarantineApi.list, staleTime: 10_000 })
   const update = (key: keyof typeof filters, value: string) => setFilters((f) => ({ ...f, [key]: value, offset: 0 }))
   const summary = credentials.data?.summary
+  const coverage = credentials.data?.coverage.latest
+  const [scanning, setScanning] = useState(false)
+  const scan = useMutation({ mutationFn: quarantineApi.scanCredentials, onSuccess: () => setScanning(true) })
+  useEffect(() => {
+    if (!scanning) return
+    const timer = window.setInterval(() => { void credentials.refetch() }, 5000)
+    const stop = window.setTimeout(() => setScanning(false), 120000)
+    return () => { window.clearInterval(timer); window.clearTimeout(stop) }
+  }, [scanning, credentials.refetch])
   return <div className="space-y-4">
     <Card padding="sm" className="space-y-2 border-line bg-surface-1"><div className="font-medium">先判断位置，再决定是否处置</div><div className="grid gap-2 text-xs text-muted sm:grid-cols-3"><p><strong className="text-foreground">常规 SSH 密钥</strong><br />用户的 .ssh 私钥通常是正常凭据，重点核对权限和是否被复制。</p><p><strong className="text-foreground">需人工复核</strong><br />源码、证书或历史记录不代表当前泄露，先复扫和核对来源。</p><p><strong className="text-foreground">异常位置</strong><br />出现在预期目录之外的私钥风险更高；隔离只止损，不代表已轮换。</p></div></Card>
+    <Card padding="sm" className="space-y-2"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">凭据扫描覆盖</span>{coverage ? <Badge variant={coverage.complete && !coverage.truncated ? 'ok' : 'warn'}>{coverage.complete && !coverage.truncated ? '完整' : '不完整'}</Badge> : <Badge variant="warn">尚未复扫</Badge>}<Button size="sm" variant="ghost" className="ml-auto" disabled={scanning || scan.isPending} onClick={() => scan.mutate()}><RefreshCw size={14} className={`mr-1 ${scanning ? 'animate-spin' : ''}`} />{scanning ? '后台扫描中…' : '复扫凭据'}</Button></div>
+      {coverage ? <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted"><span>范围：{coverage.scope}</span><span>最近开始：{formatDatetime(String(coverage.started_at))}</span><span>已读 {coverage.files_read}/{coverage.files_visited} 个文件</span><span>跳过 {coverage.skipped_files} 个</span></div> : <p className="text-xs text-muted">{summary?.historical ?? 0} 条为旧库存迁移，仅表示曾发现，不能据此判断现在仍存在。复扫后才更新存在状态。</p>}
+      {coverage?.detail && <p className="text-xs text-warn break-all">{coverage.detail}</p>}{scan.error && <p className="text-xs text-bad">{errorText(scan.error)}</p>}
+    </Card>
     <div className="grid gap-3 grid-cols-2 lg:grid-cols-4"><Card padding="sm"><div className="text-xs text-muted">历史总条目</div><div className="text-2xl tnum">{summary?.total ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">当前仍存在</div><div className="text-2xl tnum text-warn">{summary?.present ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">已确认移除</div><div className="text-2xl tnum">{summary?.missing ?? '—'}</div></Card><Card padding="sm"><div className="text-xs text-muted">隔离失败</div><div className="text-2xl tnum text-bad">{summary?.quarantine_failed ?? '—'}</div></Card></div>
     <div className="flex flex-wrap items-center gap-2"><Input value={filters.q} onChange={(e) => update('q', e.target.value)} placeholder="搜索引用、组或路径…" className="w-56" /><Input value={filters.group} onChange={(e) => update('group', e.target.value)} placeholder="组" className="w-32" /><Select value={filters.state} onChange={(v) => update('state', v)} options={[{ value: '', label: '全部存在状态' }, { value: 'present', label: '仍存在' }, { value: 'missing', label: '已移除' }, { value: 'needs_review', label: '待复核' }]} /><Select value={filters.risk} onChange={(v) => update('risk', v)} options={[{ value: '', label: '全部风险分类' }, { value: 'review', label: '异常位置，需复核' }, { value: 'expected', label: '常规 SSH 密钥' }]} /><Select value={filters.disposition} onChange={(v) => update('disposition', v)} options={[{ value: '', label: '全部处置' }, ...Object.entries(dispositionLabel).map(([value, label]) => ({ value, label }))]} /><Input value={filters.key_type} onChange={(e) => update('key_type', e.target.value)} placeholder="密钥类型" className="w-32" /><Button variant="ghost" size="sm" onClick={() => credentials.refetch()}><RefreshCw size={14} className="mr-1" />刷新</Button></div>
     <section className="space-y-2"><h2 className="font-medium flex items-center gap-2"><KeyRound size={16} />凭据暴露</h2>

@@ -37,6 +37,7 @@ export interface CredentialSummary {
   present: number
   missing: number
   needs_review: number
+  historical: number
   quarantined: number
   quarantine_failed: number
 }
@@ -74,14 +75,28 @@ export interface CredentialFilters {
   group?: string
   q?: string
   key_type?: string
+  risk?: string
   limit?: number
   offset?: number
+}
+
+export interface CredentialCoverage {
+  scan_id: string
+  scope: string
+  started_at: number
+  finished_at?: number
+  complete: boolean
+  truncated: boolean
+  files_visited: number
+  files_read: number
+  skipped_files: number
+  detail?: string
 }
 
 export interface CredentialPage {
   items: CredentialExposure[]
   summary: CredentialSummary
-  coverage: Record<string, unknown>
+  coverage: { latest: CredentialCoverage | null; items: CredentialCoverage[] }
   total: number
   limit: number
   offset: number
@@ -159,6 +174,7 @@ export const quarantineApi = {
     }
     return api.get<CredentialPage>(`/security/credentials?${params.toString()}`)
   },
+  scanCredentials: () => api.post<{ started: boolean; error?: string }>('/security/scan', { kinds: ['credentials'] }),
   credential: (id: string) => api.get<CredentialDetail>(`/security/credentials/${encodeURIComponent(id)}`),
   disposition: (id: string, input: { disposition: Disposition; reason: string; expected_version: number; rotated_at?: string }) =>
     api.post<CredentialDetail>(`/security/credentials/${encodeURIComponent(id)}/disposition`, input),
