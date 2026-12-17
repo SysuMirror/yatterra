@@ -40,7 +40,12 @@ def _load_env_file(path=None):
         os.environ.setdefault(key.strip(), value.strip())
 
 
-_load_env_file()
+# Loading .env into a shared interpreter (tests/importers) would leak the
+# deployment's database backends into unrelated modules. Only the CLI entry
+# (or an explicit caller) loads the env file; cmd_add_node also calls it when
+# invoked as an imported function.
+if __name__ == "__main__":
+    _load_env_file()
 
 import fleet_monitor  # noqa: E402,F401
 import node_install  # noqa: E402
@@ -226,6 +231,7 @@ def _wait_ready(name, timeout):
 
 
 def cmd_add_node(args):
+    _load_env_file()
     mounts = [m for m in args.mounts.split(",") if m.strip()] or ["/"]
     try:
         if args.kind == "auto":
