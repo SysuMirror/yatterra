@@ -1,0 +1,54 @@
+# Example only: ipip link + policy routing layout consumed by scripts/ipip_link.py.
+# Keep this file as a reference for the `ipip` section of config.json; the
+# script reads the JSON config (deploy/interconnect/config.example.json), not
+# this file. All addresses are documentation ranges (RFC 5737) — replace with
+# site values in a gitignored config.
+#
+# Corresponding CLI operations per role:
+#   ip link add <link> type ipip local <local_ip> remote <remote_ip>
+#   ip link set <link> up mtu <mtu>
+#   sysctl -w net.ipv4.conf.<link>.rp_filter=<rp_filter>
+#   sysctl -w net.ipv4.conf.all.rp_filter=<rp_filter>
+#   ip route replace <dst> dev <link> [table <table>]
+#   ip rule add from <src> lookup <table> priority <priority>
+#   iptables -I INPUT -p <proto> -s <source> -j ACCEPT
+#   iptables -I INPUT -i <in_interface> -j ACCEPT
+
+[[roles]]
+name = "node-a"
+link = "egip"
+local_ip = "192.0.2.10"
+remote_ip = "198.51.100.20"
+mtu = 1480
+rp_filter = 2
+
+[[roles.routes]]
+dst = "198.51.100.0/24"
+table = 61
+
+[[roles.rules]]
+src = "203.0.113.5/32"
+table = 61
+priority = 61
+
+[[roles]]
+name = "node-b"
+link = "egip"
+local_ip = "198.51.100.20"
+remote_ip = "192.0.2.10"
+mtu = 1480
+rp_filter = 2
+
+[[roles.routes]]
+dst = "203.0.113.5/32"
+
+[[roles.iptables]]
+chain = "INPUT"
+proto = "4"
+source = "192.0.2.10/32"
+target = "-j ACCEPT"
+
+[[roles.iptables]]
+chain = "INPUT"
+in_interface = "egip"
+target = "-j ACCEPT"

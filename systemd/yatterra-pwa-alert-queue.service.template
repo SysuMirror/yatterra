@@ -1,0 +1,15 @@
+[Unit]
+Description=YatTerra durable PWA webhook notification queue
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+ExecStart=@PYTHON@ -c 'import pwa_alerts; pwa_alerts.queue_worker()'
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-@ENV_FILE@
+
+[Install]
+WantedBy=multi-user.target

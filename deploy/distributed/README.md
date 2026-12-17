@@ -10,18 +10,41 @@
 
 ## 当前文件
 
-- `config.example.json`
-- `config.json`
-- `router.conf.template`
+- `config.example.json` — 主机配置模板（占位/示例值）
+- `config.json` — 真实主机配置（gitignored，禁止提交；仓库中不应存在敏感值）
+- `router.conf.template` — router nginx 模板
 
 ## 用法
 
 ```bash
 cp deploy/distributed/config.example.json deploy/distributed/config.json
-# 按实际主机修改 root/python/gunicorn/nginx/端口/render 目录
+chmod 600 deploy/distributed/config.json
+# 按实际主机修改 root/python/gunicorn/nginx/端口/render 目录/service 用户
 sudo python3 scripts/deploy_roles.py install
 sudo python3 scripts/deploy_roles.py activate
 ```
 
-`config.json` 被 gitignore 且 `deploy_roles.py` 不会在缺失时静默回退 example；`router.conf.template` 和 `config.example.json` 入库。
-`scripts/provision_control_db.py` 读取 config 里的 `control_db` 段创建/迁移控制面库。
+配置缺失时 `deploy_roles.py` 严格失败（`--config` / `YATTERRA_DEPLOY_CONFIG` 指向不存在的路径也会失败），不会静默回退到 example。
+
+### 配置字段要点
+
+- 基础字段：`root`（必填）、`python`、`gunicorn`、`nginx`、`kubeconfig`、`env_file`、`rendered_dir`。
+- 角色端口：`router.listen/api_bind/realtime_bind`、`router.pid_file/log_dir`、`api.workers/max_requests`。
+- `control_db`：`scripts/provision_control_db.py` 读取它创建/迁移控制库。
+- `units` / `extra_units`：显式追加安装的 unit 或 drop-in 名（例如
+  `"yatterra-billing-settle.service"`、`"yatterra-maintenance.service.d/probes.conf"`）。
+  `install` 默认只安装角色 + state-backup 的 6 个单元；只有这里显式列出的才会额外渲染/安装，
+  且 `install`/`activate` 都不会自动 start 未授权服务。
+- 新模板渲染 token（`deploy_roles.py render_context` 提供默认值）：
+  - `fleet_sampler.*` → `@FLEET_USER@/@FLEET_GROUP@/@FLEET_ENV_FILE@/@FLEET_DB@/@FLEET_INTERVAL@`
+  - `billing_settle.interval` → `@BILLING_INTERVAL@`
+  - `maintenance.*` → `@MAINTENANCE_PROBES@/@MAINTENANCE_ENABLED@/@MAINTENANCE_MODE@/@MAINTENANCE_INTERVAL@`
+  - `feat_loop.interval` / `usage_meter.interval`
+  - `mihomo.selector` → drop-in `MIHOMO_SELECTOR`
+  - `ipip.config` / `ipip.role` → `yatterra-egip.service`
+  - `service_user` / `service_group` → 需要特权/运行用户的单元
+- 全部模板可用 `python3 scripts/deploy_roles.py install --render-all` 只渲染校验（不写盘）。
+- 与已安装 `/etc/systemd/system` 的只读漂移审计：
+  `python3 scripts/systemd_assets.py --check --json`。
+- 互联/入口/DNS/证书/IPIP 的站点配置在 `deploy/interconnect/`（见其 README），
+  `deploy_roles.py` 不直接修改 `/opt/frp` 或生产 nginx。

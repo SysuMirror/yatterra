@@ -1,0 +1,5 @@
+[Service]
+# LLM concurrency/retry limits for the legacy yatterra-web unit.
+# Values are rendered from deploy config `llm.max_concurrency` / `max_retries`.
+Environment=LLM_MAX_CONCURRENCY=@LLM_MAX_CONCURRENCY@
+Environment=LLM_MAX_RETRIES=@LLM_MAX_RETRIES@

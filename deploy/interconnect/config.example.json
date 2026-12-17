@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "_comment": "Example only. Copy to a gitignored path (e.g. deploy/interconnect/config.json) and replace every example.com / 192.0.2.x / path with site values. Secrets must be env refs (env:NAME) or come from the environment; never commit real keys/tokens here.",
+  "site": {
+    "suffix": "example.com",
+    "gateway_ip": "192.0.2.10",
+    "loopback_addr": "127.0.0.1"
+  },
+  "relay_dns": {
+    "enabled": false,
+    "template": "deploy/interconnect/nginx-internal.conf.template",
+    "sources": {
+      "sdpy": {
+        "cmd": [
+          "ssh",
+          "-i",
+          "/etc/yatterra/keys/relay-reader",
+          "-o",
+          "IdentitiesOnly=yes",
+          "-o",
+          "ConnectTimeout=15",
+          "deploy@relay.example.com",
+          "sdpy"
+        ],
+        "file": null
+      },
+      "host_nginx": {
+        "cmd": [
+          "ssh",
+          "-i",
+          "/etc/yatterra/keys/relay-reader",
+          "-o",
+          "IdentitiesOnly=yes",
+          "-o",
+          "ConnectTimeout=15",
+          "deploy@relay.example.com",
+          "hostnginx"
+        ],
+        "file": null
+      }
+    },
+    "frpc_file": "/etc/frp/frpc.toml",
+    "kubectl": [
+      "kubectl"
+    ],
+    "kubeconfig": "/etc/rancher/k3s/k3s.yaml",
+    "nodeports": {
+      "cmd": [
+        "kubectl",
+        "get",
+        "svc",
+        "-A",
+        "-o",
+        "json"
+      ],
+      "file": null,
+      "explicit": []
+    },
+    "domain_suffix": "example.com",
+    "sdpy_proxy_pattern": "proxy_pass\\s+https://host\\.docker\\.internal:(\\d+)",
+    "host_nginx_upstream_pattern": "proxy_pass\\s+http://127\\.0\\.0\\.1:(\\d+)",
+    "nginx_out": "/etc/nginx/conf.d/yatterra-internal.conf",
+    "nginx_validate_cmd": [
+      "/usr/sbin/nginx",
+      "-t"
+    ],
+    "nginx_reload_cmd": [
+      "/usr/sbin/nginx",
+      "-s",
+      "reload"
+    ],
+    "privileged_prefix": [
+      "sudo",
+      "-n"
+    ],
+    "ssl_cert": "/etc/nginx/ssl/example.com/fullchain.pem",
+    "ssl_key": "/etc/nginx/ssl/example.com/privkey.pem",
+    "tls_protocols": "TLSv1.2 TLSv1.3",
+    "upstream_host": "127.0.0.1",
+    "client_max_body_size": "200m",
+    "proxy_read_timeout": "3600s",
+    "proxy_send_timeout": "3600s",
+    "connection_map_name": "yatterra_internal_upgrade",
+    "backup_dir": "/var/backups/yatterra-interconnect/relay-dns",
+    "lock_file": "/run/lock/yatterra-relay-dns.lock",
+    "coredns": {
+      "enabled": false,
+      "kubectl": [
+        "kubectl"
+      ],
+      "namespace": "kube-system",
+      "configmap": "coredns-custom",
+      "key": "yatterra.override",
+      "ttl": 60
+    }
+  },
+  "cert_sync": {
+    "enabled": false,
+    "source": {
+      "cmd": [
+        "ssh",
+        "-i",
+        "/etc/yatterra/keys/relay-reader",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "deploy@relay.example.com",
+        "cert"
+      ],
+      "file": null
+    },
+    "separator": "---SPLIT---",
+    "openssl": "openssl",
+    "warn_days": 7,
+    "min_valid_days": 30,
+    "fullchain_mode": "0644",
+    "key_mode": "0600",
+    "targets": [
+      {
+        "name": "node-a-nginx",
+        "fullchain": "/etc/nginx/ssl/example.com/fullchain.pem",
+        "key": "/etc/nginx/ssl/example.com/privkey.pem",
+        "validate_cmd": [
+          "/usr/sbin/nginx",
+          "-t"
+        ],
+        "reload_cmd": [
+          "/usr/sbin/nginx",
+          "-s",
+          "reload"
+        ],
+        "privileged_prefix": [
+          "sudo",
+          "-n"
+        ]
+      }
+    ],
+    "backup_dir": "/var/backups/yatterra-interconnect/cert-sync",
+    "lock_file": "/run/lock/yatterra-cert-sync.lock",
+    "audit_log": "/var/log/yatterra-cert-sync.jsonl",
+    "notify_cmd": []
+  },
+  "ipip": {
+    "enabled": false,
+    "module": "ipip",
+    "ip_cmd": [
+      "ip"
+    ],
+    "sysctl_cmd": [
+      "sysctl"
+    ],
+    "iptables_cmd": [
+      "iptables"
+    ],
+    "modprobe_cmd": [
+      "modprobe"
+    ],
+    "backup_dir": "/var/backups/yatterra-interconnect/ipip",
+    "lock_file": "/run/lock/yatterra-ipip.lock",
+    "roles": {
+      "node-a": {
+        "link": "egip",
+        "local_ip": "192.0.2.10",
+        "remote_ip": "198.51.100.20",
+        "mtu": 1480,
+        "rp_filter": 2,
+        "routes": [
+          {
+            "dst": "198.51.100.0/24",
+            "table": 61
+          }
+        ],
+        "rules": [
+          {
+            "src": "203.0.113.5/32",
+            "table": 61,
+            "priority": 61,
+            "action": "replace"
+          }
+        ],
+        "iptables": []
+      },
+      "node-b": {
+        "link": "egip",
+        "local_ip": "198.51.100.20",
+        "remote_ip": "192.0.2.10",
+        "mtu": 1480,
+        "rp_filter": 2,
+        "routes": [
+          {
+            "dst": "203.0.113.5/32"
+          }
+        ],
+        "rules": [],
+        "iptables": [
+          {
+            "chain": "INPUT",
+            "proto": "4",
+            "source": "192.0.2.10/32",
+            "target": "-j ACCEPT"
+          },
+          {
+            "chain": "INPUT",
+            "in_interface": "egip",
+            "target": "-j ACCEPT"
+          }
+        ]
+      }
+    }
+  },
+  "frpc": {
+    "server_addr": "relay.example.com",
+    "server_port": 7000,
+    "tls_enable": true,
+    "login_fail_exit": false,
+    "auth_method": "token",
+    "auth_token_ref": "env:FRPC_AUTH_TOKEN",
+    "admin_addr": "127.0.0.1",
+    "admin_port": 7500,
+    "admin_user": "admin",
+    "admin_password_ref": "env:FRPC_ADMIN_PASS",
+    "template": "deploy/interconnect/frpc.toml.template",
+    "proxies": []
+  }
+}

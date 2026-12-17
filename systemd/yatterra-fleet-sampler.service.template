@@ -1,0 +1,23 @@
+[Unit]
+Description=YatTerra fleet monitoring sampler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@FLEET_USER@
+Group=@FLEET_GROUP@
+WorkingDirectory=@ROOT@/web
+Environment=YATTERRA_FLEET_DB=@FLEET_DB@
+ExecStart=@PYTHON@ @ROOT@/web/fleet_sampler.py --interval @FLEET_INTERVAL@
+EnvironmentFile=-@ENV_FILE@
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

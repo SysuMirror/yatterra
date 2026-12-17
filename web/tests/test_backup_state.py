@@ -1,12 +1,15 @@
 """Functional tests for scripts/backup_state.py using temp ROOT/DEST env."""
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import os
 import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -328,6 +331,135 @@ class BackupStateTests(unittest.TestCase):
                          [old])
         self.assertEqual(old.read_bytes(), b"old")
 
+
+    def test_configurable_targets_cover_new_artifacts_and_secret_modes(self):
+        self._write("groups.json", "{}")
+        self._write("harnesses/x/workflow.json", '{"dag": true}')
+        self._write("kb/uploads/a.txt", "upload")
+        self._write("kb/uploads-public/b.txt", "public")
+        self._write("podwatch/profiles/p.json", '{"profile": true}')
+        self._write("web/secret.key", "super-secret")
+        self._write("web/.readiness-secret", "ready-secret")
+        self._write("web/.release", "rel-123")
+        self._write("deploy/distributed/config.json", '{"root": "/opt/yatterra"}')
+        self._write("deploy/interconnect/config.json", '{"version": 1}')
+        self._write("systemd/yatterra-test.service.template", "[Unit]\n")
+
+        self.assertEqual(self._run_main(), 0)
+        archive = self._single_archive()
+        extract = Path(self.tmp.name) / "extract_new"
+        extract.mkdir()
+        names = _extract_files(archive, extract)
+        expected = {
+            "yatterra-state/harnesses/x/workflow.json",
+            "yatterra-state/kb/uploads/a.txt",
+            "yatterra-state/kb/uploads-public/b.txt",
+            "yatterra-state/podwatch/profiles/p.json",
+            "yatterra-state/web/secret.key",
+            "yatterra-state/web/.readiness-secret",
+            "yatterra-state/web/.release",
+            "yatterra-state/deploy/distributed/config.json",
+            "yatterra-state/deploy/interconnect/config.json",
+            "yatterra-state/systemd/yatterra-test.service.template",
+        }
+        self.assertTrue(expected.issubset(names), expected - names)
+        snap = extract / "yatterra-state"
+        for rel in ("web/secret.key", "web/.readiness-secret",
+                    "harnesses/x/workflow.json", "deploy/distributed/config.json"):
+            self.assertEqual(stat.S_IMODE((snap / rel).stat().st_mode), 0o600, rel)
+
+        # Narrow include list only backs up selected targets.
+        dest2 = Path(self.tmp.name) / "dest_narrow"
+        dest2.mkdir()
+        res = backup_state.run_backup(dest=dest2, config={"include": ["secret_key"]})
+        extract2 = Path(self.tmp.name) / "extract_narrow"
+        extract2.mkdir()
+        names2 = _extract_files(res["archive"], extract2)
+        self.assertIn("yatterra-state/web/secret.key", names2)
+        self.assertNotIn("yatterra-state/groups.json", names2)
+        self.assertNotIn("yatterra-state/harnesses/x/workflow.json", names2)
+        with self.assertRaises(ValueError):
+            backup_state.run_backup(dest=dest2, config={"include": ["bogus"]})
+
+    def test_dry_run_lists_manifest_without_creating_dest(self):
+        self._write("groups.json", "{}")
+        self._write("harnesses/x.json", "{}")
+        new_dest = Path(self.tmp.name) / "dry_dest"
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ,
+                             {"YATTERRA_STATE_BACKUP_DIR": str(new_dest)}):
+            with contextlib.redirect_stdout(buf):
+                rc = backup_state.main(["--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(new_dest.exists())
+        out = buf.getvalue()
+        self.assertIn("groups.json", out)
+        self.assertIn("harnesses/x.json", out)
+        self.assertIn("dry-run:", out)
+
+    def test_verify_archive_ok_latest_and_tamper(self):
+        self._write("groups.json", "{}")
+        self.assertEqual(self._run_main(), 0)
+        archive = self._single_archive()
+        self.assertEqual(backup_state.main(["--verify", str(archive)]), 0)
+        self.assertEqual(backup_state.main(["--verify"]), 0)
+        sidecar = archive.with_name(archive.name + ".sha256")
+        orig_sidecar = sidecar.read_text(encoding="ascii")
+        sidecar.write_text("0" * 64 + "  " + archive.name + "\n",
+                           encoding="ascii")
+        self.assertEqual(backup_state.main(["--verify", str(archive)]), 1)
+        sidecar.write_text(orig_sidecar, encoding="ascii")
+
+        # Inner manifest mismatch must be detected even with valid sidecar.
+        bad = self.dest / "yatterra-state-20000101T000000Z.tar.gz"
+        payload = Path(self.tmp.name) / "bad" / "yatterra-state"
+        payload.mkdir(parents=True)
+        (payload / "x.json").write_text("{}", encoding="utf-8")
+        (payload / "SHA256SUMS").write_text(
+            "0" * 64 + "  x.json\n", encoding="ascii")
+        with tarfile.open(bad, "w:gz") as tar:
+            tar.add(payload, arcname="yatterra-state")
+        with open(bad.with_name(bad.name + ".sha256"), "w",
+                  encoding="ascii") as fh:
+            fh.write(f"{_sha256(bad)}  {bad.name}\n")
+        with self.assertRaises(RuntimeError):
+            backup_state.verify_archive(bad)
+        self.assertEqual(backup_state.main(["--verify", str(bad)]), 1)
+
+    def test_control_db_dump_hook_optional_and_failure(self):
+        self._write("groups.json", "{}")
+        cfg = {"control_db_dump": {
+            "command": [sys.executable, "-c", "print('SQL DUMP')"]}}
+        dest2 = Path(self.tmp.name) / "dest_cd"
+        dest2.mkdir()
+        result = backup_state.run_backup(dest=dest2, config=cfg)
+        extract = Path(self.tmp.name) / "extract_cd"
+        extract.mkdir()
+        names = _extract_files(result["archive"], extract)
+        self.assertIn("yatterra-state/control-db/control-db.dump", names)
+        dump = extract / "yatterra-state" / "control-db" / "control-db.dump"
+        self.assertEqual(dump.read_text(encoding="utf-8"), "SQL DUMP\n")
+        self.assertEqual(stat.S_IMODE(dump.stat().st_mode), 0o600)
+        self.assertIn("control-db/control-db.dump", result["manifest"])
+
+        bad_cmd = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        dest3 = Path(self.tmp.name) / "dest_cd_bad"
+        dest3.mkdir()
+        with self.assertRaises(RuntimeError):
+            backup_state.run_backup(dest=dest3,
+                                    config={"control_db_dump": {"command": bad_cmd}})
+        self.assertEqual(list(dest3.glob("*.tar.gz")), [])
+        self.assertEqual({p.name for p in dest3.iterdir()}, {".backup.lock"})
+
+        dest4 = Path(self.tmp.name) / "dest_cd_optional"
+        dest4.mkdir()
+        result = backup_state.run_backup(dest=dest4, config={
+            "control_db_dump": {"command": bad_cmd, "allow_failure": True}})
+        self.assertTrue(result["archive"].exists())
+        extract4 = Path(self.tmp.name) / "extract_cd4"
+        extract4.mkdir()
+        names4 = _extract_files(result["archive"], extract4)
+        self.assertNotIn("yatterra-state/control-db/control-db.dump", names4)
 
 if __name__ == "__main__":
     unittest.main()

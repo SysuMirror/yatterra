@@ -1,0 +1,5 @@
+[Service]
+# Explicit selector group to manage. auto-detect can pick the wrong group
+# when subscription refreshes produce equal-sized groups; pin the intended
+# selector here via config rather than relying on dict order.
+Environment=MIHOMO_SELECTOR=@MIHOMO_SELECTOR@

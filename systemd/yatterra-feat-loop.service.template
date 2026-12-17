@@ -1,0 +1,19 @@
+[Unit]
+Description=YatTerra time-series feature daemon (forecast substrate)
+After=network.target k3s.service yatterra-usage-meter.service
+Wants=k3s.service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+ExecStart=@PYTHON@ @ROOT@/web/feat_loop.py --interval @FEAT_INTERVAL@
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+EnvironmentFile=-@ENV_FILE@
+Restart=always
+RestartSec=5
+User=@SERVICE_USER@
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=YatTerra usage metering daemon (核时 / 卡时)
+After=network.target k3s.service
+Wants=k3s.service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+ExecStart=@PYTHON@ @ROOT@/web/usage_meter.py --interval @USAGE_INTERVAL@
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+EnvironmentFile=-@ENV_FILE@
+Restart=always
+RestartSec=5
+User=@SERVICE_USER@
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

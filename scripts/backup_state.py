@@ -12,11 +12,16 @@ The archive contains ``yatterra-state/SHA256SUMS`` with paths relative to
 uses only the archive basename so both remain verifiable after the archive (and
 its sidecar) are moved elsewhere.
 """
+import argparse
 import fcntl
+import fnmatch
 import hashlib
+import json
 import os
+import shlex
 import sqlite3
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -37,7 +42,7 @@ KEEP_DAYS = DEFAULT_KEEP_DAYS
 
 ARCHIVE_ROOT = "yatterra-state"
 STATE_SUFFIXES = {".json", ".conf", ".db", ".key", ".sqlite3", ".sqlite"}
-STATE_NAMES = {".env", ".release"}
+STATE_NAMES = {".env", ".release", ".readiness-secret"}
 SQLITE_SUFFIXES = {".db", ".sqlite3", ".sqlite"}
 WEB_DB_SUFFIXES = {".db", ".sqlite3"}
 SYSTEMD_SUFFIXES = {
@@ -45,10 +50,26 @@ SYSTEMD_SUFFIXES = {
     ".automount", ".swap", ".slice", ".scope", ".device", ".netdev",
     ".network", ".conf",
 }
+SYSTEMD_ASSET_SUFFIXES = SYSTEMD_SUFFIXES | {".template"}
+TARGET_NAMES = (
+    "state",
+    "harnesses",
+    "kb_uploads",
+    "podwatch_profiles",
+    "secret_key",
+    "readiness_secret",
+    "release",
+    "deploy_config",
+    "systemd_assets",
+)
+DEFAULT_TARGETS = TARGET_NAMES
+HOST_SYSTEMD_PREFIXES = ("yatterra", "mihomo", "sse-", "gpu-scheduler")
+CONFIG_ENV = "YATTERRA_STATE_BACKUP_CONFIG"
 SCRIPT_SUFFIXES = {".py", ".sh", ".bash", ".zsh", ".pl", ".rb"}
 CONFIG_SUFFIXES = {".conf", ".toml", ".ini", ".yaml", ".yml"}
 
-EXCLUDED_NAME_SUFFIXES = (".lock", ".tmp", ".part", ".swp", ".swx", "~")
+EXCLUDED_NAME_SUFFIXES = (
+    ".lock", ".tmp", ".part", ".swp", ".swx", "-wal", "-shm", "~")
 DERIVED_EXCLUDED_NAMES = {
     "fleet_metrics.db",  # large sampled metrics history; rebuildable telemetry
 }
@@ -181,96 +202,237 @@ def _host_configs_enabled(root: Path) -> bool:
         return False
 
 
-def _collect_sources(root: Path, include_host_configs: bool) -> dict[str, Path]:
+def _load_backup_config(config=None):
+    """Resolve optional JSON backup config (dict, path, or env)."""
+    if config is None:
+        env_cfg = os.environ.get(CONFIG_ENV)
+        if not env_cfg:
+            return {}
+        config = env_cfg
+    if isinstance(config, dict):
+        return config
+    path = Path(config)
+    if not path.is_file():
+        raise RuntimeError(f"missing backup config: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"invalid backup config {path}: {exc}") from None
+    if not isinstance(data, dict):
+        raise RuntimeError("backup config must be a JSON object")
+    return data
+
+
+def _resolve_targets(config):
+    raw = config.get("include", config.get("targets"))
+    if raw is None:
+        env_raw = (os.environ.get("YATTERRA_STATE_BACKUP_TARGETS")
+                   or os.environ.get("YATTERRA_STATE_BACKUP_INCLUDE"))
+        raw = env_raw
+    if raw is None:
+        return list(DEFAULT_TARGETS)
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("backup targets must be a list or comma-separated string")
+    targets = []
+    for item in raw:
+        name = str(item).strip()
+        if not name:
+            continue
+        if name in ("all", "default"):
+            for t in DEFAULT_TARGETS:
+                if t not in targets:
+                    targets.append(t)
+            continue
+        if name not in TARGET_NAMES:
+            raise ValueError(f"unknown backup target: {name!r} "
+                             f"(known: {', '.join(TARGET_NAMES)})")
+        if name not in targets:
+            targets.append(name)
+    return targets
+
+
+def _resolve_excludes(config):
+    raw = config.get("exclude") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("backup exclude must be a list of patterns")
+    return [str(x) for x in raw if str(x)]
+
+
+def _add_targets(sources, root, targets, include_host_configs, exclude):
+    """Add configured extra targets (harnesses/kb/podwatch/secrets/deploy/etc)."""
+    def add(rel, path):
+        rel = Path(rel).as_posix().lstrip("/")
+        if not rel or rel in sources:
+            return
+        if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat)
+               for pat in exclude):
+            return
+        if _is_regular_file(path):
+            sources[rel] = path
+
+    def collect_dir(rel_base, base, depth, suffixes=None):
+        for rel, full in _iter_regular_files(base, depth, suffixes):
+            add(f"{rel_base}/{rel}", full)
+
+    if "harnesses" in targets:
+        collect_dir("harnesses", root / "harnesses", 4, None)
+
+    if "kb_uploads" in targets:
+        for sub in ("kb/uploads", "kb/uploads-public"):
+            collect_dir(sub, root / sub, 4, None)
+
+    if "podwatch_profiles" in targets:
+        collect_dir("podwatch/profiles", root / "podwatch" / "profiles", 3, None)
+
+    if "secret_key" in targets:
+        for rel in ("web/secret.key", "secret.key"):
+            add(rel, root / rel)
+
+    if "readiness_secret" in targets:
+        for rel in (".readiness-secret", "web/.readiness-secret"):
+            add(rel, root / rel)
+
+    if "release" in targets:
+        for rel in (".release", "web/.release"):
+            add(rel, root / rel)
+
+    if "deploy_config" in targets:
+        for rel in ("deploy/distributed/config.json",
+                    "deploy/interconnect/config.json"):
+            add(rel, root / rel)
+
+    if "systemd_assets" in targets:
+        collect_dir("systemd", root / "systemd", 3, SYSTEMD_ASSET_SUFFIXES)
+        if include_host_configs:
+            host_dir = Path("/etc/systemd/system")
+            if _is_real_dir(host_dir):
+                try:
+                    entries = sorted(os.scandir(host_dir), key=lambda e: e.name)
+                except OSError:
+                    entries = []
+                for entry in entries:
+                    if not any(entry.name.startswith(p)
+                               for p in HOST_SYSTEMD_PREFIXES):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and Path(entry.name).suffix in SYSTEMD_ASSET_SUFFIXES:
+                        add(f"host/etc/systemd/system/{entry.name}",
+                            Path(entry.path))
+                    elif stat.S_ISDIR(st.st_mode) and entry.name.endswith(".service.d"):
+                        for rel, full in _iter_regular_files(
+                                Path(entry.path), 0, {".conf"}):
+                            add(f"host/etc/systemd/system/{entry.name}/{rel}",
+                                full)
+    return sources
+
+
+def _collect_sources(root: Path, include_host_configs: bool,
+                     targets=None, config=None) -> dict[str, Path]:
     """Map archive-relative paths to source files without following symlinks."""
+    if targets is None:
+        targets = _resolve_targets(config or {})
+    targets = set(targets)
+    exclude = _resolve_excludes(config or {})
     sources: dict[str, Path] = {}
 
     def add(rel: str, path: Path) -> None:
         rel = Path(rel).as_posix().lstrip("/")
         if not rel or rel in sources:
             return
+        if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat)
+               for pat in exclude):
+            return
         if _is_regular_file(path):
             sources[rel] = path
 
-    # Top-level state files (existing behavior plus *.sqlite3).
-    if _is_real_dir(root):
-        try:
-            entries = sorted(os.scandir(root), key=lambda e: e.name)
-        except OSError:
-            entries = []
-        for entry in entries:
-            name = entry.name
-            if _is_excluded_name(name):
-                continue
+    if "state" in targets:
+        # Top-level state files (existing behavior plus *.sqlite3).
+        if _is_real_dir(root):
             try:
-                st = entry.stat(follow_symlinks=False)
+                entries = sorted(os.scandir(root), key=lambda e: e.name)
             except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            suffix = Path(name).suffix
-            if suffix not in STATE_SUFFIXES and name not in STATE_NAMES:
-                continue
-            add(name, Path(entry.path))
+                entries = []
+            for entry in entries:
+                name = entry.name
+                if _is_excluded_name(name):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                suffix = Path(name).suffix
+                if suffix not in STATE_SUFFIXES and name not in STATE_NAMES:
+                    continue
+                add(name, Path(entry.path))
 
-    # Top-level web/*.db only: never recurse into .spa-staging or other dirs.
-    web = root / "web"
-    if _is_real_dir(web):
-        try:
-            entries = sorted(os.scandir(web), key=lambda e: e.name)
-        except OSError:
-            entries = []
-        for entry in entries:
-            name = entry.name
-            if _is_excluded_name(name) or name in DERIVED_EXCLUDED_NAMES:
-                continue
+        # Top-level web/*.db only: never recurse into .spa-staging or other dirs.
+        web = root / "web"
+        if _is_real_dir(web):
             try:
-                st = entry.stat(follow_symlinks=False)
+                entries = sorted(os.scandir(web), key=lambda e: e.name)
             except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            if Path(name).suffix not in WEB_DB_SUFFIXES:
-                continue
-            add(f"web/{name}", Path(entry.path))
+                entries = []
+            for entry in entries:
+                name = entry.name
+                if _is_excluded_name(name) or name in DERIVED_EXCLUDED_NAMES:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if Path(name).suffix not in WEB_DB_SUFFIXES:
+                    continue
+                add(f"web/{name}", Path(entry.path))
 
-    # systemd unit configs / drop-ins (bounded depth).
-    for rel, full in _iter_regular_files(root / "systemd", 2,
-                                         SYSTEMD_SUFFIXES):
-        add(f"systemd/{rel}", full)
+        # systemd unit configs / drop-ins (bounded depth).
+        for rel, full in _iter_regular_files(root / "systemd", 2,
+                                             SYSTEMD_SUFFIXES):
+            add(f"systemd/{rel}", full)
 
-    # Key scripts (bounded depth, skips __pycache__ etc.).
-    for rel, full in _iter_regular_files(root / "scripts", 1,
-                                         SCRIPT_SUFFIXES):
-        add(f"scripts/{rel}", full)
+        # Key scripts (bounded depth, skips __pycache__ etc.).
+        for rel, full in _iter_regular_files(root / "scripts", 1,
+                                             SCRIPT_SUFFIXES):
+            add(f"scripts/{rel}", full)
 
-    # nginx/frp configs mirrored under ROOT (test fixtures or local overrides).
-    for sub, depth in (("nginx", 1), ("frp", 1), ("etc/nginx", 1),
-                       ("opt/frp", 0)):
-        for rel, full in _iter_regular_files(root / sub, depth,
-                                             CONFIG_SUFFIXES):
-            add(f"{sub}/{rel}", full)
-    for name in ("nginx.conf", "frpc.toml", "frps.toml", "frp.toml"):
-        add(name, root / name)
+        # nginx/frp configs mirrored under ROOT (test fixtures or local overrides).
+        for sub, depth in (("nginx", 1), ("frp", 1), ("etc/nginx", 1),
+                           ("opt/frp", 0)):
+            for rel, full in _iter_regular_files(root / sub, depth,
+                                                 CONFIG_SUFFIXES):
+                add(f"{sub}/{rel}", full)
+        for name in ("nginx.conf", "frpc.toml", "frps.toml", "frp.toml"):
+            add(name, root / name)
 
-    # Host nginx/frp configs on the production host only (or explicit opt-in).
-    if include_host_configs:
-        for rel, path in (
-            ("host/etc/nginx/nginx.conf", Path("/etc/nginx/nginx.conf")),
-            ("host/etc/frp/frpc.toml", Path("/etc/frp/frpc.toml")),
-            ("host/etc/frp/frps.toml", Path("/etc/frp/frps.toml")),
-        ):
-            add(rel, path)
-        for base, prefix, suffixes in (
-            (Path("/etc/nginx/conf.d"), "host/etc/nginx/conf.d", {".conf"}),
-            (Path("/etc/nginx/sites-available"),
-             "host/etc/nginx/sites-available", {".conf"}),
-            (Path("/etc/frp"), "host/etc/frp", CONFIG_SUFFIXES),
-            (Path("/opt/frp"), "host/opt/frp", CONFIG_SUFFIXES),
-        ):
-            for rel, full in _iter_regular_files(base, 0, suffixes):
-                add(f"{prefix}/{rel}", full)
+        # Host nginx/frp configs on the production host only (or explicit opt-in).
+        if include_host_configs:
+            for rel, path in (
+                ("host/etc/nginx/nginx.conf", Path("/etc/nginx/nginx.conf")),
+                ("host/etc/frp/frpc.toml", Path("/etc/frp/frpc.toml")),
+                ("host/etc/frp/frps.toml", Path("/etc/frp/frps.toml")),
+            ):
+                add(rel, path)
+            for base, prefix, suffixes in (
+                (Path("/etc/nginx/conf.d"), "host/etc/nginx/conf.d", {".conf"}),
+                (Path("/etc/nginx/sites-available"),
+                 "host/etc/nginx/sites-available", {".conf"}),
+                (Path("/etc/frp"), "host/etc/frp", CONFIG_SUFFIXES),
+                (Path("/opt/frp"), "host/opt/frp", CONFIG_SUFFIXES),
+            ):
+                for rel, full in _iter_regular_files(base, 0, suffixes):
+                    add(f"{prefix}/{rel}", full)
 
+    _add_targets(sources, root, targets, include_host_configs, exclude)
     return sources
 
 
@@ -359,8 +521,81 @@ def _resolve_keep_days(value=None) -> int:
     return days
 
 
-def _run_backup_locked(root: Path, dest: Path, keep_days: int) -> dict:
-    sources = _collect_sources(root, _host_configs_enabled(root))
+def _resolve_control_db_dump(config):
+    raw = (config or {}).get("control_db_dump")
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        raise RuntimeError("control_db_dump requires a command")
+    if isinstance(raw, str):
+        return {"command": shlex.split(raw)}
+    if isinstance(raw, (list, tuple)):
+        return {"command": [str(x) for x in raw]}
+    if not isinstance(raw, dict):
+        raise RuntimeError("control_db_dump must be an object, list or string")
+    if raw.get("enabled") is False:
+        return None
+    cmd = raw.get("command", raw.get("cmd"))
+    if isinstance(cmd, str):
+        cmd = shlex.split(cmd)
+    if not cmd:
+        raise RuntimeError("control_db_dump.command is required")
+    hook = dict(raw)
+    hook["command"] = [str(x) for x in cmd]
+    return hook
+
+
+def _run_control_db_dump(hook, snap: Path, manifest: dict[str, str]) -> None:
+    """Run optional control DB dump hook into the snapshot (0600)."""
+    rel = hook.get("archive_path") or ("control-db/" + hook.get(
+        "filename", "control-db.dump"))
+    rel = Path(str(rel)).as_posix().lstrip("/")
+    if not rel or ".." in Path(rel).parts:
+        raise RuntimeError(f"unsafe control_db_dump path: {rel!r}")
+    dest = snap / rel
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cmd = list(hook["command"])
+    env = dict(os.environ)
+    for key, value in (hook.get("env") or {}).items():
+        if value is None:
+            env.pop(str(key), None)
+        else:
+            env[str(key)] = str(value)
+    timeout = hook.get("timeout", 600)
+    allow_failure = bool(hook.get("allow_failure") or hook.get("optional"))
+    uses_out = any("{out}" in arg for arg in cmd)
+    try:
+        if uses_out:
+            resolved = [arg.replace("{out}", str(dest)) for arg in cmd]
+            proc = subprocess.run(resolved, capture_output=True, text=True,
+                                  env=env, timeout=timeout)
+            if proc.returncode != 0:
+                raise RuntimeError(f"control_db_dump failed rc={proc.returncode}")
+            if not _is_regular_file(dest):
+                raise RuntimeError("control_db_dump did not create output file")
+        else:
+            proc = subprocess.run(cmd, capture_output=True, env=env,
+                                  timeout=timeout)
+            if proc.returncode != 0:
+                raise RuntimeError(f"control_db_dump failed rc={proc.returncode}")
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(proc.stdout)
+    except Exception as exc:
+        if allow_failure:
+            print(f"warning: control_db_dump skipped: {exc}", file=sys.stderr)
+            return
+        raise RuntimeError(f"control_db_dump hook failed: {exc}") from None
+    os.chmod(dest, 0o600)
+    manifest[rel] = _sha256_file(dest)
+
+
+def _run_backup_locked(root: Path, dest: Path, keep_days: int,
+                       config=None, targets=None) -> dict:
+    config = config or {}
+    if targets is None:
+        targets = _resolve_targets(config)
+    sources = _collect_sources(root, _host_configs_enabled(root), targets, config)
     if not sources:
         raise RuntimeError("no state files found")
 
@@ -386,6 +621,9 @@ def _run_backup_locked(root: Path, dest: Path, keep_days: int) -> dict:
                 else:
                     manifest[rel] = _copy_plain(src, dst)
                 os.chmod(dst, 0o600)
+            hook = _resolve_control_db_dump(config)
+            if hook is not None:
+                _run_control_db_dump(hook, snap, manifest)
             _write_sha256sums(snap, manifest)
 
             fd, tmp_name = tempfile.mkstemp(
@@ -443,19 +681,28 @@ def _run_backup_locked(root: Path, dest: Path, keep_days: int) -> dict:
     }
 
 
-def run_backup(root=None, dest=None, keep_days=None) -> dict:
-    """Run one snapshot.  ``None`` arguments resolve YATTERRA_* env vars."""
+def _resolve_root(root=None):
     if root is None:
         env_root = os.environ.get("YATTERRA_ROOT")
-        root_path = Path(env_root) if env_root is not None else Path(ROOT)
-    else:
-        root_path = Path(root)
+        return Path(env_root) if env_root is not None else Path(ROOT)
+    return Path(root)
+
+
+def _resolve_dest(dest=None):
     if dest is None:
         env_dest = os.environ.get("YATTERRA_STATE_BACKUP_DIR")
-        dest_path = Path(env_dest) if env_dest is not None else Path(DEST)
-    else:
-        dest_path = Path(dest)
+        return Path(env_dest) if env_dest is not None else Path(DEST)
+    return Path(dest)
+
+
+def run_backup(root=None, dest=None, keep_days=None, config=None) -> dict:
+    """Run one snapshot.  ``None`` arguments resolve YATTERRA_* env vars."""
+    root_path = _resolve_root(root)
+    dest_path = _resolve_dest(dest)
     keep_days_val = _resolve_keep_days(keep_days)
+    cfg = _load_backup_config(config)
+    targets = _resolve_targets(cfg)
+    _resolve_excludes(cfg)
 
     old_umask = os.umask(0o077)
     try:
@@ -468,21 +715,202 @@ def run_backup(root=None, dest=None, keep_days=None) -> dict:
             except BlockingIOError:
                 print("another backup is running", file=sys.stderr)
                 return {"skipped": True, "reason": "lock-busy"}
-            return _run_backup_locked(root_path, dest_path, keep_days_val)
+            return _run_backup_locked(root_path, dest_path, keep_days_val,
+                                      config=cfg, targets=targets)
     finally:
         os.umask(old_umask)
 
 
-def main(argv=None) -> int:
+def run_dry_run(root=None, config=None, out=print) -> dict:
+    """List what would be backed up without creating dest/lock/archive."""
+    root_path = _resolve_root(root)
+    cfg = _load_backup_config(config)
+    targets = _resolve_targets(cfg)
+    sources = _collect_sources(root_path, _host_configs_enabled(root_path),
+                               targets, cfg)
+    entries = []
+    total = 0
+    for rel in sorted(sources):
+        st = os.lstat(sources[rel])
+        size = int(st.st_size)
+        total += size
+        entries.append({"path": rel, "size": size})
+        out(f"{rel}\t{size}")
+    out(f"dry-run: {len(entries)} file(s), {total} byte(s); targets={','.join(targets)}")
+    return {"files": entries, "count": len(entries), "bytes": total,
+            "targets": targets}
+
+
+def _parse_sha256sums_text(text):
+    manifest = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if "  " not in line:
+            raise RuntimeError(f"malformed SHA256SUMS line: {line!r}")
+        digest, rel = line.split("  ", 1)
+        if not re_full_hex(digest):
+            raise RuntimeError(f"invalid digest in SHA256SUMS: {digest!r}")
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise RuntimeError(f"unsafe path in SHA256SUMS: {rel!r}")
+        posix = rel_path.as_posix().lstrip("/")
+        if posix in manifest:
+            raise RuntimeError(f"duplicate path in SHA256SUMS: {rel!r}")
+        manifest[posix] = digest
+    return manifest
+
+
+def re_full_hex(value):
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
+
+
+def verify_archive(archive, sidecar=None) -> dict:
+    """Verify sidecar digest + tar structure + internal SHA256SUMS hashes."""
+    archive = Path(archive)
+    if not _is_regular_file(archive):
+        raise RuntimeError(f"archive not found or not a regular file: {archive}")
+    sidecar_path = (Path(sidecar) if sidecar
+                    else archive.with_name(archive.name + ".sha256"))
+    if not _is_regular_file(sidecar_path):
+        raise RuntimeError(f"missing sidecar: {sidecar_path}")
+    lines = sidecar_path.read_text(encoding="ascii").splitlines()
+    if not lines:
+        raise RuntimeError("empty sidecar")
+    parts = lines[0].split()
+    if len(parts) < 2 or not re_full_hex(parts[0]):
+        raise RuntimeError("malformed sidecar")
+    expected_digest, listed_name = parts[0], parts[1]
+    actual_digest = _sha256_file(archive)
+    if actual_digest != expected_digest:
+        raise RuntimeError(
+            f"sidecar digest mismatch for {archive.name}: expected "
+            f"{expected_digest}, got {actual_digest}")
+    if listed_name != archive.name:
+        raise RuntimeError(
+            f"sidecar lists {listed_name!r} but archive is {archive.name!r}")
     try:
-        result = run_backup()
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+            files = {}
+            sums_member = None
+            prefix = ARCHIVE_ROOT + "/"
+            for m in members:
+                name = m.name
+                if name.startswith("/") or ".." in Path(name).parts:
+                    raise RuntimeError(f"unsafe tar member: {name!r}")
+                if not (m.isfile() or m.isdir()):
+                    raise RuntimeError(f"unexpected non-regular tar member: {name!r}")
+                if not (name == ARCHIVE_ROOT or name.startswith(prefix)):
+                    raise RuntimeError(f"member outside {ARCHIVE_ROOT}/: {name!r}")
+                if m.isfile():
+                    rel = name[len(prefix):] if name.startswith(prefix) else ""
+                    if rel == "SHA256SUMS":
+                        sums_member = m
+                    else:
+                        files[rel] = m
+            if sums_member is None:
+                raise RuntimeError("archive missing SHA256SUMS")
+            fh = tar.extractfile(sums_member)
+            if fh is None:
+                raise RuntimeError("cannot read SHA256SUMS")
+            manifest = _parse_sha256sums_text(
+                fh.read().decode("utf-8"))
+            if not manifest:
+                raise RuntimeError("SHA256SUMS is empty")
+            if set(manifest) != set(files):
+                missing = sorted(set(manifest) - set(files))
+                extra = sorted(set(files) - set(manifest))
+                raise RuntimeError(
+                    f"manifest mismatch: missing={missing[:5]} extra={extra[:5]}")
+            for rel, digest in manifest.items():
+                fh = tar.extractfile(files[rel])
+                if fh is None:
+                    raise RuntimeError(f"cannot read {rel}")
+                h = hashlib.sha256()
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+                if h.hexdigest() != digest:
+                    raise RuntimeError(f"hash mismatch for {rel}")
+    except tarfile.TarError as exc:
+        raise RuntimeError(f"invalid tar archive: {exc}") from None
+    return {"ok": True, "archive": str(archive), "sidecar": str(sidecar_path),
+            "sha256": actual_digest, "files": len(manifest),
+            "bytes": archive.stat().st_size}
+
+
+def _latest_archive(dest=None):
+    dest_path = _resolve_dest(dest)
+    if not dest_path.is_dir():
+        raise RuntimeError(f"backup destination does not exist: {dest_path}")
+    archives = [p for p in dest_path.glob("yatterra-state-*.tar.gz")
+                if _is_regular_file(p)]
+    if not archives:
+        raise RuntimeError(f"no yatterra-state archive found in {dest_path}")
+    archives.sort(key=lambda p: (p.stat().st_mtime, p.name))
+    return archives[-1]
+
+
+def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:] if __name__ == "__main__" else []
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", help="JSON backup config (targets/excludes/control_db_dump)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="list source manifest without writing anything")
+    ap.add_argument("--verify", nargs="?", const="__latest__", metavar="ARCHIVE",
+                    help="verify archive (+ .sha256 + SHA256SUMS); default latest")
+    ap.add_argument("--dest", help="override backup destination directory")
+    ap.add_argument("--keep-days", type=int)
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args(argv)
+
+    if args.verify is not None:
+        try:
+            archive = (_latest_archive(args.dest)
+                       if args.verify == "__latest__" else args.verify)
+            result = verify_archive(archive)
+        except Exception as exc:
+            print(f"verify failed: {exc}", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        else:
+            print(f"verify ok: {Path(result['archive']).name} "
+                  f"files={result['files']}")
+        return 0
+
+    if args.dry_run:
+        try:
+            lines = []
+            result = run_dry_run(config=args.config, out=lines.append)
+        except Exception as exc:
+            print(f"dry-run failed: {exc}", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        else:
+            for line in lines:
+                print(line)
+        return 0
+
+    try:
+        result = run_backup(dest=args.dest, keep_days=args.keep_days,
+                            config=args.config)
     except Exception as exc:
         print(f"backup failed: {exc}", file=sys.stderr)
         return 1
     if result.get("skipped"):
         return 0
-    print(f"backup completed: {result['archive'].name} "
-          f"files={result['files']}")
+    if args.as_json:
+        printable = {k: v for k, v in result.items()
+                     if k not in ("manifest", "archive", "sha256_file")}
+        printable["archive"] = str(result["archive"])
+        printable["sha256_file"] = str(result["sha256_file"])
+        print(json.dumps(printable, ensure_ascii=False, sort_keys=True))
+    else:
+        print(f"backup completed: {result['archive'].name} "
+              f"files={result['files']}")
     return 0
 
 

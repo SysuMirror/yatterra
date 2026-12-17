@@ -1,0 +1,10 @@
+[Unit]
+Description=YatTerra node GPU label sync (fleet probe -> k8s labels)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@/web
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+EnvironmentFile=-@ENV_FILE@
+ExecStart=@PYTHON@ -c 'import node_label_sync; node_label_sync.tick()'

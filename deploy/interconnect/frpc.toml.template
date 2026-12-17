@@ -1,0 +1,21 @@
+# frpc.toml template rendered by scripts/relay_dns_sync.py --render-frpc
+# (or by an operator after review). Never commit the rendered file.
+#
+# SECURITY CONTRACT:
+#   * webServer.addr MUST stay on loopback (127.0.0.1 / ::1).
+#   * NEVER add a proxy that maps the frp admin/web port to a public port
+#     (e.g. remotePort = 17500 -> localPort = 7500).
+#   * auth token and admin password come from env refs in the config; the
+#     rendered output must be installed with mode 0600.
+serverAddr = "@FRPC_SERVER_ADDR@"
+serverPort = @FRPC_SERVER_PORT@
+tls.enable = @FRPC_TLS_ENABLE@
+loginFailExit = @FRPC_LOGIN_FAIL_EXIT@
+auth.method = "@FRPC_AUTH_METHOD@"
+auth.token = "@FRPC_AUTH_TOKEN@"
+
+webServer.addr = "@FRPC_ADMIN_ADDR@"
+webServer.port = @FRPC_ADMIN_PORT@
+webServer.user = "@FRPC_ADMIN_USER@"
+webServer.password = "@FRPC_ADMIN_PASSWORD@"
+@PROXIES@

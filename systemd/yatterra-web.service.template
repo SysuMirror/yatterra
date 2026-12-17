@@ -1,0 +1,18 @@
+[Unit]
+Description=YatTerra Management GUI (legacy all-in-one process)
+After=network.target k3s.service
+Wants=k3s.service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+ExecStart=@PYTHON@ @ROOT@/scripts/web_supervisor.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=150
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+EnvironmentFile=@ENV_FILE@
+
+[Install]
+WantedBy=multi-user.target

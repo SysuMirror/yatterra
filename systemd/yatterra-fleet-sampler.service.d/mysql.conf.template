@@ -1,0 +1,4 @@
+[Service]
+# Extra env file for fleet sampler (e.g. MySQL/remote backing mode).
+# Path comes from deploy config; do not bake host-specific paths into git.
+EnvironmentFile=@FLEET_ENV_FILE@

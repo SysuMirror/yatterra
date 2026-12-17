@@ -163,3 +163,6 @@ deploy/distributed/config.json
 deploy/distributed/*.rendered
 !deploy/distributed/config.example.json
 !deploy/distributed/*.template
+
+!deploy/interconnect/config.example.json
+!deploy/interconnect/*.template

@@ -1,0 +1,13 @@
+[Unit]
+Description=YatTerra IPIP link and policy routing (config-driven)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-@ENV_FILE@
+ExecStart=@PYTHON@ @ROOT@/scripts/ipip_link.py --config @IPIP_CONFIG@ --role @IPIP_ROLE@ --apply
+
+[Install]
+WantedBy=multi-user.target

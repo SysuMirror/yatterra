@@ -1,0 +1,4 @@
+[Service]
+# Probe endpoints come from config (Service DNS / loopback), never a
+# hard-coded ClusterIP that breaks when a Service is recreated.
+Environment=YATTERRA_MAINTENANCE_PROBES=@MAINTENANCE_PROBES@

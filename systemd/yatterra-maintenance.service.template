@@ -1,0 +1,26 @@
+[Unit]
+Description=Yatterra AI Autonomous Maintenance
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=@ROOT@/web
+EnvironmentFile=-@ENV_FILE@
+Environment=YATTERRA_ROOT=@ROOT@
+Environment=YATTERRA_WEB_DIR=@ROOT@/web
+Environment=YATTERRA_MAINTENANCE_ENABLED=@MAINTENANCE_ENABLED@
+Environment=YATTERRA_MAINTENANCE_MODE=@MAINTENANCE_MODE@
+ExecStart=@PYTHON@ @ROOT@/web/maintenance_loop.py --interval @MAINTENANCE_INTERVAL@
+Restart=always
+RestartSec=10
+TimeoutStopSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=append:@ROOT@/maintenance_loop.log
+StandardError=append:@ROOT@/maintenance_loop.log
+
+[Install]
+WantedBy=multi-user.target

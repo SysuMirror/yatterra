@@ -1,0 +1,15 @@
+[Unit]
+Description=YatTerra CPU/mem request estimator (EWMA -> k8s requests)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+ExecStart=@PYTHON@ @ROOT@/web/req_loop.py
+EnvironmentFile=-@ENV_FILE@
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

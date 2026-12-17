@@ -6,6 +6,8 @@
   "kubeconfig": "/etc/rancher/k3s/k3s.yaml",
   "env_file": "/opt/yatterra/.env",
   "rendered_dir": "/etc/yatterra",
+  "service_user": "root",
+  "service_group": "root",
   "router": {
     "listen": "127.0.0.1:8090",
     "api_bind": "127.0.0.1:8092",
@@ -23,5 +25,40 @@
     "service": "postgres",
     "role": "yatterra_control",
     "database": "yatterra_control"
+  },
+  "units": [],
+  "extra_units": [],
+  "fleet_sampler": {
+    "user": "yatterra",
+    "group": "yatterra",
+    "env_file": "/opt/yatterra/.runtime-fleet.env",
+    "db": "/opt/yatterra/web/fleet_metrics.db",
+    "interval": 15
+  },
+  "billing_settle": {
+    "interval": 3600
+  },
+  "maintenance": {
+    "enabled": 1,
+    "mode": "observe",
+    "interval": 60,
+    "probes": "web=http://127.0.0.1:8090/health,qdrant=http://qdrant.platform-infra.svc.cluster.local:6333/healthz,clickhouse=http://clickhouse.platform-infra.svc.cluster.local:8123/ping"
+  },
+  "feat_loop": {
+    "interval": 30
+  },
+  "usage_meter": {
+    "interval": 30
+  },
+  "mihomo": {
+    "selector": "SELECTOR_GROUP_NAME"
+  },
+  "ipip": {
+    "config": "/etc/yatterra/interconnect.json",
+    "role": "node-a"
+  },
+  "llm": {
+    "max_concurrency": 4,
+    "max_retries": 4
   }
 }
