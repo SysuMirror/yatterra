@@ -13,6 +13,7 @@ import threading
 import time
 
 import groups
+import siteconf
 from terminal_registry import TerminalError
 
 TMUX_DIR = "/home/cloud/.local/share/yatterra/tmux"
@@ -573,21 +574,32 @@ class RemoteTmuxBackend(TmuxBackend):
     run_as = ""
     home = "/root"
 
-    def __init__(self, host=None, user="root", port=22, key=None):
+    def __init__(self, host=None, user=None, port=None, key=None):
         if not key:
             raise ValueError("remote tmux requires an SSH identity")
         if not host:
-            host = (os.environ.get("YATTERRA_TENCENT_HOST", "").strip()
+            host = (os.environ.get("YATTERRA_REMOTE_TERMINAL_HOST", "").strip()
+                    or os.environ.get("YATTERRA_TENCENT_HOST", "").strip()
                     or os.environ.get("YATTERRA_PUBLIC_HOST", "").strip())
         if not host:
             try:
-                import siteconf
-                host = siteconf.PUBLIC_HOST or siteconf.DOMAIN
+                host = (str(getattr(siteconf, "REMOTE_TERMINAL_HOST", "") or "").strip()
+                        or str(siteconf.PUBLIC_HOST or "").strip()
+                        or str(siteconf.DOMAIN or "").strip())
             except Exception:
                 host = ""
         if not host:
-            raise ValueError("remote tmux requires YATTERRA_TENCENT_HOST or host")
-        self.host, self.user, self.port, self.key = host, user, port, key
+            raise ValueError("remote tmux requires YATTERRA_REMOTE_TERMINAL_HOST or host")
+        if user is None:
+            user = (os.environ.get("YATTERRA_REMOTE_TERMINAL_USER", "").strip()
+                    or getattr(siteconf, "REMOTE_TERMINAL_USER", "root"))
+        if port is None:
+            raw_port = os.environ.get("YATTERRA_REMOTE_TERMINAL_PORT", "").strip()
+            try:
+                port = int(raw_port) if raw_port else getattr(siteconf, "REMOTE_TERMINAL_PORT", 22)
+            except (TypeError, ValueError):
+                port = 22
+        self.host, self.user, self.port, self.key = host, user, int(port), key
         super().__init__(runner=self._run, uid_getter=self._host_uid,
                          status_getter=lambda pod: "Running")
 

@@ -13,7 +13,7 @@ Protocol (prompted ReAct, model-agnostic):
 Harness features:
   - auto-compact: when prompt_tokens exceeds the configured threshold, the
     conversation is compressed into a structured summary and the loop
-    continues (deepseek-v4-flash-spark has ~256K context).
+    continues (configured long-context models).
   - fan-out/fan-in: a `spawn` tool runs N sub-agents in parallel (each its
     own ReAct loop) and merges their results.
 
@@ -153,6 +153,36 @@ def _bump_peak(tokens):
             _STATS["peak_tokens"] = tokens
 
 
+# --- platform root helpers (security rules follow siteconf.ROOT) ---
+def _site_web_path():
+    try:
+        value = siteconf.web_path()
+        if isinstance(value, str) and value:
+            return value
+    except Exception:
+        pass
+    roots = _platform_roots()
+    if roots:
+        return os.path.join(roots[0], "web")
+    return os.path.join(os.sep, "opt", "yatterra", "web")
+
+
+def _platform_roots():
+    try:
+        roots = siteconf.platform_roots()
+        if isinstance(roots, (list, tuple)) and roots:
+            clean = [os.path.abspath(str(r)) for r in roots
+                     if isinstance(r, str) and r]
+            if clean:
+                return clean
+    except Exception:
+        pass
+    raw = getattr(siteconf, "ROOT", "")
+    if isinstance(raw, str) and raw:
+        return [os.path.abspath(raw)]
+    return [os.path.join(os.sep, "opt", "yatterra")]
+
+
 # --- ops denylist ---
 # 顶层系统目录(用于匹配“对根/顶层目录本体”的破坏性操作,而不是其下的任一子路径)
 _TOP_DIRS = (r"(?:opt|home|etc|var|mnt|root|usr|boot|lib|lib64|bin|sbin|srv|proc|sys|dev|run)")
@@ -202,13 +232,12 @@ _DENY_PATTERNS = [
     r"\bkill\s+(?:-9|-KILL|-s\s+9)\s+(?:1|-1)\b",
     # 清空系统关键文件
     r"\btruncate\s+-s\s*0\s+/" + _TOP_DIRS + r"\b",
-    # 重定向(截断)覆盖"系统目录/关键文件"时才拦; 写入 /home、/tmp、/opt/yatterra/logs、
+    # 重定向(截断)覆盖"系统目录/关键文件"时才拦; 写入 /home、/tmp、平台 logs 等
     # /var/log 等普通路径一律放行(AI 需要能落文件)。排除 fd 重定向(">" 前是数字/&)
     # 与 /dev/null 等字符设备汇。
     r"(?<![0-9&])>\s*/(?:etc|boot|usr|lib|lib64|bin|sbin|proc|sys)\b",
     r"(?<![0-9&])>\s*/dev/(?!null\b|stdin\b|stdout\b|stderr\b|fd/)",
     r"(?<![0-9&])>\s*(?:/var/lib/rancher|/root/\.ssh)\b",
-    r"(?<![0-9&])>\s*/opt/yatterra/[^\s]*(?:app\.py|agent[^/\s]*\.py|ai_service\.py|llm[^/\s]*\.py|users\.py|groups\.py|\.json|\.conf|\.env)\b",
     # stop/restart/disable of the web UI itself (self-decapitation mid-run)
     r"\bsystemctl\s+(?:stop|restart|disable)\s+yatterra-web\b",
     # stop/disable of k3s / public backbone (restart left allowed for remediation)
@@ -240,15 +269,36 @@ _DENY_PATTERNS = [
     # --- 平台自身密钥文件: 禁止经 shell 读取(与 read_file 的 _READ_FILE_DENY 对齐) ---
     # read_file 早已禁止读这些路径, 但 shell(cat/grep/...) 此前可绕过 → 匿名/低权
     # 会话一旦拿到宿主 run 工具即可原样外带 SECRET_KEY 与全套生产凭据(finding#9)。
-    r"/opt/yatterra/(?:web/)?\.env\b",
-    r"/opt/yatterra/(?:llm|db|agent)\.conf\b",
     r"id_rsa\b", r"id_ed25519\b", r"/etc/shadow\b",
 ]
 _DENY_RE = [re.compile(p) for p in _DENY_PATTERNS]
+_DYNAMIC_DENY_CACHE = {}
+
+
+def _dynamic_deny_patterns():
+    """Root-specific deny regexes derived from siteconf.platform_roots()."""
+    roots = tuple(_platform_roots())
+    cached = _DYNAMIC_DENY_CACHE.get(roots)
+    if cached is not None:
+        return cached
+    patterns = []
+    for root in roots:
+        esc = re.escape(root.rstrip("/"))
+        patterns.extend([
+            r"(?<![0-9&])>\s*" + esc + r"/[^\s]*(?:app\.py|agent[^/\s]*\.py|ai_service\.py|llm[^/\s]*\.py|users\.py|groups\.py|\.json|\.conf|\.env)\b",
+            esc + r"/(?:web/)?\.env\b",
+            esc + r"/(?:llm|db|agent)\.conf\b",
+        ])
+    compiled = tuple(re.compile(p) for p in patterns)
+    _DYNAMIC_DENY_CACHE[roots] = compiled
+    return compiled
 
 
 def _ops_denied(cmd):
     for rx in _DENY_RE:
+        if rx.search(cmd):
+            return True
+    for rx in _dynamic_deny_patterns():
         if rx.search(cmd):
             return True
     return False
@@ -357,7 +407,7 @@ _HOST_DENY_DIRS = ("/etc", "/boot", "/proc", "/sys", "/dev",
                    "/var/lib/rancher", "/root/.ssh",
                    # 持久化后门面:定时任务目录
                    "/var/spool/cron", "/var/spool/at")
-# 平台自身代码与配置(位于 /opt/yatterra 下),禁止被 agent 覆写。
+# 平台自身代码与配置(位于 siteconf.ROOT 下),禁止被 agent 覆写。
 # 注意: 必须覆盖**所有 .py**(而不只是 app/agent/ai_service/llm/users/groups)——
 # 否则可覆写 approvals.py(关掉审批闸)、audit.py、cert_alerts.py 等, 反手瓦解
 # 上面整套防线。同理拦截 .json/.conf/.env/.sh/.service 与数据库文件。
@@ -386,9 +436,11 @@ def _host_write_denied(path):
     if "/.ssh/" in norm or norm.endswith("/.ssh") \
             or base in ("authorized_keys", "authorized_keys2"):
         return "安全限制: 禁止写入 .ssh / authorized_keys(SSH 后门)"
-    if norm == "/opt/yatterra" or norm.startswith("/opt/yatterra/"):
-        if _HOST_DENY_BASENAME_RE.match(base):
-            return "安全限制: 禁止在宿主机写入平台自身代码/配置"
+    for root in _platform_roots():
+        root = root.rstrip("/")
+        if root and (norm == root or norm.startswith(root + "/")):
+            if _HOST_DENY_BASENAME_RE.match(base):
+                return "安全限制: 禁止在宿主机写入平台自身代码/配置"
     return None
 
 
@@ -694,13 +746,26 @@ def _runner_for(runner, pod, timeout):
     return lambda cmd, out_max: _run_host(cmd, timeout, out_max)
 
 
-# read_file 永不返回的路径(即使 admin)——与 ai_service._READ_FILE_DENY 对齐。
+# read_file 永不返回的路径(即使 admin)——与 ai_service._read_file_deny_entries 对齐。
 # 对 os.path.realpath(path) 做子串匹配(realpath 解析符号链接,可穿透 /tmp 软链)。
-_HOST_READ_DENY = (
-    "k3s.yaml", "/opt/yatterra/.env", "/opt/yatterra/web/.env", "db.conf",
-    "/etc/shadow", "/etc/rancher/", "id_rsa", "id_ed25519", ".ssh/", ".pem",
-    ".key", "/opt/yatterra/llm.conf", "authorized_keys",
+_HOST_READ_DENY_STATIC = (
+    "k3s.yaml", "db.conf", "/etc/shadow", "/etc/rancher/", "id_rsa",
+    "id_ed25519", ".ssh/", ".pem", ".key", "authorized_keys",
 )
+
+
+def _host_read_deny_entries():
+    entries = list(_HOST_READ_DENY_STATIC)
+    for root in _platform_roots():
+        entries.extend([
+            os.path.join(root, ".env"),
+            os.path.join(root, "web", ".env"),
+            os.path.join(root, "llm.conf"),
+        ])
+    return tuple(dict.fromkeys(entry.lower() for entry in entries))
+
+
+_HOST_READ_DENY = _host_read_deny_entries()
 
 
 def _read_file_host(path, out_max=OUT_MAX):
@@ -711,8 +776,9 @@ def _read_file_host(path, out_max=OUT_MAX):
     if ".." in path or not path.startswith("/"):
         return False, "安全限制: 仅允许绝对路径且不含 .."
     rp = os.path.realpath(path)
-    for _d in _HOST_READ_DENY:
-        if _d in rp:
+    low = rp.lower()
+    for _d in _host_read_deny_entries():
+        if _d in low:
             return False, "安全限制: 禁止读取敏感文件"
     try:
         with open(path, errors='replace') as f:
@@ -1375,7 +1441,7 @@ _GREP_DOC = """- grep(pattern, path?, glob?, max_lines?): 递归正则搜索文�
 
 _LISTDIR_DOC = """- list_dir(path?, depth?, max_entries?): 列目录树,path 默认当前目录,depth 默认 2,max_entries 默认 200。用于看项目结构。只读。"""
 
-_REMOTE_DOC = """- run_remote(host, command, sudo?): 在已登记的远程主机(spark=ssedgx DGX 推理机, ssemarket=公网中继盒)上经 SSH 执行命令,返回 stdout+stderr。host 必须是 remote_hosts.json 里登记的名字。sudo=true 时以 root 提权(密码由平台注入,你不需要也不可见)。用于远程巡检(df/du/journalctl/docker ps/free)和远程处置(清日志、重启 frps、docker compose restart 等)。同样受 ops denylist 约束(reboot/rm -rf // /mkfs/dd 等会被拒)。远程主机是关键设施(spark 跑 vllm、ssemarket 是公网骨干),改前先只读观察,动作要小步可逆。"""
+_REMOTE_DOC = """- run_remote(host, command, sudo?): 在 remote_hosts.json 中登记的远程主机上经 SSH 执行命令,返回 stdout+stderr。host 必须是 remote_hosts.json 里登记的名字。sudo=true 时以 root 提权(密码由平台注入,你不需要也不可见)。用于远程巡检(df/du/journalctl/docker ps/free)和远程处置(清日志、重启服务、docker compose restart 等)。同样受 ops denylist 约束(reboot/rm -rf // /mkfs/dd 等会被拒)。远程主机是关键设施,改前先只读观察,动作要小步可逆。"""
 
 _INSPECT_DOC = """- inspect(resource, name?, namespace?, filter?, tail?): 结构化 k8s 资源查询,替代"全量加载再人肉 grep"。
   resource: pods|services|events|logs|nodes|deployments
@@ -1429,12 +1495,12 @@ web_search 示例:
   ACTION: {"tool": "web_search", "args": {"query": "flask socketio threading", "num": 5}}
 fetch_url / grep / list_dir / edit_file 示例:
   ACTION: {"tool": "fetch_url", "args": {"url": "https://flask.palletsprojects.com/en/stable/quickstart/"}}
-  ACTION: {"tool": "grep", "args": {"pattern": "def index", "path": "/opt/yatterra/web", "glob": "*.py"}}
-  ACTION: {"tool": "list_dir", "args": {"path": "/opt/yatterra/web", "depth": 1}}
+  ACTION: {"tool": "grep", "args": {"pattern": "def index", "path": "__PLATFORM_WEB_PATH__", "glob": "*.py"}}
+  ACTION: {"tool": "list_dir", "args": {"path": "__PLATFORM_WEB_PATH__", "depth": 1}}
   ACTION: {"tool": "edit_file", "args": {"path": "/etc/hosts", "old": "127.0.0.1 localhost", "new": "127.0.0.1 localhost myhost"}}
-run_remote 示例(远程巡检/处置,host=spark|ssemarket):
-  ACTION: {"tool": "run_remote", "args": {"host": "ssemarket", "command": "df -h / && du -sh /var/log/* | sort -h | tail"}}
-  ACTION: {"tool": "run_remote", "args": {"host": "spark", "command": "docker ps --format '{{.Names}} {{.Status}}'", "sudo": true}}
+run_remote 示例(远程巡检/处置,host 取 remote_hosts.json 中登记的名字):
+  ACTION: {"tool": "run_remote", "args": {"host": "<remote-host>", "command": "df -h / && du -sh /var/log/* | sort -h | tail"}}
+  ACTION: {"tool": "run_remote", "args": {"host": "<remote-host>", "command": "docker ps --format '{{.Names}} {{.Status}}'", "sudo": true}}
 spawn 示例:
   ACTION: {"tool": "spawn", "args": {"tasks": [{"goal": "诊断 group-cpupod: describe+logs", "context": ""}, {"goal": "诊断 group-tx: describe+logs", "context": ""}]}}
 ACTION: 尽量独占一行。执行结果会作为下一轮输入返回给你。没有更多命令时,直接用自然语言回答(不要带 ACTION: 行),即为最终答案。
@@ -1456,7 +1522,7 @@ ACTION: 尽量独占一行。执行结果会作为下一轮输入返回给你。
 
 安全约束:只有"极危险且不可逆"的命令会被策略拒绝——reboot/shutdown/halt、rm -rf / 及 /opt /home /etc /var /mnt /root /usr /boot 等顶层系统目录、mkfs、dd 写块设备、curl|sh、重定向覆盖系统目录、集群级 kubectl delete(ns/node/pv/pvc/crd 等)与批量 delete --all、kubectl drain、systemctl stop/restart/disable yatterra-web(会杀掉自己)、systemctl stop/disable k3s/frps/frpc、iptables -F、ip link set ... down。除此之外的命令(含管道 |、命令链 ;/&&、重定向、子shell、常规 kubectl 操作如 apply/rollout/scale/delete pod)都可正常执行。每步先观察再决定下一步,命令加超时和输出截断,别一次刷太多。
 
-""" + _PLATFORM_CTX
+""".replace("__PLATFORM_WEB_PATH__", _site_web_path()) + _PLATFORM_CTX
 
 BUILD_SYS = """你是组工作容器的编程助手(build agent),在用户的 Ubuntu 24.04 容器里以 cloud 用户执行命令。
 
@@ -1516,16 +1582,19 @@ BUILD_SUB_SYS = """你是编程子 agent(build),在 Ubuntu 24.04 容器里以 cl
 只做分配给你的子任务,完成后**必须**用 done 返回**带实质内容的**结果摘要(做了什么/结果如何/文件路径写进 summary,不要空)。改文件优先 write_file。
 """ + _PLATFORM_CTX
 
+_INFRA_DB_ENDPOINTS = (
+    f"服务端点(命名空间 {siteconf.INFRA_NS}):\n"
+    f"- MySQL: {siteconf.MYSQL_SERVICE}:{siteconf.MYSQL_PORT}"
+    f"(root 密码在 {siteconf.path('db.conf')})\n"
+    f"- Redis: {siteconf.REDIS_SERVICE}:{siteconf.REDIS_PORT}\n"
+    f"- Qdrant: http://{siteconf.QDRANT_SERVICE}:{siteconf.QDRANT_PORT} (gRPC :6334)\n"
+)
 DB_SYS = """你是平台的数据库助手(db agent),在平台宿主机上以 root 执行命令,负责 MySQL / Redis / Qdrant 的巡检、账号、库表管理。
 
-服务端点(命名空间 platform-infra):
-- MySQL: mysql.platform-infra.svc.cluster.local:3306(root 密码在 /opt/yatterra/db.conf)
-- Redis: redis.platform-infra.svc.cluster.local:6379
-- Qdrant: http://qdrant.platform-infra.svc.cluster.local:6333 (gRPC :6334)
-每组有独立 MySQL 库 + 账号、Redis ACL 账号、Qdrant collection 前缀。
+""" + _INFRA_DB_ENDPOINTS + f"""每组有独立 MySQL 库 + 账号、Redis ACL 账号、Qdrant collection 前缀。
 
 可用工具(每轮要么调一个工具,要么直接回答结束):
-- run(command): 在宿主机 shell 执行(root)。进 MySQL pod 用 `kubectl -n platform-infra exec -it deploy/mysql -- mysql -uroot -p<pwd>`,或装 mysql 客户端直连。redis-cli / curl qdrant 同理。
+- run(command): 在宿主机 shell 执行(root)。进 MySQL pod 用 `kubectl -n {siteconf.INFRA_NS} exec -it deploy/mysql -- mysql -uroot -p<pwd>`,或装 mysql 客户端直连。redis-cli / curl qdrant 同理。
 - done(summary): 完成,summary 是给用户的最终总结。
 """ + _SEARCH_DOC + "\n" + _FETCH_DOC + "\n" + _GREP_DOC + "\n" + _LISTDIR_DOC + "\n" + _INSPECT_DOC + "\n" + _MEMORY_DOC + """
 输出协议:同主 agent(ACTION: {"tool":"run","args":{"command":"..."}} 等)。ACTION 尽量独占一行,结果下一轮返回。没有更多动作时直接自然语言回答(不带 ACTION: 行)即为最终答案。
@@ -1534,11 +1603,11 @@ DB_SYS = """你是平台的数据库助手(db agent),在平台宿主机上以 ro
 
 """ + _PLATFORM_CTX
 
-STORAGE_SYS = """你是平台的存储助手(storage agent),在平台宿主机上以 root 执行命令,负责 MinIO 对象存储的桶、密钥、用量管理。
+STORAGE_SYS = f"""你是平台的存储助手(storage agent),在平台宿主机上以 root 执行命令,负责 MinIO 对象存储的桶、密钥、用量管理。
 
-服务端点(命名空间 platform-infra):
-- MinIO: http://minio.platform-infra.svc.cluster.local:9000(root 凭证在 /opt/yatterra/minio.conf)
-- 用 `mc` 客户端或 `kubectl -n platform-infra exec deploy/minio -- mc ...` 操作。每组有独立桶 + IAM 子账号。
+服务端点(命名空间 {siteconf.INFRA_NS}):
+- MinIO: http://{siteconf.MINIO_SERVICE}:{siteconf.MINIO_PORT}(root 凭证在 {siteconf.path('minio.conf')})
+- 用 `mc` 客户端或 `kubectl -n {siteconf.INFRA_NS} exec deploy/minio -- mc ...` 操作。每组有独立桶 + IAM 子账号。
 
 可用工具(每轮要么调一个工具,要么直接回答结束):
 - run(command): 在宿主机 shell 执行(root)。`mc alias set ...`、`mc ls`、`mc du`、`mc admin policy` 等。

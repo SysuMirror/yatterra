@@ -7,8 +7,8 @@ cache and compute directly, identical to pre-cache behavior.
 
 Redis connection is lazy and auto-discovered:
   1. REDIS_HOST / REDIS_PORT / REDIS_PASSWORD env vars
-  2. kubectl to find the Redis pod IP in platform-infra namespace
-  3. /opt/yatterra/db_creds.json for the password
+  2. kubectl to find the Redis pod IP in the configured infra namespace
+  3. <platform root>/db_creds.json for the password
 
 All keys are prefixed with ``yt:`` to avoid colliding with Flask
 session keys (``g<hash>:session:*``) already stored in the same Redis.
@@ -34,6 +34,18 @@ _SENTINEL = object()  # internal marker for "tried and failed"
 _retry_at = 0.0       # wall time before which a failed attempt is not retried
 RETRY_S = 60          # re-attempt Redis after a failure (self-heal on restart)
 _PROBE_TIMEOUT = 2.0  # fast TCP pre-flight so a dead endpoint can't stall callers
+
+
+def _infra_ns():
+    ns = getattr(siteconf, "INFRA_NS", "")
+    return ns if isinstance(ns, str) and ns else "platform-infra"
+
+
+def _redis_service_name():
+    svc = getattr(siteconf, "REDIS_SERVICE", "")
+    if isinstance(svc, str) and svc.strip():
+        return svc.strip().split(".", 1)[0]
+    return "redis"
 
 
 def _tcp_reachable(host, port, timeout=_PROBE_TIMEOUT):
@@ -73,7 +85,8 @@ def _get_redis():
             import redis as _redis_mod
 
             host = os.environ.get("REDIS_HOST", "")
-            port = int(os.environ.get("REDIS_PORT", "6379") or "6379")
+            port = int(os.environ.get("REDIS_PORT", "")
+                       or getattr(siteconf, "REDIS_PORT", 6379))
             password = os.environ.get("REDIS_PASSWORD", "")
 
             # Auto-discover host via kubectl if not set
@@ -81,8 +94,8 @@ def _get_redis():
                 try:
                     r = subprocess.run(
                         [
-                            "kubectl", "-n", "platform-infra", "get", "pod",
-                            "-l", "app=redis",
+                            "kubectl", "-n", _infra_ns(), "get", "pod",
+                            "-l", f"app={_redis_service_name()}",
                             "-o", "jsonpath={.items[0].status.podIP}",
                         ],
                         capture_output=True, text=True, timeout=5,
@@ -105,7 +118,7 @@ def _get_redis():
                     import base64 as _b64
                     r = subprocess.run(
                         [
-                            "kubectl", "-n", "platform-infra", "get", "secret",
+                            "kubectl", "-n", _infra_ns(), "get", "secret",
                             "db-creds", "-o", "jsonpath={.data.REDIS_PASSWORD}",
                         ],
                         capture_output=True, text=True, timeout=5,

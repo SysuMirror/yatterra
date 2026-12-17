@@ -1,4 +1,4 @@
-"""Defense status collector — CrowdSec + fail2ban on the relay (ssemarket).
+"""Defense status collector — CrowdSec + fail2ban on the configured relay.
 
 The relay runs the platform's edge defenses: CrowdSec (LAPI :8081, scenarios,
 Turnstile-captcha / ban decisions, nginx + firewall bouncers) and three
@@ -12,15 +12,34 @@ with ``stale: true`` instead of a 500.
 """
 import json
 import logging
+import os
 import re
 import threading
 import time
 
 import remote_hosts
+import siteconf
 
 log = logging.getLogger("defense_svc")
 
-HOST = "ssemarket"
+HOST = getattr(siteconf, "DEFENSE_HOST", "") or getattr(siteconf, "RELAY_HOST_NAME", "relay")
+
+
+def _defense_host():
+    return os.environ.get("YATTERRA_DEFENSE_HOST", "").strip() or HOST
+
+
+def _defense_jails():
+    raw = os.environ.get("YATTERRA_DEFENSE_JAILS", "").strip()
+    if raw:
+        return [j.strip() for j in raw.split(",") if j.strip()]
+    try:
+        jails = siteconf.DEFENSE_JAILS
+        if isinstance(jails, (list, tuple)) and jails:
+            return [str(j).strip() for j in jails if str(j).strip()]
+    except Exception:
+        pass
+    return ["frp-ssh", "honeypot-connect", "sshd"]
 _TTL_S = 60
 _cache_lock = threading.Lock()
 _cache = {"ts": 0.0, "data": None}
@@ -31,7 +50,7 @@ _cache = {"ts": 0.0, "data": None}
 def _run(cmd, timeout=25):
     """Run a sudo command on the relay; None on any failure."""
     try:
-        ok, out = remote_hosts.run_remote(HOST, cmd, sudo=True, timeout=timeout)
+        ok, out = remote_hosts.run_remote(_defense_host(), cmd, sudo=True, timeout=timeout)
         return out.strip() if ok else None
     except Exception:
         log.exception("remote run failed: %s", cmd.split()[0])
@@ -238,7 +257,7 @@ def unban(ip):
         msgs.append("cscli 失败")
     else:
         msgs.append(f"cscli: {out.splitlines()[-1] if out else 'done'}")
-    for jail in ("frp-ssh", "honeypot-connect", "sshd"):
+    for jail in _defense_jails():
         _run(f"fail2ban-client set {jail} unbanip {ip}", timeout=15)
     return ok, "; ".join(msgs)
 

@@ -8,6 +8,7 @@ import re
 import time
 
 import deploys
+import siteconf
 from maintenance_patches import PatchError, PatchService, trusted_uids_from_env
 
 ARTIFACT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -20,10 +21,22 @@ class ActionError(RuntimeError):
         self.code = code
 
 
+def _default_patch_root():
+    try:
+        root = siteconf.default_install_web_path()
+        if isinstance(root, str) and root:
+            return root
+    except Exception:
+        pass
+    return os.path.join(os.environ.get("YATTERRA_ROOT") or "/srv/yatterra", "web")
+
+
 def patch_service():
     # Only an explicitly configured environment value may add roots. An empty
     # value means the single default root, never "all filesystem".
-    configured = os.environ.get("YATTERRA_MAINTENANCE_PATCH_ROOT", "/opt/yatterra/web")
+    configured = os.environ.get("YATTERRA_MAINTENANCE_PATCH_ROOT")
+    if configured is None:
+        configured = _default_patch_root()
     roots = [os.path.abspath(p) for p in configured.split(os.pathsep) if p]
     if not roots:
         raise ActionError("YATTERRA_MAINTENANCE_PATCH_ROOT must name an absolute root")

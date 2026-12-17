@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """ClickHouse shared database service (wraps the existing langfuse-clickhouse pod).
 
-The langfuse-clickhouse pod is already deployed in platform-infra; this module
+The langfuse-clickhouse pod is already deployed in the infra namespace; this module
 adds per-group credential management (CREATE USER + DATABASE) on top of it.
 
 Pods reach:
-  clickhouse : clickhouse.platform-infra.svc.cluster.local:8123  (HTTP API)
-              clickhouse.platform-infra.svc.cluster.local:9000  (native TCP)
+  clickhouse : <clickhouse-service>:8123  (HTTP API)
+              <clickhouse-service>:9000  (native TCP)
 
-Root creds stored in /opt/yatterra/clickhouse.conf (root 600).
-Per-group creds in /opt/yatterra/db_creds.json (same store as db_svc).
+Root creds stored in <platform root>/clickhouse.conf (root 600).
+Per-group creds in <platform root>/db_creds.json (same store as db_svc).
 """
 import json
 import os
@@ -24,16 +24,20 @@ NS = siteconf.INFRA_NS
 CONF_FILE = siteconf.path("clickhouse.conf")
 CREDS_FILE = siteconf.path("db_creds.json")  # shared with db_svc
 
-POD_LABEL = "app=langfuse-clickhouse"
-SERVICE_NAME = "langfuse-clickhouse"
+_ch_dns = getattr(siteconf, "CLICKHOUSE_SERVICE", "")
+if isinstance(_ch_dns, str) and _ch_dns.strip():
+    SERVICE_NAME = _ch_dns.strip().split(".", 1)[0] or "langfuse-clickhouse"
+else:
+    SERVICE_NAME = "langfuse-clickhouse"
+POD_LABEL = f"app={SERVICE_NAME}"
 SERVICE = "clickhouse"  # short name used in creds store
 
 # The pod lives on the node that owns DATA_ROOT (hostPath). Pin it so a stray
 # scheduling decision can't land on another node and serve an empty database.
-INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
+INFRA_NODE = getattr(siteconf, "INFRA_NODE", "")
 CH_IMAGE = os.environ.get("YATTERRA_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.4")
 DATA_ROOT = siteconf.DB_DATA_ROOT
-DATA_DIR = f"{DATA_ROOT}/langfuse-clickhouse"
+DATA_DIR = f"{DATA_ROOT}/{SERVICE_NAME}"
 
 
 def _kubectl(*args, check=False, timeout=30):
@@ -99,7 +103,7 @@ def _ensure_conf():
 def _ch_exec(sql, timeout=20):
     """Run SQL via clickhouse-client in the langfuse-clickhouse pod."""
     r = subprocess.run(
-        ["kubectl", "-n", NS, "exec", "-i", "deploy/langfuse-clickhouse", "--",
+        ["kubectl", "-n", NS, "exec", "-i", f"deploy/{SERVICE_NAME}", "--",
          "sh", "-c", 'exec clickhouse-client --user "$CLICKHOUSE_USER" '
          '--password "$CLICKHOUSE_PASSWORD" --format JSONEachRow'],
         input=sql, capture_output=True, text=True, timeout=timeout)

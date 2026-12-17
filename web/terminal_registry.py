@@ -110,7 +110,7 @@ def valid_name(value):
 
 
 class Registry:
-    def __init__(self, path=None, now=time.time, backend=None):
+    def __init__(self, path=None, now=time.time, backend=None, init_schema=True):
         self.path = path or db_path()
         self.now = now
         self.backend = backend or os.environ.get("YATTERRA_TERMINAL_BACKEND") or os.environ.get("YATTERRA_DB_BACKEND") or "sqlite"
@@ -119,7 +119,8 @@ class Registry:
         self.lock = threading.RLock()
         if self.backend == "sqlite":
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        self._schema()
+        if init_schema:
+            self._schema()
 
     def _schema(self):
         if self.backend == "mysql":

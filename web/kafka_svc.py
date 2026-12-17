@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Kafka shared messaging service (KRaft mode, no ZooKeeper, namespace platform-infra).
+"""Kafka shared messaging service (KRaft mode, no ZooKeeper, configured infra namespace).
 
 Deploys a single-node Kafka broker+controller using the apache/kafka image.
-Pods reach the broker at kafka.platform-infra.svc.cluster.local:9092 (PLAINTEXT,
+Pods reach the broker at the configured kafka service DNS:9092 (PLAINTEXT,
 ClusterIP-only — same network isolation model as the other db services).
 
 Per-group isolation is convention-based (like Qdrant): each issued credential
 carries a topic prefix; the group's topics must be named `<prefix>_...`.
 
-Creds in /opt/yatterra/kafka_creds.json (root 600).
+Creds in <platform root>/kafka_creds.json (root 600).
 """
 import json
 import os
@@ -24,9 +24,13 @@ IMAGE = "apache/kafka:latest"
 CREDS_FILE = siteconf.path("kafka_creds.json")
 DATA_ROOT = siteconf.DB_DATA_ROOT
 # 数据 hostPath 在 infra 节点本机,必须钉住防止调度走(与 clickhouse/minio 同款)
-INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
+INFRA_NODE = getattr(siteconf, "INFRA_NODE", "")
 KAFKA_PORT = 9092
-KAFKA_SERVICE_NAME = "kafka"
+_kafka_dns = getattr(siteconf, "KAFKA_SERVICE", "")
+if not isinstance(_kafka_dns, str) or not _kafka_dns.strip():
+    _kafka_dns = f"kafka.{NS}.svc.cluster.local"
+KAFKA_DNS = _kafka_dns.strip()
+KAFKA_SERVICE_NAME = KAFKA_DNS.split(".", 1)[0] or "kafka"
 BIN = "/opt/kafka/bin"
 
 
@@ -75,7 +79,7 @@ spec:
         - name: KAFKA_LISTENERS
           value: "PLAINTEXT://:9092,CONTROLLER://:9093"
         - name: KAFKA_ADVERTISED_LISTENERS
-          value: "PLAINTEXT://{KAFKA_SERVICE_NAME}.{NS}.svc.cluster.local:9092"
+          value: "PLAINTEXT://{KAFKA_DNS}:{KAFKA_PORT}"
         - name: KAFKA_CONTROLLER_LISTENER_NAMES
           value: "CONTROLLER"
         - name: KAFKA_INTER_BROKER_LISTENER_NAME
@@ -173,7 +177,7 @@ def ensure():
 
 def status():
     """Return {deployed, phase, ready, service}."""
-    svc = f"{KAFKA_SERVICE_NAME}.{NS}.svc.cluster.local"
+    svc = KAFKA_DNS
     r = _kubectl("get", "pod", "-l", f"app={KAFKA_SERVICE_NAME}",
                  "-o", "jsonpath={.items[0].status.phase}")
     phase = r.stdout if r.returncode == 0 and r.stdout else ""
@@ -237,7 +241,7 @@ def remove_cred(kid):
 
 # --- topic helpers (admin/CLI use) ---
 def _kafka_exec(*args, timeout=30):
-    cmd = ["kubectl", "-n", NS, "exec", "deploy/kafka", "--"] + list(args)
+    cmd = ["kubectl", "-n", NS, "exec", f"deploy/{KAFKA_SERVICE_NAME}", "--"] + list(args)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"kafka exec: {(r.stderr or r.stdout).strip()}")

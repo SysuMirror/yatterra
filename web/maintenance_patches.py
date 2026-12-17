@@ -18,6 +18,8 @@ import threading
 import tomllib
 from dataclasses import dataclass
 
+import siteconf
+
 
 class PatchError(ValueError):
     """Rejected or inconsistent patch request."""
@@ -62,8 +64,10 @@ class PatchService:
     O_NOFOLLOW. A target must already be a regular, non-symlink text file.
     """
 
-    def __init__(self, root="/opt/yatterra/web", *, allowed_roots=None, artifact_dir=None,
+    def __init__(self, root=None, *, allowed_roots=None, artifact_dir=None,
                  trusted_uids=None, max_bytes=1024 * 1024):
+        if root is None:
+            root = siteconf.default_install_web_path()
         # Production services (notably root) must explicitly trust an sse-owned
         # tree. Never infer trust from ownership alone or accept every uid.
         if trusted_uids is None:

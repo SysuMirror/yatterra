@@ -23,10 +23,22 @@ CACHE_TTL = 30.0
 TIMEOUT = 5.0
 CMD_TIMEOUT = 4.0
 NS = siteconf.INFRA_NS
+
+
+def _svc_name(value, fallback):
+    if isinstance(value, str) and value.strip():
+        return value.strip().split(".", 1)[0] or fallback
+    return fallback
+
+
 SERVICES = {
-    "mysql": "mysql", "postgres": "postgres", "redis": "redis",
-    "clickhouse": "langfuse-clickhouse", "kafka": "kafka",
-    "qdrant": "qdrant", "minio": "minio",
+    "mysql": _svc_name(getattr(siteconf, "MYSQL_SERVICE", ""), "mysql"),
+    "postgres": _svc_name(getattr(siteconf, "POSTGRES_SERVICE", ""), "postgres"),
+    "redis": _svc_name(getattr(siteconf, "REDIS_SERVICE", ""), "redis"),
+    "clickhouse": _svc_name(getattr(siteconf, "CLICKHOUSE_SERVICE", ""), "langfuse-clickhouse"),
+    "kafka": _svc_name(getattr(siteconf, "KAFKA_SERVICE", ""), "kafka"),
+    "qdrant": _svc_name(getattr(siteconf, "QDRANT_SERVICE", ""), "qdrant"),
+    "minio": _svc_name(getattr(siteconf, "MINIO_SERVICE", ""), "minio"),
 }
 _lock = threading.Lock()
 _cache = None
@@ -167,9 +179,11 @@ def _kafka():
 
 
 def _qdrant_url():
-    svc = _command("kubectl", "-n", NS, "get", "svc", "qdrant",
+    svc_name = _svc_name(getattr(siteconf, "QDRANT_SERVICE", ""), "qdrant")
+    svc = _command("kubectl", "-n", NS, "get", "svc", svc_name,
                    "-o", "jsonpath={.spec.clusterIP}").strip()
-    return "http://" + svc + ":6333"
+    port = getattr(siteconf, "QDRANT_PORT", 6333)
+    return f"http://{svc}:{port}"
 
 
 def _qdrant():
@@ -177,7 +191,7 @@ def _qdrant():
     key = kb_service._qdrant_api_key()
     if not key:
         try:
-            with open("/opt/yatterra/db.conf") as f:
+            with open(siteconf.path("db.conf")) as f:
                 key = json.load(f).get("qdrant_api_key", "")
         except (OSError, ValueError):
             key = ""

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Multi-user store with 4 roles + pod-level ownership access control.
 
-Users live in the platform's built-in MySQL (namespace platform-infra,
+Users live in the platform's built-in MySQL (configured infra namespace,
 ClusterIP service `mysql`).  Database `yatterra`, table `users`.
-Root credentials read from /opt/yatterra/db.conf.
+Root credentials read from <platform root>/db.conf.
 
 Each user row: (username, password, role)
   password = "salt$pbkdf2_hex"  (pbkdf2-hmac-sha256, 100k iterations)
@@ -35,7 +35,8 @@ OLD_USERS_FILE = siteconf.path("users.json")   # pre-migration backup (read-only
 
 # --- MySQL connection ---
 _MYSQL_HOST = None
-_MYSQL_PORT = 3306
+_MYSQL_PORT = int(os.environ.get("YATTERRA_MYSQL_PORT", "")
+                  or getattr(siteconf, "MYSQL_PORT", 3306))
 # _discover_mysql_host() 依赖 kubectl 问 kube-apiserver。开机早期 apiserver 还没
 # ready 时 kubectl 会瞬时失败(或超时),此时**绝不能把空结果永久缓存** —— 一旦缓存成
 # ""，pymysql 就退化成连 localhost，登录/鉴权/Pod 列表等所有走 DB 的接口全 500
@@ -46,11 +47,19 @@ _INIT_LOCK = threading.Lock()
 _INITED = False
 
 
+def _mysql_service_name():
+    svc = getattr(siteconf, "MYSQL_SERVICE", "")
+    if isinstance(svc, str) and svc.strip():
+        return svc.strip().split(".", 1)[0]
+    return "mysql"
+
+
 def _discover_mysql_host():
     """Return the MySQL ClusterIP from k3s (stable for the service's lifetime)."""
     try:
         r = subprocess.run(
-            ["kubectl", "-n", "platform-infra", "get", "svc", "mysql",
+            ["kubectl", "-n", siteconf.INFRA_NS, "get", "svc",
+             _mysql_service_name(),
              "-o", "jsonpath={.spec.clusterIP}"],
             capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
@@ -60,17 +69,27 @@ def _discover_mysql_host():
     return None
 
 
+def _mysql_fallback_host():
+    """Configured host/DNS fallback when ClusterIP discovery is unavailable."""
+    for value in (os.environ.get("YATTERRA_MYSQL_HOST", ""),
+                  getattr(siteconf, "MYSQL_HOST", ""),
+                  getattr(siteconf, "MYSQL_SERVICE", "")):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "localhost"
+
+
 def _db_config():
     global _MYSQL_HOST, _MYSQL_RETRY_AT
     if not _MYSQL_HOST and time.monotonic() >= _MYSQL_RETRY_AT:
-        host = _discover_mysql_host() or os.environ.get("YATTERRA_MYSQL_HOST", "")
-        if host:
+        host = _discover_mysql_host() or _mysql_fallback_host()
+        if host and host != "localhost":
             _MYSQL_HOST = host
         else:
             # 解析失败:不缓存失败结果,冷却 _MYSQL_RETRY_AFTER 秒后重试,
             # 等 kube-apiserver/网络就绪后自动恢复(无需重启服务)。
             _MYSQL_RETRY_AT = time.monotonic() + _MYSQL_RETRY_AFTER
-    host = _MYSQL_HOST or "localhost"
+    host = _MYSQL_HOST or _mysql_fallback_host()
     # prefer env var, fallback to db.conf
     pw = os.environ.get("MYSQL_ROOT_PASSWORD")
     if not pw:

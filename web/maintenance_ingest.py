@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 
 import runtime_db
+import siteconf
 
 
 
@@ -187,7 +188,13 @@ def ingest_podwatch(store, root=None):
     A succeeded remedy resolves its finding. Recent auto-exec timestamps suppress
     new incidents but never assert success and therefore never close one.
     """
-    root = root or os.environ.get("YATTERRA_PODWATCH_DIR", "/opt/yatterra/podwatch")
+    root = root or os.environ.get("YATTERRA_PODWATCH_DIR")
+    if not root:
+        try:
+            root = siteconf.default_install_path("podwatch")
+        except Exception:
+            root = os.path.join(os.environ.get("YATTERRA_ROOT") or "/srv/yatterra",
+                                "podwatch")
     profile_dir = os.path.join(root, "profiles")
     if not os.path.isdir(profile_dir):
         return 0
@@ -339,7 +346,16 @@ def ingest_ingress(store):
         key = f"ingress:{name}:{port}"
         error = ""
         try:
-            with socket.create_connection((os.environ.get("YATTERRA_RELAY_HOST", "ssemarket.cn"), port), timeout=1):
+            try:
+                relay_host = siteconf.relay_probe_host()
+            except Exception:
+                relay_host = ""
+            if not isinstance(relay_host, str) or not relay_host:
+                relay_host = (os.environ.get("YATTERRA_RELAY_CONNECT_HOST")
+                              or os.environ.get("YATTERRA_RELAY_HOST")
+                              or os.environ.get("YATTERRA_PUBLIC_HOST")
+                              or "example.com")
+            with socket.create_connection((relay_host, port), timeout=1):
                 pass
             healthy = True
         except OSError as exc:

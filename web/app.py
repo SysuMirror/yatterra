@@ -104,7 +104,7 @@ def _ensure_request_id():
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 # Default stays unset so the plain-HTTP frp entry (:24000) can still log in.
-# HTTPS entries (cloud.ssemarket.cn behind TLS) set Secure per request below.
+# HTTPS entries (the platform host behind TLS) set Secure per request below.
 app.config["SESSION_COOKIE_SECURE"] = False
 app.config["SESSION_COOKIE_DOMAIN"] = (siteconf.SESSION_COOKIE_DOMAINS or [None])[0]
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400  # 1 day cache for /static/
@@ -116,8 +116,8 @@ class _HostAwareSessionInterface(SecureCookieSessionInterface):
     """Send the session cookie on the widest domain that is safe for the host.
 
     The console is reachable through several public entries. Entries that share
-    a registrable domain (``cloud.ssemarket.cn`` and ``ssemarket.cn:24000``)
-    should share one session, so they get ``Domain=.ssemarket.cn``. An entry on
+    a registrable domain (e.g. ``cloud.<domain>`` and ``<domain>:24000``)
+    should share one session, so they get a shared ``Domain``. An entry on
     an unrelated domain (a Cloudflare Tunnel backup host) must stay host-only —
     a browser silently REJECTS a cookie whose Domain does not cover the origin
     it came from, which would make that entry impossible to log into at all.
@@ -145,7 +145,7 @@ class _HostAwareSessionInterface(SecureCookieSessionInterface):
         """Mark the cookie Secure only when this request arrived over HTTPS.
 
         A global SESSION_COOKIE_SECURE would drop the session on the plain-HTTP
-        frp entry. cloud.ssemarket.cn terminates TLS in front of the app, so
+        frp entry. The platform host terminates TLS in front of the app, so
         trust X-Forwarded-Proto (and request.is_secure) for that entry.
         """
         try:
@@ -470,8 +470,8 @@ def _socketio_origins():
     YATTERRA_EXTRA_PUBLIC_HOSTS 即可。
     """
     hosts = {
-        siteconf.PLATFORM_HOST,          # cloud.ssemarket.cn
-        siteconf.PUBLIC_HOST,            # ssemarket.cn
+        siteconf.PLATFORM_HOST,          # cloud.<domain>
+        siteconf.PUBLIC_HOST,            # <domain>
         siteconf.DOMAIN,
         f"www.{siteconf.DOMAIN}",
         f"admin.{siteconf.DOMAIN}",
@@ -495,18 +495,48 @@ socketio = SocketIO(app, async_mode='threading',
                     ping_interval=5, ping_timeout=10)
 
 # Persistent terminals: separate modules, legacy PTY protocol remains below.
-terminal_registry_store = terminal_registry.Registry()
+# API/worker roles must not run schema DDL at import time: the realtime or
+# scheduler role owns schema convergence, and concurrent CREATE TABLE from
+# every API worker can block behind MySQL metadata locks at boot.
+terminal_registry_store = terminal_registry.Registry(
+    init_schema=(_ROLE in ("legacy", "realtime", "scheduler")))
 if terminal_registry_store.backend == "mysql" and _ROLE in ("legacy", "realtime"):
     terminal_registry_store._mysql_migrate()
 class _HostTerminalBackend:
-    """Keep ordinary Pods on kubectl; known remote hosts use direct tmux."""
+    """Keep ordinary Pods on kubectl; configured remote Pods use direct tmux."""
     def __init__(self):
         self.local = tmux_terminal.KubeApiTmuxBackend()
-        self.remote = tmux_terminal.RemoteTmuxBackend(
-            key="/opt/yatterra/.ssh/tencentcloud_ed25519")
+        self.remote = None
+        host = (os.environ.get("YATTERRA_REMOTE_TERMINAL_HOST")
+                or os.environ.get("YATTERRA_TENCENT_HOST")
+                or getattr(siteconf, "REMOTE_TERMINAL_HOST", ""))
+        key = (os.environ.get("YATTERRA_REMOTE_TERMINAL_KEY")
+               or os.environ.get("YATTERRA_TENCENT_KEY")
+               or getattr(siteconf, "REMOTE_TERMINAL_KEY", ""))
+        if not isinstance(host, str):
+            host = ""
+        if not isinstance(key, str):
+            key = ""
+        if host.strip() and key.strip():
+            try:
+                self.remote = tmux_terminal.RemoteTmuxBackend(
+                    host=host.strip(), key=key.strip())
+            except Exception:
+                self.remote = None
+
+    def _remote_pods(self):
+        raw = os.environ.get("YATTERRA_REMOTE_TERMINAL_PODS")
+        if raw is not None:
+            return {p.strip() for p in raw.split(",") if p.strip()}
+        pods = getattr(siteconf, "REMOTE_TERMINAL_PODS", ())
+        if isinstance(pods, (list, tuple, set)):
+            return {str(p) for p in pods if str(p).strip()}
+        return set()
 
     def _pick(self, pod):
-        return self.remote if pod == "tencentcloud" else self.local
+        if self.remote is not None and pod in self._remote_pods():
+            return self.remote
+        return self.local
 
     def __getattr__(self, name):
         return lambda pod, *args, **kwargs: getattr(self._pick(pod), name)(pod, *args, **kwargs)
@@ -878,9 +908,11 @@ def deploy_webhook():
         return jsonify({"error": "bad signature"}), 403
     audit.record("deploy_webhook", detail=f"source={source} repo={repo_url} branch={branch} matches={len(matches)} mode={mode}", actor="webhook")
     # sseapi: sync local mirror before deploy (pod can't reach github.com)
-    if 'SysuMirror/sseapi' in repo_url:
+    mirror_script = (os.environ.get("YATTERRA_SSEAPI_MIRROR_SYNC")
+                     or getattr(siteconf, "SSEAPI_MIRROR_SYNC", ""))
+    if 'SysuMirror/sseapi' in repo_url and isinstance(mirror_script, str) and mirror_script:
         try:
-            subprocess.run(['/home/sse/sseapi-mirror-sync.sh'], timeout=30,
+            subprocess.run([mirror_script], timeout=30,
                          capture_output=True, text=True)
             audit.record('deploy_webhook', detail='sseapi mirror synced', actor='webhook')
         except Exception as e:
@@ -1167,6 +1199,62 @@ if _ROLE in ("legacy", "realtime"):
 import llm_conf
 import llm_usage
 
+# --- Site display configuration (authenticated, non-secret) ---
+def _site_config_authenticated():
+    if login_required():
+        return True
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        try:
+            if users.verify_token(auth[7:]):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+@app.route('/api/site-config', methods=['GET'])
+def api_site_config():
+    """Read-only non-secret site display config for the SPA.
+
+    Requires login (session or bearer token). Only hostnames, namespaces and
+    public port bases are exposed — never credentials or internal-only hosts.
+    """
+    if not _site_config_authenticated():
+        return jsonify({"error": {"code": "UNAUTHORIZED",
+                                  "message": "Authentication required"}}), 401
+    try:
+        data = siteconf.public_config()
+    except Exception:
+        data = {
+            "domain": getattr(siteconf, "DOMAIN", ""),
+            "public_host": getattr(siteconf, "PUBLIC_HOST", ""),
+            "public_scheme": getattr(siteconf, "PUBLIC_SCHEME", "https"),
+            "platform_host": getattr(siteconf, "PLATFORM_HOST", ""),
+            "infra_ns": getattr(siteconf, "INFRA_NS", ""),
+            "group_ns": getattr(siteconf, "GROUP_NS", ""),
+            "services": {
+                "minio": getattr(siteconf, "MINIO_SERVICE", ""),
+                "mysql": getattr(siteconf, "MYSQL_SERVICE", ""),
+                "redis": getattr(siteconf, "REDIS_SERVICE", ""),
+                "qdrant": getattr(siteconf, "QDRANT_SERVICE", ""),
+                "postgres": getattr(siteconf, "POSTGRES_SERVICE", ""),
+                "clickhouse": getattr(siteconf, "CLICKHOUSE_SERVICE", ""),
+                "kafka": getattr(siteconf, "KAFKA_SERVICE", ""),
+            },
+            "default_node": getattr(siteconf, "DEFAULT_NODE", ""),
+            "relay_host": getattr(siteconf, "RELAY_DISPLAY_HOST",
+                                  getattr(siteconf, "PUBLIC_HOST", "")),
+            "relay_port_base": getattr(siteconf, "RELAY_PORT_BASE",
+                                       getattr(siteconf, "WEB_PUBLIC_BASE", 23000)),
+            "relay_ports": getattr(siteconf, "RELAY_PORTS", {}),
+            "reserved_subdomains": sorted(getattr(siteconf, "RESERVED_SUBDOMAINS", ())),
+        }
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 # --- Health check ---
 @app.route('/health')
 def health():
@@ -1182,11 +1270,11 @@ def healthz():
 
 
 # --- Local generation readiness (never exposed through public routes) ---
-_READINESS_SECRET_FILE = os.environ.get(
-    "YATTERRA_READINESS_SECRET_FILE", "/opt/yatterra/web/.readiness-secret")
+_READINESS_SECRET_FILE = (os.environ.get("YATTERRA_READINESS_SECRET_FILE")
+                          or siteconf.web_path(".readiness-secret"))
 _RELEASE_FILE = (os.environ.get("YATTERRA_RELEASE_FILE")
                  or os.environ.get("YATTERRA_READINESS_RELEASE_FILE")
-                 or "/opt/yatterra/web/.release")
+                 or siteconf.web_path(".release"))
 
 
 def _release_file_path():

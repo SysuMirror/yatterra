@@ -44,6 +44,7 @@ import uuid
 
 import agent
 import groups
+import siteconf
 
 # ── 预算 ────────────────────────────────────────────────────────
 MAX_ITERATIONS = int(os.environ.get("YATTERRA_IDE_AGENT_MAX_ITER", "64"))
@@ -71,11 +72,40 @@ CONFIRM_TIMEOUT = 180        # 确认等待上限(超时明确告知, 不再静�
 KEEP_TOOL_MSGS = 8           # 上下文裁剪: 保留最近 N 条 tool 消息全文
 PRUNE_THRESHOLD = 80_000     # 消息总字符数超过才触发裁剪
 
-_READ_FILE_DENY = (
-    "k3s.yaml", "/opt/yatterra/.env", "db.conf", "/etc/shadow",
-    "/etc/rancher/", "id_rsa", "id_ed25519", ".ssh/", ".pem", ".key",
-    "/opt/yatterra/llm.conf",
+_READ_FILE_DENY_STATIC = (
+    "k3s.yaml", "db.conf", "/etc/shadow", "/etc/rancher/", "id_rsa",
+    "id_ed25519", ".ssh/", ".pem", ".key",
 )
+
+
+def _platform_roots():
+    try:
+        roots = siteconf.platform_roots()
+        if isinstance(roots, (list, tuple)) and roots:
+            clean = [os.path.abspath(str(r)) for r in roots
+                     if isinstance(r, str) and r]
+            if clean:
+                return clean
+    except Exception:
+        pass
+    raw = getattr(siteconf, "ROOT", "")
+    if isinstance(raw, str) and raw:
+        return [os.path.abspath(raw)]
+    return [os.path.join(os.sep, "opt", "yatterra")]
+
+
+def _read_file_deny_entries():
+    entries = list(_READ_FILE_DENY_STATIC)
+    for root in _platform_roots():
+        entries.extend([
+            os.path.join(root, ".env"),
+            os.path.join(root, "web", ".env"),
+            os.path.join(root, "llm.conf"),
+        ])
+    return tuple(dict.fromkeys(entry.lower() for entry in entries))
+
+
+_READ_FILE_DENY = _read_file_deny_entries()
 
 # pod_bash 白名单: 命令按 shell 操作符切段后, 每段首词都必须在这里才自动放行
 _READONLY_CMDS = {
@@ -315,7 +345,7 @@ def _resolve_rel(pod, rel):
     in_shared = bool(shared_root) and target.startswith(shared_root + os.sep)
     if not (in_home or in_shared):
         return None, "安全限制: 路径越界(只允许 /home/cloud 与 /shared 内)"
-    if any(d in target.lower() for d in _READ_FILE_DENY):
+    if any(d in target.lower() for d in _read_file_deny_entries()):
         return None, "安全限制: 该路径在禁止访问列表内"
     return target, None
 

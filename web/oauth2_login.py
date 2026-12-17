@@ -1,7 +1,7 @@
 """OAuth2 login integration for ssemarket and UniSSO.
 
 Adds two external login methods to the yatterra platform:
-  1. SSE Market OAuth2  — ssemarket.cn/new/connect flow
+  1. SSE Market OAuth2  — SSE Market /new/connect flow
   2. UniSSO OAuth2      — UniSSO /authorize flow (with PKCE)
 
 Both follow the Authorization Code grant type.
@@ -24,11 +24,14 @@ log = logging.getLogger("oauth2")
 
 import siteconf
 
-_SSO_HOST = f"https://sso.{siteconf.DOMAIN}"
-_RELAY = f"https://{siteconf.PUBLIC_HOST}"
+_SSO_HOST = f"{siteconf.PUBLIC_SCHEME}://{siteconf.SSO_HOST}"
+_RELAY = siteconf.public_url()
 
 # SSE Market OAuth2  (secrets have NO default — set them in .env)
-SSEMARKET_APP_ID = os.environ.get("SSEMARKET_OAUTH_APP_ID", "yatterra")
+SSEMARKET_APP_ID = os.environ.get(
+    "SSEMARKET_OAUTH_APP_ID",
+    getattr(siteconf, "SSEMARKET_OAUTH_APP_ID", ""),
+)
 SSEMARKET_APP_SECRET = os.environ.get("SSEMARKET_OAUTH_APP_SECRET", "")
 SSEMARKET_AUTHORIZE_URL = os.environ.get(
     "SSEMARKET_OAUTH_AUTHORIZE_URL", f"{_SSO_HOST}/authorize"
@@ -39,7 +42,9 @@ SSEMARKET_TOKEN_URL = os.environ.get(
 SSEMARKET_USERINFO_URL = os.environ.get(
     "SSEMARKET_OAUTH_USERINFO_URL", f"{_RELAY}/api/auth/connect/userinfo"
 )
-SSEMARKET_SCOPE = os.environ.get("SSEMARKET_OAUTH_SCOPE", "read_basic")
+SSEMARKET_SCOPE = os.environ.get(
+    "SSEMARKET_OAUTH_SCOPE", getattr(siteconf, "SSEMARKET_OAUTH_SCOPE", "read_basic")
+)
 
 # UniSSO OAuth2  (secrets have NO default — set them in .env)
 UNISSO_CLIENT_ID = os.environ.get("UNISSO_OAUTH_CLIENT_ID", "")
@@ -49,11 +54,14 @@ UNISSO_CLIENT_SECRET = os.environ.get("UNISSO_OAUTH_CLIENT_SECRET", "")
 UNISSO_AUTHORIZE_URL = os.environ.get(
     "UNISSO_OAUTH_AUTHORIZE_URL", f"{_SSO_HOST}/authorize"
 )
+_UNISSO_INTERNAL = str(
+    getattr(siteconf, "UNISSO_INTERNAL_BASE", "http://127.0.0.1:32004")
+).rstrip("/")
 UNISSO_TOKEN_URL = os.environ.get(
-    "UNISSO_OAUTH_TOKEN_URL", "http://127.0.0.1:32004/api/oauth/token"
+    "UNISSO_OAUTH_TOKEN_URL", f"{_UNISSO_INTERNAL}/api/oauth/token"
 )
 UNISSO_USERINFO_URL = os.environ.get(
-    "UNISSO_OAUTH_USERINFO_URL", "http://127.0.0.1:32004/api/oauth/userinfo"
+    "UNISSO_OAUTH_USERINFO_URL", f"{_UNISSO_INTERNAL}/api/oauth/userinfo"
 )
 # Explicit sub-scopes (v2 whitelist) rather than the legacy `profile` alias.
 UNISSO_SCOPE = os.environ.get(
@@ -62,7 +70,8 @@ UNISSO_SCOPE = os.environ.get(
 
 # Base URL of this yatterra instance (for building redirect_uri)
 YATERRA_BASE_URL = os.environ.get(
-    "YATERRA_BASE_URL", siteconf.public_url(14000)
+    "YATERRA_BASE_URL",
+    getattr(siteconf, "PLATFORM_URL", siteconf.public_url(siteconf.PLATFORM_GUI_PORT)),
 )
 
 
@@ -150,7 +159,7 @@ def _generate_pkce() -> tuple[str, str]:
 def ssemarket_authorize_redirect(callback_path: str,
                                   intent: str = "login",
                                   bind_username: str | None = None) -> str:
-    """Build the redirect URL to ssemarket.cn/new/connect for SSE Market login.
+    """Build the redirect URL to the SSE Market /new/connect flow for login.
 
     Uses the ssemarket OAuth protocol (appid + app_id, no PKCE).
     The callback uses the ssemarket path so the user is created with

@@ -19,6 +19,7 @@ from flask import Blueprint, request, jsonify
 
 import audit
 import groups
+import siteconf
 import scan_svc
 import artex_svc
 
@@ -29,7 +30,127 @@ log = logging.getLogger(__name__)
 security_bp = Blueprint("api_security", __name__, url_prefix="/api/security")
 
 # 全量巡检较重，串行化：同一时刻只允许一个手动 L1 巡检在跑。
+# _SCAN_LOCK guards threads inside one worker; the advisory file lock below
+# serializes across gunicorn workers / processes (scheduler role runs in a
+# separate process too). Both are non-blocking: a busy lock returns 409.
 _SCAN_LOCK = threading.Lock()
+
+
+def _platform_source(path):
+    """Whether *path* lives under the configured platform root."""
+    try:
+        verdict = siteconf.is_platform_path(path)
+        if isinstance(verdict, bool):
+            return verdict
+    except Exception:
+        pass
+    try:
+        roots = siteconf.platform_roots()
+        if isinstance(roots, (list, tuple)) and roots:
+            norm = os.path.abspath(str(path))
+            return any(norm == str(r).rstrip("/") or
+                       norm.startswith(str(r).rstrip("/") + os.sep)
+                       for r in roots if isinstance(r, str) and r)
+    except Exception:
+        pass
+    root = getattr(siteconf, "ROOT", "")
+    if isinstance(root, str) and root:
+        return os.path.abspath(str(path)).startswith(
+            os.path.abspath(root).rstrip("/") + os.sep)
+    legacy = getattr(siteconf, "LEGACY_ROOT", None)
+    if not isinstance(legacy, str) or not legacy:
+        legacy = os.path.join(os.sep, "opt", "yatterra")
+    norm = os.path.abspath(str(path))
+    legacy = os.path.abspath(legacy).rstrip("/")
+    return norm == legacy or norm.startswith(legacy + os.sep)
+
+
+_SCAN_LOCK_NAME = "scan_svc"
+
+
+def _file_lock_held():
+    """Probe the shared cross-process scan lock (locks.py, falling back to fcntl)."""
+    try:
+        import locks
+        try_probe = getattr(locks, "FileLock", None)
+        if try_probe is not None:
+            probe = try_probe(_SCAN_LOCK_NAME, timeout=0)
+            if probe.acquire():
+                probe.release()
+                return False
+            return True
+    except Exception:
+        pass
+    try:
+        held = siteconf.file_lock_held("scan")
+        return held if isinstance(held, bool) else False
+    except Exception:
+        return False
+
+
+def _acquire_file_guard():
+    """Non-blocking cross-process lock; returns a handle or None if busy.
+
+    Prefers the shared ``web/locks.py`` helper (same lock name the scheduler
+    can use) and falls back to ``fcntl`` through siteconf when that optional
+    module is unavailable. Filesystem failures degrade to in-process locking
+    so the existing scan flow is never blocked by lock infrastructure.
+    """
+    try:
+        import locks
+        lock_cls = getattr(locks, "FileLock", None)
+        if lock_cls is not None:
+            try:
+                lock_obj = lock_cls(_SCAN_LOCK_NAME, timeout=0)
+                if lock_obj.acquire():
+                    return ("locks", lock_obj)
+                return None
+            except OSError:
+                log.warning("scan file lock unavailable; using in-process lock only",
+                            exc_info=True)
+                return ("none", None)
+    except Exception:
+        pass
+    try:
+        fd = siteconf.acquire_file_lock("scan", blocking=False)
+        return ("siteconf", fd)
+    except BlockingIOError:
+        return None
+    except Exception:
+        log.warning("scan file lock unavailable; using in-process lock only",
+                    exc_info=True)
+        return ("none", None)
+
+
+def _acquire_scan_guard():
+    """Acquire in-process + cross-process scan locks without blocking."""
+    if not _SCAN_LOCK.acquire(blocking=False):
+        return None
+    try:
+        file_guard = _acquire_file_guard()
+    except Exception:
+        _SCAN_LOCK.release()
+        raise
+    if file_guard is None:
+        _SCAN_LOCK.release()
+        return None
+    return {"file_guard": file_guard}
+
+
+def _release_scan_guard(guard):
+    if guard:
+        try:
+            kind, obj = guard.get("file_guard") or (None, None)
+            if kind == "locks" and obj is not None:
+                obj.release()
+            elif kind == "siteconf" and obj is not None:
+                siteconf.release_file_lock(obj)
+        except Exception:
+            pass
+    try:
+        _SCAN_LOCK.release()
+    except RuntimeError:
+        pass
 
 # 内网渗透目标：ARTEX 自身不扫，组的 web Service 端口恒为 8080（android 的
 # targetPort 6080 由 kube-proxy 映射，URL 仍是 :8080 —— 见 groups.service_yaml）。
@@ -38,13 +159,41 @@ WEB_SVC_PORT = 8080
 _TARGET_PROBE_TIMEOUT = 1.2  # 秒；判断 Pod 的 :8080 是否有服务在听
 
 
+def _attach_ai(module, items, id_key):
+    """把 security_ai_store 的评估摘要挂到列表行（ai 字段，缺失为 None）。"""
+    if not items:
+        return items
+    try:
+        import security_ai_store as ai_store
+        amap = ai_store.map_for(module, [r.get(id_key) for r in items])
+    except Exception:
+        amap = {}
+    for r in items:
+        r["ai"] = amap.get(str(r.get(id_key)))
+    return items
+
+
+def _ai_match(ai, ai_state=None, ai_verdict=None):
+    ai = ai or {}
+    st = ai.get("state") or "new"
+    if ai_state:
+        if ai_state == "unanalyzed":
+            if st != "new":
+                return False
+        elif st != ai_state:
+            return False
+    if ai_verdict and (ai.get("verdict") or "") != ai_verdict:
+        return False
+    return True
+
+
 # ── 静态巡检 ────────────────────────────────────────────────────────────────
 @security_bp.route("/overview", methods=["GET"])
 @require_auth(min_role="super")
 def scan_overview():
     """巡检总览：按等级计数 + 最近一次运行 + ARTEX 连通性。"""
     out = {"scan": scan_svc.summary(), "history": scan_svc.history(limit=10),
-           "running": _SCAN_LOCK.locked()}
+           "running": _SCAN_LOCK.locked() or _file_lock_held()}
     try:
         st = artex_svc.status()
         out["artex"] = {
@@ -61,22 +210,35 @@ def scan_overview():
 @security_bp.route("/findings", methods=["GET"])
 @require_auth(min_role="super")
 def scan_findings():
-    """静态巡检结果（分页 + 过滤）。"""
+    """静态巡检结果（分页 + 过滤；可附带/筛选 AI 评估）。"""
     try:
         limit = min(500, max(1, int(request.args.get("limit", 200))))
         offset = max(0, int(request.args.get("offset", 0)))
     except (ValueError, TypeError):
         limit, offset = 200, 0
-    return jsonify(scan_svc.list_findings(
+    kwargs = dict(
         severity=request.args.get("severity") or None,
         check=request.args.get("check") or None,
         q=request.args.get("q") or None,
         status=request.args.get("status") or None,
-        scope=request.args.get("scope") or None,
+        scope=request.args.get("scope") or request.args.get("pod") or None,
         category=request.args.get("category") or None,
         source=request.args.get("source") or None,
         confidence=request.args.get("confidence") or None,
-        limit=limit, offset=offset))
+    )
+    ai_state = (request.args.get("ai_state") or "").strip() or None
+    ai_verdict = (request.args.get("ai_verdict") or "").strip() or None
+    if not ai_state and not ai_verdict:
+        res = scan_svc.list_findings(**kwargs, limit=limit, offset=offset)
+        _attach_ai("static", res.get("items") or [], "fingerprint")
+        return jsonify(res)
+    # AI 结果在独立 SQLite 库，跨库无法 JOIN：取有界全集后过滤再分页
+    allres = scan_svc.list_findings(**kwargs, limit=5000, offset=0)
+    items = _attach_ai("static", allres.get("items") or [], "fingerprint")
+    filtered = [r for r in items
+                if _ai_match(r.get("ai"), ai_state, ai_verdict)]
+    return jsonify({"items": filtered[offset:offset + limit],
+                    "total": len(filtered), "limit": limit, "offset": offset})
 
 
 @security_bp.route("/scan", methods=["POST"])
@@ -94,19 +256,23 @@ def scan_run():
     if isinstance(body.get("kinds"), list):
         kinds = [k for k in body["kinds"] if k in scan_svc.SCANS] or None
     actor = current_username() or "unknown"
-    if not _SCAN_LOCK.acquire(blocking=False):
+    guard = _acquire_scan_guard()
+    if guard is None:
         return jsonify({"ok": False, "started": False, "error": "已有巡检在跑，请稍候"}), 409
 
     def _bg():
         try:
-            res = scan_svc.run_scan(kinds=kinds, trigger=f"manual:{actor}")
+            # The guard already holds the same cross-process scan_svc lock;
+            # calling run_scan() here would try to acquire it a second time
+            # and skip every manual scan.
+            res = scan_svc._run_scan_locked(kinds=kinds, trigger=f"manual:{actor}")
             audit.record("api_scan_run",
                          detail=f"total={res.get('total')} new={res.get('new')}",
                          actor=actor)
         except Exception:
             log.exception("manual scan failed")
         finally:
-            _SCAN_LOCK.release()
+            _release_scan_guard(guard)
 
     threading.Thread(target=_bg, name="scan-manual", daemon=True).start()
     audit.record("api_scan_start", detail=f"kinds={kinds or 'all'}", actor=actor)
@@ -171,7 +337,7 @@ def _credential_dto(row, quarantine_rows=()):
     scope_kind, group = _credential_scope(row)
     kind = str(row.get("key_type") or "private")
     path = str(row.get("file") or "")
-    source = path.startswith("/opt/yatterra/")
+    source = _platform_source(path)
     certificate = kind.startswith("certificate")
     review = source or certificate
     present = bool(row.get("present"))
@@ -204,7 +370,7 @@ def _credential_dto(row, quarantine_rows=()):
     # private keys under .ssh; public samples and platform source are not leaks.
     basename = os.path.basename(path)
     public_material = basename.endswith(".pub") or basename.endswith((".pem", ".crt", ".cer")) and not _key_file(basename)
-    source_literal = path.startswith("/opt/yatterra/")
+    source_literal = _platform_source(path)
     expected_ssh = scope_kind == "pod" and "/.ssh/" in path and not source_literal
     suspicious_location = not review and not expected_ssh
     risk = "context" if review or public_material else "expected" if expected_ssh else "review"
@@ -269,10 +435,31 @@ def credentials():
         if filters["disposition"] not in (None, *_CREDENTIAL_DISPOSITIONS):
             return jsonify({"error": "无效处置状态"}), 400
         qrows = quarantine.list_for()
-        rows = credential_exposure.list_locations(
-            **filters, limit=limit, offset=offset)
-        total = credential_exposure.count_locations(**filters)
-        items = [_credential_dto(row, qrows) for row in rows]
+        ai_state = (request.args.get("ai_state") or "").strip() or None
+        ai_verdict = (request.args.get("ai_verdict") or "").strip() or None
+        if ai_state or ai_verdict:
+            all_rows, off = [], 0
+            while off < 5000:
+                page = credential_exposure.list_locations(
+                    **filters, limit=1000, offset=off)
+                all_rows.extend(page)
+                if len(page) < 1000:
+                    break
+                off += 1000
+            all_items = _attach_ai(
+                "credential", [_credential_dto(row, qrows) for row in all_rows],
+                "location_id")
+            filtered = [it for it in all_items
+                        if _ai_match(it.get("ai"), ai_state, ai_verdict)]
+            items = filtered[offset:offset + limit]
+            total = len(filtered)
+        else:
+            rows = credential_exposure.list_locations(
+                **filters, limit=limit, offset=offset)
+            total = credential_exposure.count_locations(**filters)
+            items = _attach_ai(
+                "credential", [_credential_dto(row, qrows) for row in rows],
+                "location_id")
         summary = credential_exposure.summary_locations()
         active_ids, failed_ids = set(), set()
         for qrow in qrows:
@@ -308,6 +495,7 @@ def credential_detail(location_id):
         return jsonify({"error": "凭据位置不存在"}), 404
     qrows = quarantine.list_for()
     item = _credential_dto(row, qrows)
+    _attach_ai("credential", [item], "location_id")
     linked = []
     for qrow in qrows:
         qdto = _quarantine_dto(qrow)
@@ -766,6 +954,11 @@ def patrol_overview():
             })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    _attach_ai("pod", out, "pod")
+    ai_state = (request.args.get("ai_state") or "").strip() or None
+    ai_verdict = (request.args.get("ai_verdict") or "").strip() or None
+    if ai_state or ai_verdict:
+        out = [p for p in out if _ai_match(p.get("ai"), ai_state, ai_verdict)]
     flagged = [p for p in out if p["hygiene"]]
     out.sort(key=lambda p: -(p["home_mb"] or 0))
     return jsonify({"pods": out, "flagged": len(flagged)})

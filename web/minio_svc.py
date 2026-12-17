@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""MinIO in-cluster S3 (namespace platform-infra).
+"""MinIO in-cluster S3 (configured infra namespace).
 
-Pods access the API at http://minio.platform-infra.svc.cluster.local:9000.
-Console exposed via NodePort 30091 -> frpc -> public 24001 (needs security group).
-Root creds in /opt/yatterra/minio.conf (root 600). Bucket/key management
+Pods access the API at http://<minio-service>:9000.
+Console exposed via NodePort -> frpc -> public port (needs security group).
+Root creds in <platform root>/minio.conf (root 600). Bucket/key management
 is done in the MinIO console; the platform only deploys + wires access + shows info.
 """
 import json
@@ -19,12 +19,12 @@ import siteconf
 NS = siteconf.INFRA_NS
 IMAGE = "minio/minio:latest"
 # 数据 hostPath 在本机,必须钉在 infra 节点(与 clickhouse_svc 同款)
-INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
+INFRA_NODE = getattr(siteconf, "INFRA_NODE", "")
 CONF_FILE = siteconf.path("minio.conf")
 DATA_HOSTPATH = siteconf.MINIO_DATA_ROOT
-CONSOLE_NODEPORT = 30091
-CONSOLE_PUBLIC = 24001
-API_PORT = 9000
+CONSOLE_NODEPORT = getattr(siteconf, "MINIO_CONSOLE_NODEPORT", 30091)
+CONSOLE_PUBLIC = getattr(siteconf, "MINIO_CONSOLE_PUBLIC", 24001)
+API_PORT = getattr(siteconf, "MINIO_PORT", 9000)
 CONSOLE_PORT = 9001
 
 
@@ -73,6 +73,10 @@ def _ensure_conf():
 # --- manifest ---
 def manifest(creds):
     ak, sk = creds["access_key"], creds["secret"]
+    redis_host = getattr(siteconf, "REDIS_SERVICE", "")
+    if not isinstance(redis_host, str) or not redis_host:
+        redis_host = f"redis.{NS}.svc.cluster.local"
+    redis_port = getattr(siteconf, "REDIS_PORT", 6379)
     return f"""apiVersion: v1
 kind: Namespace
 metadata:
@@ -130,7 +134,7 @@ spec:
         - name: MINIO_NOTIFY_REDIS_ENABLE_primary
           value: "on"
         - name: MINIO_NOTIFY_REDIS_ADDRESS_primary
-          value: redis.{NS}.svc.cluster.local:6379
+          value: {redis_host}:{redis_port}
         - name: MINIO_NOTIFY_REDIS_KEY_primary
           value: yt:minio-events
         - name: MINIO_NOTIFY_REDIS_FORMAT_primary

@@ -28,15 +28,38 @@ from api import _body
 
 # Credential-card enrichment: the SPA CredentialCard expects host/port/user/password
 # (minio: access_key/secret_key), but db_svc/minio_svc store username/secret only.
-_SVC_ENDPOINTS = {
-    "mysql": ("mysql.platform-infra.svc.cluster.local", 3306),
-    "redis": ("redis.platform-infra.svc.cluster.local", 6379),
-    "qdrant": ("qdrant.platform-infra.svc.cluster.local", 6333),
-    "postgres": ("postgres.platform-infra.svc.cluster.local", 5432),
+_SVC_ENDPOINT_ATTRS = {
+    "mysql": ("MYSQL_SERVICE", "MYSQL_PORT", 3306),
+    "redis": ("REDIS_SERVICE", "REDIS_PORT", 6379),
+    "qdrant": ("QDRANT_SERVICE", "QDRANT_PORT", 6333),
+    "postgres": ("POSTGRES_SERVICE", "POSTGRES_PORT", 5432),
 }
 
+
+def _svc_endpoint(service):
+    attr, port_attr, default_port = _SVC_ENDPOINT_ATTRS.get(service, ("", "", 0))
+    host = getattr(siteconf, attr, "") if attr else ""
+    if not isinstance(host, str) or not host:
+        ns = getattr(siteconf, "INFRA_NS", "")
+        ns = ns if isinstance(ns, str) and ns else "platform-infra"
+        host = f"{service}.{ns}.svc.cluster.local"
+    try:
+        port = int(getattr(siteconf, port_attr, default_port))
+    except (TypeError, ValueError):
+        port = default_port
+    return host, port
+
+
+def _svc_endpoints():
+    return {name: _svc_endpoint(name) for name in _SVC_ENDPOINT_ATTRS}
+
+
+# Kept for backward compatibility with callers that inspect the mapping.
+_SVC_ENDPOINTS = _svc_endpoints()
+
+
 def _db_cred_card(c):
-    host, port = _SVC_ENDPOINTS.get(c.get("service"), ("", 0))
+    host, port = _svc_endpoint(c.get("service"))
     out = dict(c)
     out["host"] = host
     out["port"] = port
@@ -46,8 +69,11 @@ def _db_cred_card(c):
 
 def _minio_cred_card(k):
     out = dict(k)
-    out["host"] = "minio.platform-infra.svc.cluster.local"
-    out["port"] = 9000
+    host = getattr(siteconf, "MINIO_SERVICE", "")
+    if not isinstance(host, str) or not host:
+        host = "minio.platform-infra.svc.cluster.local"
+    out["host"] = host
+    out["port"] = getattr(siteconf, "MINIO_PORT", 9000)
     out["secret_key"] = k.get("secret", "")
     return out
 
@@ -793,7 +819,7 @@ def rename_job_stream(jid):
 # ═══════════════════════════════════════════════════════════════
 #  GET /api/pods/<name>/migrate-mode?node=xfusion
 #  POST /api/pods/<name>/migrate  — move pod to another node (LAN)
-#  body: {"node": "spark"|"wz8", "exclude_weights": true}
+#  body: {"node": "<node-name>", "exclude_weights": true}
 # ═══════════════════════════════════════════════════════════════
 @pods_bp.route("/<name>/migrate-mode", methods=["GET"])
 @api_pod("owner")

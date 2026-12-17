@@ -20,7 +20,7 @@ SSH_NODEPORT_BASE = int(os.environ.get("YATTERRA_SSH_NODEPORT_BASE", "31000"))
 WEB_NODEPORT_BASE = int(os.environ.get("YATTERRA_WEB_NODEPORT_BASE", "32000"))
 SSH_PUBLIC_BASE = siteconf.SSH_PUBLIC_BASE
 WEB_PUBLIC_BASE = siteconf.WEB_PUBLIC_BASE
-GPU_COUNT = 3
+GPU_COUNT = getattr(siteconf, "GPU_COUNT", 3)
 # Public-port pool.  index i -> ssh 22000+i / web 23000+i / nodePort 31000+i / 32000+i.
 # Freed indexes are reused (alloc_index picks the lowest gap), so a fully deleted
 # group releases its ports for the next create.
@@ -39,7 +39,8 @@ NGINX_SSL_CERT = siteconf.NGINX_SSL_CERT
 NGINX_SSL_KEY = siteconf.NGINX_SSL_KEY
 NGINX_REMOTE_HOST = siteconf.RELAY_HOST_NAME  # remote_hosts.json entry
 # 平台上开在 relay 上的内部端口(frps 侧), 供 pod 兜底页等回源到 GUI(8090)
-NGINX_OFFLINE_INNER = PLATFORM_GUI_PORT - 10000
+FRPC_INTERNAL_OFFSET = getattr(siteconf, "FRPC_INTERNAL_PORT_OFFSET", 10000)
+NGINX_OFFLINE_INNER = PLATFORM_GUI_PORT - FRPC_INTERNAL_OFFSET
 # htpasswd for basic-auth on "sensitive" web blocks (windows VM groups: the
 # noVNC console = full desktop of the guest). Written on the relay by us.
 NGINX_HTPASSWD = os.environ.get("YATTERRA_NGINX_HTPASSWD",
@@ -539,10 +540,16 @@ def _windows_deployment_yaml(g):
     # 这里显式喂上游：集群 DNS(CoreDNS) + 公共 DNS。
     _win_custom_keys = {str(k).upper() for k in (g.get("env") or {})}
     if "DNSMASQ_OPTS" not in _win_custom_keys:
-        env_lines.append(
-            '        - name: DNSMASQ_OPTS\n'
-            '          value: "--server=10.43.0.10 --server=223.5.5.5"'
-        )
+        try:
+            _dns = siteconf.dns_servers()
+        except Exception:
+            _dns = []
+        if _dns:
+            _dns_opts = " ".join("--server=" + str(srv) for srv in _dns)
+            env_lines.append(
+                '        - name: DNSMASQ_OPTS\n'
+                f'          value: {json.dumps(_dns_opts)}'
+            )
     # outbound proxy defaults (host mihomo) so the image can fetch the ISO;
     # overridable by the group's custom env below, or disabled outright with
     # YATTERRA_PROXY_MODE=off (then the Pod is opt-in via `proxy on`).
@@ -837,7 +844,7 @@ def deployment_yaml(g):
         "                operator: Exists\n"
     ) if is_gpu else ""
     # MPS pipe/log dir mounts (GPU pods only, shared with host daemon).
-    # Node-gated: a node without an MPS daemon / host CUDA tree (e.g. spark)
+    # Node-gated: a node without an MPS daemon / host CUDA tree
     # must not reference hostPaths that only exist on the MPS node.
     node = nodes.node_for(g)
     mps_mounts = ""
@@ -1250,10 +1257,10 @@ remotePort = {remote_port}
 def build_managed_block(state):
     lines = [FRPC_MARK_BEGIN]
     # platform gui
-    lines.append(frpc_segment("platform-gui", siteconf.PLATFORM_LOCAL_PORT, PLATFORM_GUI_PORT - 10000))  # HTTPS: frps internal; nginx TLS on PLATFORM_GUI_PORT
+    lines.append(frpc_segment("platform-gui", siteconf.PLATFORM_LOCAL_PORT, PLATFORM_GUI_PORT - FRPC_INTERNAL_OFFSET))  # HTTPS: frps internal; nginx TLS on PLATFORM_GUI_PORT
     for g in state["groups"].values():
         lines.append(frpc_segment(f"grp-{g['name']}-ssh", g["ssh_nodeport"], g["ssh_public"]))
-        lines.append(frpc_segment(f"grp-{g['name']}-web", g["web_nodeport"], g["web_public"] - 10000))  # HTTPS: frps internal port; nginx TLS on web_public
+        lines.append(frpc_segment(f"grp-{g['name']}-web", g["web_nodeport"], g["web_public"] - FRPC_INTERNAL_OFFSET))  # HTTPS: frps internal port; nginx TLS on web_public
     lines.append(FRPC_MARK_END)
     return "\n".join(lines)
 
@@ -1369,7 +1376,7 @@ def _nginx_cfg():
         "domain": siteconf.DOMAIN,
         "cert": NGINX_SSL_CERT,
         "key": NGINX_SSL_KEY,
-        "listen_re": r"23\d{3}|24000",
+        "listen_re": getattr(siteconf, "RELAY_LISTEN_RE", r"23\d{3}|24000"),
         "inner_off": NGINX_OFFLINE_INNER,
         "begin": NGINX_MARK_BEGIN,
         "end": NGINX_MARK_END,
@@ -1378,11 +1385,11 @@ def _nginx_cfg():
 
 def _nginx_entries(state):
     """平台 GUI 块 + 每组一块。inner = port - 10000(frp 隧道约定)。"""
-    entries = [{"port": PLATFORM_GUI_PORT, "inner": PLATFORM_GUI_PORT - 10000,
+    entries = [{"port": PLATFORM_GUI_PORT, "inner": PLATFORM_GUI_PORT - FRPC_INTERNAL_OFFSET,
                 "auth_user": None, "group": None}]
     for g in state["groups"].values():
         entries.append({
-            "port": g["web_public"], "inner": g["web_public"] - 10000,
+            "port": g["web_public"], "inner": g["web_public"] - FRPC_INTERNAL_OFFSET,
             "auth_user": g["name"] if g.get("type") in AUTH_WEB_TYPES else None,
             "group": g["name"],
         })
@@ -1393,7 +1400,7 @@ def _web_ssl_block(public_port, auth_user=None, group=None):
     """兼容壳 — 详见 relay_nginx.render_server_block。"""
     import relay_nginx
     return relay_nginx.render_server_block(
-        {"port": public_port, "inner": public_port - 10000,
+        {"port": public_port, "inner": public_port - FRPC_INTERNAL_OFFSET,
          "auth_user": auth_user, "group": group}, _nginx_cfg())
 
 
@@ -2028,7 +2035,7 @@ def _retarget_store_labels(old, new):
 
 def rename_group(old, new, progress=None):
     quarantine.assert_mutable(old)
-    """Rename a group. Ports and index stay, so the ssemarket entry does not move.
+    """Rename a group. Ports and index stay, so the public entry does not move.
 
     The directory is renamed on the node that holds it, then the state key,
     manifests, frpc proxy names and deploy list follow. A failure after the

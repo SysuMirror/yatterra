@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared database service: MySQL + Redis + Qdrant + PostgreSQL (namespace platform-infra).
+"""Shared database service: MySQL + Redis + Qdrant + PostgreSQL (configured infra namespace).
 
 One instance of each, shared across groups. Per-group credentials:
   - mysql : a dedicated database + user (password) scoped to that db only.  (real isolation)
@@ -7,14 +7,11 @@ One instance of each, shared across groups. Per-group credentials:
   - qdrant: the shared api key + a collection-name prefix convention.          (convention only)
   - postgres: a dedicated database + role (password) owned by that role.     (real isolation)
 
-Pods reach:
-  mysql  : mysql.platform-infra.svc.cluster.local:3306
-  redis  : redis.platform-infra.svc.cluster.local:6379
-  qdrant : http://qdrant.platform-infra.svc.cluster.local:6333  (gRPC :6334)
-  postgres: postgres.platform-infra.svc.cluster.local:5432
+Pods reach the configured service endpoints (see siteconf):
+  mysql / redis / qdrant / postgres on <service>.<infra-ns>.svc.cluster.local.
 
-Root creds in /opt/yatterra/db.conf (root 600). Issued per-group creds
-in /opt/yatterra/db_creds.json (root 600).
+Root creds in <platform root>/db.conf (root 600). Issued per-group creds
+in <platform root>/db_creds.json (root 600).
 """
 import json
 import os
@@ -32,7 +29,19 @@ CREDS_FILE = siteconf.path("db_creds.json")
 
 DATA_ROOT = siteconf.DB_DATA_ROOT
 # 数据 hostPath 在 infra 节点本机,必须钉住防止调度走(与 clickhouse/minio 同款)
-INFRA_NODE = os.environ.get("YATTERRA_INFRA_NODE", "wz8")
+INFRA_NODE = getattr(siteconf, "INFRA_NODE", "")
+
+
+def _svc_name(value, fallback):
+    if isinstance(value, str) and value.strip():
+        return value.strip().split(".", 1)[0] or fallback
+    return fallback
+
+
+MYSQL_SVC = _svc_name(getattr(siteconf, "MYSQL_SERVICE", ""), "mysql")
+REDIS_SVC = _svc_name(getattr(siteconf, "REDIS_SERVICE", ""), "redis")
+QDRANT_SVC = _svc_name(getattr(siteconf, "QDRANT_SERVICE", ""), "qdrant")
+POSTGRES_SVC = _svc_name(getattr(siteconf, "POSTGRES_SERVICE", ""), "postgres")
 MYSQL_IMAGE = "mysql:8.0"
 REDIS_IMAGE = "redis:7-alpine"
 QDRANT_IMAGE = "qdrant/qdrant:latest"
@@ -124,21 +133,21 @@ stringData:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: mysql
+  name: {MYSQL_SVC}
   namespace: {NS}
   labels:
-    app: mysql
+    app: {MYSQL_SVC}
 spec:
   replicas: 1
   strategy:
     type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
-      app: mysql
+      app: {MYSQL_SVC}
   template:
     metadata:
       labels:
-        app: mysql
+        app: {MYSQL_SVC}
     spec:
       nodeSelector:
         kubernetes.io/hostname: {INFRA_NODE}
@@ -190,12 +199,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: mysql
+  name: {MYSQL_SVC}
   namespace: {NS}
 spec:
   type: ClusterIP
   selector:
-    app: mysql
+    app: {MYSQL_SVC}
   ports:
   - port: 3306
     targetPort: 3306
@@ -203,21 +212,21 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: redis
+  name: {REDIS_SVC}
   namespace: {NS}
   labels:
-    app: redis
+    app: {REDIS_SVC}
 spec:
   replicas: 1
   strategy:
     type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
-      app: redis
+      app: {REDIS_SVC}
   template:
     metadata:
       labels:
-        app: redis
+        app: {REDIS_SVC}
     spec:
       nodeSelector:
         kubernetes.io/hostname: {INFRA_NODE}
@@ -264,12 +273,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: redis
+  name: {REDIS_SVC}
   namespace: {NS}
 spec:
   type: ClusterIP
   selector:
-    app: redis
+    app: {REDIS_SVC}
   ports:
   - port: 6379
     targetPort: 6379
@@ -277,21 +286,21 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: qdrant
+  name: {QDRANT_SVC}
   namespace: {NS}
   labels:
-    app: qdrant
+    app: {QDRANT_SVC}
 spec:
   replicas: 1
   strategy:
     type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
-      app: qdrant
+      app: {QDRANT_SVC}
   template:
     metadata:
       labels:
-        app: qdrant
+        app: {QDRANT_SVC}
     spec:
       nodeSelector:
         kubernetes.io/hostname: {INFRA_NODE}
@@ -339,12 +348,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: qdrant
+  name: {QDRANT_SVC}
   namespace: {NS}
 spec:
   type: ClusterIP
   selector:
-    app: qdrant
+    app: {QDRANT_SVC}
   ports:
   - name: rest
     port: 6333
@@ -356,21 +365,21 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: postgres
+  name: {POSTGRES_SVC}
   namespace: {NS}
   labels:
-    app: postgres
+    app: {POSTGRES_SVC}
 spec:
   replicas: 1
   strategy:
     type: Recreate          # hostPath data dir is single-writer
   selector:
     matchLabels:
-      app: postgres
+      app: {POSTGRES_SVC}
   template:
     metadata:
       labels:
-        app: postgres
+        app: {POSTGRES_SVC}
     spec:
       nodeSelector:
         kubernetes.io/hostname: {INFRA_NODE}
@@ -418,12 +427,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: postgres
+  name: {POSTGRES_SVC}
   namespace: {NS}
 spec:
   type: ClusterIP
   selector:
-    app: postgres
+    app: {POSTGRES_SVC}
   ports:
   - port: 5432
     targetPort: 5432
@@ -518,7 +527,7 @@ def _mysql_exec(sql, timeout=30):
     """Run a SQL statement via the mysql CLI in the mysql pod (root, password from env)."""
     # sql goes to stdin; root password is read from the pod's env, not argv
     r = subprocess.run(
-        ["kubectl", "-n", NS, "exec", "-i", "deploy/mysql", "--",
+        ["kubectl", "-n", NS, "exec", "-i", f"deploy/{MYSQL_SVC}", "--",
          "sh", "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'],
         input=sql, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
@@ -530,7 +539,7 @@ def _mysql_exec(sql, timeout=30):
 def _pg_exec(sql, timeout=30):
     """Run SQL via psql in the postgres pod (local socket, trust auth)."""
     r = subprocess.run(
-        ["kubectl", "-n", NS, "exec", "-i", "deploy/postgres", "--",
+        ["kubectl", "-n", NS, "exec", "-i", f"deploy/{POSTGRES_SVC}", "--",
          "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q"],
         input=sql, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
@@ -541,7 +550,7 @@ def _pg_exec(sql, timeout=30):
 # --- redis helpers ---
 def _redis_exec(*args, timeout=20):
     # Authenticate from the pod environment; never put the secret in argv/logs.
-    cmd = ["kubectl", "-n", NS, "exec", "-i", "deploy/redis", "--",
+    cmd = ["kubectl", "-n", NS, "exec", "-i", f"deploy/{REDIS_SVC}", "--",
            "sh", "-c", 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli "$@"',
            "redis-cli"] + list(args)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)

@@ -1,7 +1,7 @@
 """Unified AI service layer for YatTerra.
 
 Wraps llm.chat / llm.stream_chat with task-specific prompts and post-processing.
-All calls go through the active LLM provider (Qwen on platform.ssemarket.cn).
+All calls go through the active LLM provider configured in llm.conf.
 """
 import hashlib
 import json
@@ -37,6 +37,24 @@ _SYS_WEB_QA = """你是一个联网问答助手。你会收到搜索结果和用
 _SYS_VISION = """你是一个视觉理解助手。分析图片内容，回答用户关于图片的问题。
 用中文回答，详细描述你看到的内容。"""
 
+# 页面洞察专用（insight.py 调用，task="insight"）。输出直接渲染在
+# AiInsightPanel（Markdown，约 200px 高），必须简短且严格基于数据。
+# 修改后请同步 bump insight._PROMPT_REV，让缓存指纹失效并重新生成。
+_SYS_INSIGHT = """你是资深 SRE / 平台运维分析师，为控制台页面撰写即时洞察。
+规则：
+1. 只引用数据中明确给出的事实与数字；不编造指标、日志或事件，不猜测数据未覆盖的维度。
+2. 先判断整体是否正常：正常就如实说正常，不要为了凑内容制造风险。
+3. 列表只展示部分条目（如“前 N 条”“仅列”）属于展示限制，不代表数据缺失或异常，不得据此推断。
+4. 每条风险都要有数据中的具体依据（对象名或数值）；每条建议都要针对具体对象、可直接执行，禁止空泛建议。
+5. 数据不足以判断时，直接指出缺少什么信息。
+6. 不要根据名称猜测对象用途、环境或归属。
+输出格式（严格）：
+- 输出 3 条 Markdown 列表项，不要标题、开场白、复述数据或解释任务。
+- **状态**：以「正常」「注意」或「异常」开头，接一句核心结论与关键数字。
+- **风险**：最多 2 个要点，用「；」分隔，必须引用数据中的具体对象或数值；无风险写「未见明显风险」。
+- **建议**：最多 2 个要点，用「；」分隔，针对具体对象且可直接执行；无建议写「暂无」。
+- 全文不超过 200 字。"""
+
 
 def quick_chat(prompt, system="", context=None, max_tokens=4096, caller="ai_chat", user=None):
     """General-purpose chat. Returns full text."""
@@ -63,9 +81,9 @@ def stream_chat(prompt, system="", context=None, max_tokens=4096, caller="ai_cha
 
 
 def analyze_text(text, task="summarize", categories=None, extract_type=None, target=None, user=None, component="ai_analyze"):
-    """Analyze text: summarize, classify, extract, translate, explain.
+    """Analyze text: summarize, classify, extract, translate, explain, insight.
 
-    task: summarize | classify | extract | translate | explain
+    task: summarize | classify | extract | translate | explain | insight
     categories: list of category names (for classify)
     extract_type: what to extract (for extract)
     target: target language code for translate (zh, en, ja, ko)
@@ -96,6 +114,12 @@ def analyze_text(text, task="summarize", categories=None, extract_type=None, tar
         return llm.chat(
             [{"role": "user", "content": f"请解释以下内容：\n\n{text}"}],
             system=_SYS_EXPLAIN, max_tokens=4096, caller=component, user=user)
+    elif task == "insight":
+        # text 已是完整提示（页面 + 分析重点 + 数据），不要套“请总结以下内容”包装，
+        # 否则模型会把指令本身当成待摘要内容。
+        return llm.chat(
+            [{"role": "user", "content": text}],
+            system=_SYS_INSIGHT, max_tokens=1024, caller=component, user=user)
     else:
         return quick_chat(text, caller=component, user=user)
 
@@ -835,12 +859,41 @@ _TOOL_MIN_ROLE = {"shell_exec": 2, "read_file": 2, "get_configmaps": 2,
 
 # Paths read_file must never return, even for admin: cluster admin kubeconfig,
 # platform secrets, and private keys. Matched as substring on the realpath.
-_READ_FILE_DENY = (
-    "k3s.yaml", "/opt/yatterra/.env", "/opt/yatterra/web/.env", "db.conf",
-    "/etc/shadow", "/etc/rancher/", "id_rsa", "id_ed25519", ".ssh/", ".pem",
-    ".key", "/opt/yatterra/llm.conf", "authorized_keys", ".config/gh",
+_READ_FILE_DENY_STATIC = (
+    "k3s.yaml", "db.conf", "/etc/shadow", "/etc/rancher/", "id_rsa",
+    "id_ed25519", ".ssh/", ".pem", ".key", "authorized_keys", ".config/gh",
     "hosts.yml",
 )
+
+
+def _platform_roots():
+    try:
+        roots = siteconf.platform_roots()
+        if isinstance(roots, (list, tuple)) and roots:
+            clean = [os.path.abspath(str(r)) for r in roots
+                     if isinstance(r, str) and r]
+            if clean:
+                return clean
+    except Exception:
+        pass
+    raw = getattr(siteconf, "ROOT", "")
+    if isinstance(raw, str) and raw:
+        return [os.path.abspath(raw)]
+    return [os.path.join(os.sep, "opt", "yatterra")]
+
+
+def _read_file_deny_entries():
+    entries = list(_READ_FILE_DENY_STATIC)
+    for root in _platform_roots():
+        entries.extend([
+            os.path.join(root, ".env"),
+            os.path.join(root, "web", ".env"),
+            os.path.join(root, "llm.conf"),
+        ])
+    return tuple(dict.fromkeys(entry.lower() for entry in entries))
+
+
+_READ_FILE_DENY = _read_file_deny_entries()
 
 
 def _expand_perms(perms):
@@ -1292,7 +1345,7 @@ def _execute_tool_inner(name, arguments, user=None):
                 return "安全限制: 仅允许绝对路径且不含 .."
             # Sensitive-path denylist: kubeconfig, platform secrets, private keys.
             _rp = os.path.realpath(path)
-            if any(d in _rp for d in _READ_FILE_DENY):
+            if any(d in _rp.lower() for d in _read_file_deny_entries()):
                 return "安全限制: 该路径属于敏感文件,禁止读取"
             try:
                 with open(path) as f:
@@ -2028,7 +2081,7 @@ def _execute_tool_inner(name, arguments, user=None):
             if target != root and not target.startswith(root + os.sep):
                 return "安全限制: 路径越界(不允许访问 /home/cloud 之外)"
             _low = target.lower()
-            if any(d in _low for d in _READ_FILE_DENY):
+            if any(d in _low for d in _read_file_deny_entries()):
                 return "安全限制: 该文件在禁止读取列表内"
             try:
                 if os.path.isdir(target):
@@ -2386,7 +2439,7 @@ def _pod_edit_file(arguments, user):
     target = os.path.realpath(os.path.join(root, rel))
     if target != root and not target.startswith(root + os.sep):
         return "安全限制: 路径越界(不允许访问 /home/cloud 之外)"
-    if any(d in target.lower() for d in _READ_FILE_DENY):
+    if any(d in target.lower() for d in _read_file_deny_entries()):
         return "安全限制: 该文件在禁止修改列表内"
     if not os.path.isfile(target):
         return f"文件不存在: /home/cloud/{rel} (仅支持修改已有文件)"

@@ -411,10 +411,33 @@ def _query(sqlite_sql, args=()):
         return [dict(r) for r in db.execute(table_sql, args)]
 
 
+def _platform_source_clause(column):
+    """SQL predicate matching paths under the configured platform root(s)."""
+    roots = []
+    try:
+        found = siteconf.platform_roots()
+        if isinstance(found, (list, tuple)):
+            roots = [str(r) for r in found if isinstance(r, str) and r]
+    except Exception:
+        roots = []
+    if not roots:
+        for attr in ("ROOT", "LEGACY_ROOT"):
+            value = getattr(siteconf, attr, "")
+            if isinstance(value, str) and value:
+                roots.append(value)
+    if not roots:
+        roots = [os.path.join(os.sep, "opt", "yatterra")]
+    clauses = []
+    for root in roots:
+        safe = str(root or "").replace("'", "''").rstrip("/") or "/"
+        clauses.append(f"{column} LIKE '{safe}/%'")
+    return "(" + " OR ".join(clauses) + ")" if clauses else "0"
+
+
 def _risk_clause(column, risk):
     if risk not in ("expected", "review"):
         return "", []
-    source = f"{column} LIKE '/opt/yatterra/%'"
+    source = _platform_source_clause(column)
     public = f"(LOWER({column}) LIKE '%.pub' OR (LOWER({column}) LIKE '%.pem' OR LOWER({column}) LIKE '%.crt' OR LOWER({column}) LIKE '%.cer'))"
     ssh = f"({column} LIKE '%/.ssh/%')"
     condition = f"({ssh} AND {source}=0)" if risk == "expected" else \
