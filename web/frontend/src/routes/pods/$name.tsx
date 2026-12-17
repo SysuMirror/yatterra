@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect, useSyncExternalStore } from 'react'
 import { Link, useParams, useNavigate, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -35,7 +35,7 @@ import { DocHint } from '@/components/domain/DocHint'
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 import { podStatusLabel, sizeUnit } from '@/lib/format'
-import { DOMAIN, PUBLIC_HOST, PUBLIC_SCHEME, publicUrl, subdomainUrl } from '@/lib/site'
+import { getSiteConfig, subscribeSiteConfig, publicUrl, subdomainUrl, serviceEndpoint, servicePort, relayEndpoint } from '@/lib/site'
 
 const tabDefs = [
   { key: 'monitor', label: '监控', icon: <Activity size={15} /> },
@@ -347,13 +347,21 @@ function ConnectTab({ pod }: { pod?: any }) {
   const [pwVisible, setPwVisible] = useState(false)
   const [sshCfgOpen, setSshCfgOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
-  const sshCmd = pod?.ssh_public ? `ssh -p ${pod.ssh_public} cloud@${PUBLIC_HOST}` : ''
-  const webUrl = pod?.web_public ? publicUrl(pod.web_public) : ''
+  const site = useSyncExternalStore(subscribeSiteConfig, getSiteConfig, getSiteConfig)
+  const host = site.public_host
+  const scheme = site.public_scheme
+  const sshCmd = pod?.ssh_public ? `ssh -p ${pod.ssh_public} cloud@${host}` : ''
+  const webUrl = pod?.web_public ? publicUrl(pod.web_public, site) : ''
   const password = pod?.password || ''
   const podName = pod?.name || ''
   const sshConfigSnippet = pod?.ssh_public
-    ? `Host ${podName}\n    HostName ${PUBLIC_HOST}\n    Port ${pod.ssh_public}\n    User cloud`
+    ? `Host ${podName}\n    HostName ${host}\n    Port ${pod.ssh_public}\n    User cloud`
     : ''
+  const minioEndpoint = serviceEndpoint('minio', { port: servicePort('minio', 9000, site), scheme: 'http', config: site })
+  const mysqlEndpoint = serviceEndpoint('mysql', { port: servicePort('mysql', 3306, site), config: site })
+  const redisEndpoint = serviceEndpoint('redis', { port: servicePort('redis', 6379, site), config: site })
+  const qdrantEndpoint = serviceEndpoint('qdrant', { port: servicePort('qdrant', 6333, site), scheme: 'http', config: site })
+  const relayLabel = site.relay_host || site.public_host || '中继机'
 
   return (
     <div className="space-y-4">
@@ -440,7 +448,7 @@ function ConnectTab({ pod }: { pod?: any }) {
               <h4 className="text-title font-semibold mb-1">② MinIO 对象存储(S3 兼容)</h4>
               <div className="flex flex-col gap-1">
                 <span className="text-muted">端点</span>
-                <CodeChip code="http://minio.platform-infra.svc.cluster.local:9000" />
+                <CodeChip code={minioEndpoint} />
               </div>
               <p className="text-muted mt-1">向 owner 索要 access key / secret(按桶授权)。</p>
             </div>
@@ -448,23 +456,23 @@ function ConnectTab({ pod }: { pod?: any }) {
             {/* ③ 自己起服务 */}
             <div>
               <h4 className="text-title font-semibold mb-1">③ 自己起服务(绑 8080 即公网可达)</h4>
-              <p className="text-muted break-words">应用绑定 <code className="font-mono bg-surface-2 px-1 rounded-xs">0.0.0.0:8080</code>,通过 <code className="font-mono bg-surface-2 px-1 rounded-xs break-all">{webUrl || `${PUBLIC_SCHEME}://${PUBLIC_HOST}:端口`}</code> 访问。</p>
+              <p className="text-muted break-words">应用绑定 <code className="font-mono bg-surface-2 px-1 rounded-xs">0.0.0.0:8080</code>,通过 <code className="font-mono bg-surface-2 px-1 rounded-xs break-all">{webUrl || `${scheme}://${host}:端口`}</code> 访问。</p>
             </div>
 
             {/* ④ 公共数据库 */}
             <div>
               <h4 className="text-title font-semibold mb-1">④ 公共数据库(MySQL / Redis / Qdrant)</h4>
               <div className="space-y-1.5">
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">MySQL</span><CodeChip code="mysql.platform-infra.svc.cluster.local:3306" /></div>
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Redis</span><CodeChip code="redis.platform-infra.svc.cluster.local:6379" /></div>
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant</span><CodeChip code="http://qdrant.platform-infra.svc.cluster.local:6333" /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">MySQL</span><CodeChip code={mysqlEndpoint} /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Redis</span><CodeChip code={redisEndpoint} /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant</span><CodeChip code={qdrantEndpoint} /></div>
               </div>
-              <p className="text-muted mt-2 mb-1">{PUBLIC_HOST} 本机(经 frp 隧道):</p>
+              <p className="text-muted mt-2 mb-1">{relayLabel} 本机(经 frp 隧道):</p>
               <div className="space-y-1.5">
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">MySQL</span><CodeChip code="127.0.0.1:25006" /></div>
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Redis</span><CodeChip code="127.0.0.1:25079" /></div>
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant</span><CodeChip code="http://127.0.0.1:25033" /></div>
-                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant gRPC</span><CodeChip code="127.0.0.1:25034" /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">MySQL</span><CodeChip code={relayEndpoint('mysql')} /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Redis</span><CodeChip code={relayEndpoint('redis')} /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant</span><CodeChip code={relayEndpoint('qdrant', { scheme: 'http' })} /></div>
+                <div className="flex items-center gap-2"><span className="w-14 text-muted shrink-0">Qdrant gRPC</span><CodeChip code={relayEndpoint('qdrant_grpc')} /></div>
               </div>
             </div>
           </div>
@@ -602,6 +610,8 @@ function SubdomainsTab({ podName }: { podName: string }) {
   const [editId, setEditId] = useState<string | null>(null)
   const [editPrefix, setEditPrefix] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<any>(null)
+  const site = useSyncExternalStore(subscribeSiteConfig, getSiteConfig, getSiteConfig)
+  const domain = site.domain
 
   const { data, isLoading } = useQuery<any>({
     queryKey: ['pod-proxy', podName],
@@ -646,7 +656,7 @@ function SubdomainsTab({ podName }: { podName: string }) {
       </div>
       <p className="text-xs text-muted">
         填一个前缀,自动指向本 Pod 的公网端口 <code className="font-mono bg-surface-2 px-1 rounded-xs">{webPort ?? '—'}</code>,
-        访问 <code className="font-mono bg-surface-2 px-1 rounded-xs">&lt;前缀&gt;.{DOMAIN}</code> 即可。只能管理本 Pod 的前缀。
+        访问 <code className="font-mono bg-surface-2 px-1 rounded-xs">&lt;前缀&gt;.{domain}</code> 即可。只能管理本 Pod 的前缀。
       </p>
 
       {mappings.length === 0 ? (
@@ -665,14 +675,14 @@ function SubdomainsTab({ podName }: { podName: string }) {
                       className="w-40 py-1.5 font-mono"
                       autoFocus
                     />
-                    <span className="text-xs text-muted">.{DOMAIN}</span>
+                    <span className="text-xs text-muted">.{domain}</span>
                     <Button size="sm" loading={renameMut.isPending} disabled={!editPrefix.trim()} onClick={() => renameMut.mutate({ id: m.id, subdomain: editPrefix.trim() })}>保存</Button>
                     <Button variant="ghost" size="sm" onClick={() => setEditId(null)}>取消</Button>
                   </div>
                 ) : (
                   <>
-                    <a href={subdomainUrl(m.subdomain)} target="_blank" rel="noreferrer" className="text-sm font-medium hover:underline truncate block">
-                      {m.subdomain}.{DOMAIN}
+                    <a href={subdomainUrl(m.subdomain, site)} target="_blank" rel="noreferrer" className="text-sm font-medium hover:underline truncate block">
+                      {m.subdomain}.{domain}
                     </a>
                     <p className="text-xs text-muted">→ 端口 {m.port}{m.note ? ` · ${m.note}` : ''}</p>
                   </>
@@ -700,7 +710,7 @@ function SubdomainsTab({ podName }: { podName: string }) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => deleteTarget && delMut.mutate(deleteTarget.id)}
         title="删除子域名映射"
-        description={`确定删除 ${deleteTarget?.subdomain}.${DOMAIN}？删除后该子域名立即不可访问。`}
+        description={`确定删除 ${deleteTarget?.subdomain}.${domain}？删除后该子域名立即不可访问。`}
         confirmText="删除"
         loading={delMut.isPending}
       />
@@ -708,7 +718,7 @@ function SubdomainsTab({ podName }: { podName: string }) {
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="添加子域名映射">
         <div className="space-y-4">
           <div>
-            <Input label="子域名前缀" value={subdomain} onChange={(e) => setSubdomain(e.target.value)} placeholder="my-app" hint={`将映射到 my-app.${DOMAIN}`} />
+            <Input label="子域名前缀" value={subdomain} onChange={(e) => setSubdomain(e.target.value)} placeholder="my-app" hint={`将映射到 my-app.${domain}`} />
             <div className="mt-1"><AiFormHelper type="general" partial={subdomain} context="子域名前缀" onApply={setSubdomain} /></div>
           </div>
           <div>

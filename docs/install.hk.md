@@ -6,6 +6,7 @@
 
 - 配置參考：[配置參考](configuration.hk.md)
 - 裝完之後：[運維指南](operations.hk.md)
+- 最新流程與分散式入口：[操作流程](workflows.md) · [分散式控制面](distributed/README.md) · [分散式運行/回滾手冊](distributed/runbook.md)
 
 ---
 
@@ -69,15 +70,32 @@ kubectl get nodes    # 應該顯示 `platform` Ready
 
 ### 2.3 平台 systemd unit
 
+單進程 legacy 部署：複製需要嘅儲存庫 unit（unit 入面預設路徑係 `/srv/yatterra`，換根目錄要同步改 `WorkingDirectory=`/`ExecStart=`/`EnvironmentFile=`）：
+
 ```bash
-sudo cp systemd/yatterra-*.service systemd/*.timer /etc/systemd/system/
+sudo cp systemd/yatterra-web.service systemd/yatterra-fleet-sampler.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now \
-    yatterra-web yatterra-fleet-sampler \
-    yatterra-node-label-sync.timer yatterra-req-estimator
+sudo systemctl enable --now yatterra-web yatterra-fleet-sampler
 ```
 
-最小可用集係 `yatterra-web` + `yatterra-fleet-sampler`。其餘按需要加 —— 每個 unit 互相獨立，全部喺 [運維指南](operations.hk.md#背景服務) 有文檔。
+最小可用集係 `yatterra-web` + `yatterra-fleet-sampler`。其餘 unit（`yatterra-node-label-sync.timer`、`yatterra-req-estimator` 等）按需要先複製啟用 —— 每個 unit 互相獨立，全部喺 [運維指南](operations.hk.md#背景服務) 有文檔。
+
+如果想用分散式角色拓撲（`yatterra-api` / `yatterra-realtime` / `yatterra-scheduler` / `yatterra-router` + 狀態備份 timer），先準備 gitignored 嘅主機配置，再用腳本渲染安裝：
+
+```bash
+cp deploy/distributed/config.example.json deploy/distributed/config.json
+# 按實際主機改 root / python / gunicorn / nginx / kubeconfig / 端口 / rendered_dir
+sudo python3 scripts/deploy_roles.py install
+sudo python3 scripts/deploy_roles.py activate    # 停用 legacy、啟動角色並探測 /healthz
+# 回滾：sudo python3 scripts/deploy_roles.py rollback
+```
+
+控制庫初始化同即刻備份（詳見 [workflows.md](workflows.md) 同 [configuration.hk.md](configuration.hk.md)）：
+
+```bash
+sudo python3 scripts/provision_control_db.py   # 冪等建立 PostgreSQL 角色/庫並執行控制表遷移
+sudo python3 scripts/backup_state.py           # 產生狀態快照 + SHA256SUMS（或 make backup-now）
+```
 
 ### 2.4 組鏡像
 
@@ -101,8 +119,11 @@ cd image && sudo ./build.sh   # 變數見 image/README.md
 ## 3. 驗證
 
 ```bash
-# 控制面
-curl -s http://127.0.0.1:8090/health          # {"status": "ok"}
+# 控制面（legacy 睇 yatterra-web；角色拓撲睇 yatterra-api / yatterra-realtime 等）
+curl --noproxy '*' -s http://127.0.0.1:8090/health          # {"health":"ok"}
+curl --noproxy '*' -s http://127.0.0.1:8090/healthz
+curl --noproxy '*' -s http://127.0.0.1:8090/readyz
+curl --noproxy '*' -s http://127.0.0.1:8090/.well-known/yatterra
 sudo journalctl -u yatterra-web -n 50 --no-pager
 
 # 叢集
@@ -132,11 +153,13 @@ ssh cloud@<中繼機> -p 22001              # 嗰個組嘅 SSH 端點
 
 ```bash
 # 先乾跑 —— 探測部機、印出計劃，乜都唔改
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…' --check
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 --check
 
 # 入叢集
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…'
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519
 ```
+
+優先使用 SSH 密鑰 + 免密 sudo；如果真係要用密碼，只可以經 `--password-stdin` 由標準輸入傳入（絕對唔好放喺命令列參數）。`--server` 或 `YATTERRA_K3S_SERVER` 一定要係新節點去到嘅 API 地址，唔可以係回環地址。
 
 呢條命令順序做嘅嘢：
 
@@ -161,3 +184,10 @@ agent 機器上嘅要求：可以出網去平台嘅 `6443`、k3s 安裝腳本同
 | metrics 頁空白 | kube-system 入面 metrics-server 冇行 | 部署/修復 metrics-server；平台只係消費 `kubectl top` |
 
 更多見 [運維指南](operations.hk.md#faq--排障)。
+
+## 7. 相關入口同翻譯同步
+
+- 最新操作流程（角色部署/回滾、控制庫、備份、節點加入、手動窗口清單）：[workflows.md](workflows.md)
+- 分散式控制面配置同運行手冊：[distributed/README.md](distributed/README.md) · [distributed/runbook.md](distributed/runbook.md) · 配置模板 [distributed/config.example.json](../deploy/distributed/config.example.json)
+- 配置變數參考：[configuration.hk.md](configuration.hk.md)（分散式角色、控制庫、節點加入、備份、健康檢查同主機路徑變數都喺嗰頁）；運維：[operations.hk.md](operations.hk.md)
+- **翻譯同步說明**：本頁同英文版 [install.md](install.md) 對照維護；`workflows.md` 同 `distributed/*` 目前只有英文原文，以英文原版同腳本原始碼為準。更新英文文件、腳本入口或者環境變數嗰陣，請同步更新本頁同 `install.zh.md` 並喺度登記（最近同步：2026-12-18）。

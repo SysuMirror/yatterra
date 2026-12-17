@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import {
   BookOpen, Terminal, Database, Globe, Bot, Folder, Shield, Code,
@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/Badge'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { cn } from '@/lib/cn'
 import { useAuth } from '@/hooks/useAuth'
-import { DOMAIN } from '@/lib/site'
+import { getSiteConfig, subscribeSiteConfig, serviceEndpoint } from '@/lib/site'
 import LearningPath from '@/components/docs/LearningPath'
 
 /* ------------------------------------------------------------------ */
@@ -48,6 +48,19 @@ const LINK = (label: string, href: string) => <a href={href} className="text-acc
 const P = (...children: React.ReactNode[]) => <p className="text-sm text-ink-2 leading-relaxed mb-3">{children}</p>
 const H4 = (s: string) => <h4 className="text-sm font-semibold text-ink mb-2 mt-4">{s}</h4>
 const UL = (...items: React.ReactNode[]) => <ul className="list-disc list-inside text-sm text-ink-2 space-y-1 mb-3 ml-1">{items.map((i, idx) => <li key={idx}>{i}</li>)}</ul>
+
+/** Site config driven values for static doc entries (loaded lazily, generic fallback). */
+function useSiteSnapshot() {
+  return useSyncExternalStore(subscribeSiteConfig, getSiteConfig, getSiteConfig)
+}
+function SiteDomain() {
+  const site = useSiteSnapshot()
+  return <>{site.domain || 'example.com'}</>
+}
+function SiteEndpoint({ service, port, scheme }: { service: string; port?: number; scheme?: string }) {
+  const site = useSiteSnapshot()
+  return <>{serviceEndpoint(service, { port, scheme, config: site })}</>
+}
 const TB = ({ headers, rows }: { headers: string[]; rows: string[][] }) => (
   <div className="overflow-x-auto mb-3 -mx-1 px-1">
     <table className="w-full text-sm border-collapse">
@@ -83,7 +96,7 @@ const sections: DocSection[] = [
             {P('平台支持三种登录方式：')}
             {UL(
               <>用户名 + 密码 — 管理员分配的本地账号</>,
-              <>SSE Market OAuth — 通过 {DOMAIN} 账号登录</>,
+              <>SSE Market OAuth — 通过 <SiteDomain /> 账号登录</>,
               <>UniSSO OAuth — 通过统一身份认证登录</>,
               <>游客访问 — 只读权限，无需账号</>,
             )}
@@ -408,7 +421,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
         title: '子域名反代',
         content: (
           <>
-            {P(`子域名反代把 {前缀}.${DOMAIN} 映射到某个 Pod 的公网端口，外部可直接通过域名访问 Pod 内运行的 Web 服务。当前为 Pod 绑定模式：每条映射归属于一个 Pod。`)}
+            {P('子域名反代把 {前缀}.', <SiteDomain />, ' 映射到某个 Pod 的公网端口，外部可直接通过域名访问 Pod 内运行的 Web 服务。当前为 Pod 绑定模式：每条映射归属于一个 Pod。')}
             {H4('自助管理（Pod 成员即可）')}
             {UL(
               <>进入自己的 Pod 详情页，切换到「子域名」标签页</>,
@@ -416,7 +429,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
               <>已有映射可「改前缀」（重命名）而无需删除重建，端口与归属保持不变</>,
               <>可停用 / 启用、删除自己的映射</>,
               <>只能看到并管理本 Pod 的映射，看不到别人的</>,
-              <>保留前缀（ssemarket、www、cloud、sso、admin、iwiki）不可占用；前缀仅允许小写字母、数字、连字符</>,
+              <>保留前缀（由站点配置 YATTERRA_RESERVED_SUBDOMAINS 定义）不可占用；前缀仅允许小写字母、数字、连字符</>,
             )}
             {H4('管理员全局管理')}
             {UL(
@@ -424,7 +437,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
               <>未绑定到任何 Pod 的历史映射仅管理员可见和编辑</>,
               <>底层由平台通过 SSH 重写公网服务器 nginx_proxy 容器配置并自动 reload，配置校验失败会自动回滚</>,
             )}
-            {P(`格式：{前缀}.${DOMAIN} → Pod 公网端口。`)}
+            {P('格式：{前缀}.', <SiteDomain />, ' → Pod 公网端口。')}
           </>
         ),
       },
@@ -661,14 +674,14 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
     staffOnly: true,
     items: [
       {
-        title: `中继网络架构（${DOMAIN} 公网中继）`,
+        title: '中继网络架构（公网中继）',
         content: (
           <>
-            {P(`集群内各机器分布在不同内网，互相直连不通，统一通过公网服务器 ${DOMAIN} 做中继：SSH 跳板和 frp 隧道都走 ${DOMAIN} 的公网端口转发。`)}
+            {P('集群内各机器分布在不同内网，互相直连不通，统一通过公网服务器 ', <SiteDomain />, ' 做中继：SSH 跳板和 frp 隧道都走 ', <SiteDomain />, ' 的公网端口转发。')}
             {H4('要点')}
             {UL(
-              <>连接内部机器一律走 {DOMAIN} 中继（SSH 经跳板端口、frp 经公网端口），不要使用 Tailscale 的 100.x 地址——Tailscale 网络在节点间经常不通，只作为备用</>,
-              <>内网推理机（DGX）通过 {DOMAIN} 的中继端口 SSH 登录（端口见部署配置）</>,
+              <>连接内部机器一律走 <SiteDomain /> 中继（SSH 经跳板端口、frp 经公网端口），不要使用 Tailscale 的 100.x 地址——Tailscale 网络在节点间经常不通，只作为备用</>,
+              <>内网推理机（DGX）通过 <SiteDomain /> 的中继端口 SSH 登录（端口见部署配置）</>,
               <>公网服务器上有 fail2ban 和云镜防火墙（YJ-FIREWALL），两者都有 IP 白名单：换办公网络或新增出口 IP 后连不上 SSH，先检查是否被 fail2ban 封禁、再把新 IP 加入白名单</>,
             )}
             {H4('排障思路')}
@@ -680,7 +693,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
         title: '公网入口 nginx（nginx_proxy 容器）',
         content: (
           <>
-            {P(`所有 *.${DOMAIN} 公网入口由公网服务器上的 nginx_proxy 容器承担，平台相关的子域名配置写在 custom.conf 中，由平台通过 SSH 远程管理。`)}
+            {P('所有 *.', <SiteDomain />, ' 公网入口由公网服务器上的 nginx_proxy 容器承担，平台相关的子域名配置写在 custom.conf 中，由平台通过 SSH 远程管理。')}
             {H4('关键坑：sed -i 换 inode')}
             {P('如果在容器宿主机上用 sed -i 直接修改挂载进容器的配置文件，sed 会创建新文件再改名，inode 发生变化；容器内进程仍持有旧 inode 的文件句柄，看到的内容不会更新，reload 也不会生效。')}
             {H4('正确做法')}
@@ -775,7 +788,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
         title: 'MinIO 对象存储使用规范',
         content: (
           <>
-            {P('集群内 MinIO 服务端点为 http://minio.platform-infra.svc.cluster.local:9000（仅集群内可访问），Pod 内程序用这个地址连接。')}
+            {P('集群内 MinIO 服务端点为 ', <SiteEndpoint service="minio" port={9000} scheme="http" />, '（仅集群内可访问），Pod 内程序用这个地址连接。')}
             {H4('凭证规范')}
             {UL(
               <>组内一律使用桶级 access key（一个 key 只授权一个桶），由平台在存储页/凭证页发放</>,
@@ -791,7 +804,7 @@ scripts/install-node.sh --check --kind unified-memory --name newum --ssh newum.e
         title: '子域名反代与 Pod 绑定',
         content: (
           <>
-            {P(`{子域}.${DOMAIN} 由平台自动映射到对应 Pod 的公网端口。映射采用 Pod 绑定模式：每条映射归属于一个 Pod。`)}
+            {P('{子域}.', <SiteDomain />, ' 由平台自动映射到对应 Pod 的公网端口。映射采用 Pod 绑定模式：每条映射归属于一个 Pod。')}
             {H4('自助管理（成员/owner）')}
             {UL(
               <>进入自己 Pod 的详情页，在「子域名」标签页添加/删除映射，需要 owner 权限</>,

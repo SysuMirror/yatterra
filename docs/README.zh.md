@@ -4,7 +4,9 @@
 
 [English](../README.md) · [简体中文](README.zh.md) · [繁體中文（香港）](README.hk.md)
 
-> 深入指南（全部已翻译为简体中文）：[安装](install.zh.md) · [配置](configuration.zh.md) · [架构](architecture.zh.md) · [多节点与 GPU 自动化](multi-node-and-gpu.zh.md) · [运维](operations.zh.md)
+> 深入指南：[安装](install.zh.md) · [配置](configuration.zh.md) · [架构](architecture.zh.md) · [多节点与 GPU 自动化](multi-node-and-gpu.zh.md) · [运维](operations.zh.md) · [操作工作流](workflows.md) · [分布式控制面](distributed/README.md) · [分布式运行手册](distributed/runbook.md)
+>
+> **翻译同步说明**：安装、配置、架构、多节点与运维指南提供简体中文版；`workflows.md` 与 `distributed/*` 目前为英文原文，以英文版为准。更新英文文档、脚本入口或环境变量时，请同步更新对应的 `.zh.md` / `.hk.md` 并在此登记（最近同步：2026-12-18）。
 
 YatTerra 跑在轻量 K3s 集群上。每个**组**（一支学生队伍、一个实验室项目、一期工作坊学员）被开成一个隔离的 Ubuntu 24.04 Pod，拥有独立持久存储、SSH 访问、Web 入口、可选 GPU 直通和 Git 推送即部署的流水线。基于 Flask 的控制面提供管理界面、REST API、实时监控、内嵌 AI 助手，以及一组后台守护进程，负责维护节点、Pod、GPU 库存和计费 —— 几乎零人工值守。
 
@@ -114,12 +116,18 @@ cp .env.example .env && chmod 600 .env     # 填真实值 —— 见「配置」
 
 ```bash
 curl -sfL https://get.k3s.io | sh -s - --node-name <平台节点名>
-sudo cp systemd/yatterra-*.service systemd/*.timer /etc/systemd/system/   # 按需调路径
+# legacy 单进程：安装仓库自带的 unit（按需调路径）
+sudo cp systemd/yatterra-web.service systemd/yatterra-fleet-sampler.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now yatterra-web yatterra-fleet-sampler
+
+# 可选：分布式角色拓扑（api/realtime/scheduler/router + 备份 timer）
+# cp deploy/distributed/config.example.json deploy/distributed/config.json   # 按实际主机修改路径/端口
+# sudo python3 scripts/deploy_roles.py install
+# sudo python3 scripts/deploy_roles.py activate   # 停用 legacy yatterra-web 并启动新角色
 ```
 
-> `systemd/` 里的 unit 用占位路径 `/srv/yatterra`。保持这个路径，或把 `WorkingDirectory=`/`ExecStart=`/`EnvironmentFile=` 改成你的根目录。
+> `systemd/` 里的 unit 用占位路径 `/srv/yatterra`。保持这个路径，或把 `WorkingDirectory=`/`ExecStart=`/`EnvironmentFile=` 改成你的根目录。角色部署的路径与端口统一写在 gitignored 的 `deploy/distributed/config.json`（模板 `config.example.json`），详见 [workflows.md](workflows.md) 与 [distributed/README.md](distributed/README.md)。
 
 ### 2. 配置
 
@@ -139,9 +147,11 @@ CLI 会打印该组的 SSH/Web 公网端口和生成的密码。`kubectl -n clou
 
 ```bash
 sudo python3 /srv/yatterra/web/node_join.py add-node gpu-box-2 \
-    --host 10.0.0.7 --user admin --password '…' --check   # 干跑：只打印计划
-sudo python3 /srv/yatterra/web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…'
+    --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 --check   # 干跑：只打印计划
+sudo python3 /srv/yatterra/web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519
 ```
+
+> 优先使用 SSH 密钥 + 免密 sudo；如必须用密码，只能经 `--password-stdin` 从标准输入传入，不要放在命令行参数里。
 
 一条命令完成：SSH 探测（arch + GPU 数）→ `remote_hosts.json` 条目 → `nodes.json` profile → 远端安装 k3s agent（固定 `--node-name`）→ 等 Ready → 打 `yatterra/node` 标签 + `yatterra/dedicated` 污点。`--server` 旗标（默认 `https://<平台内网IP>:6443`）告诉 agent 控制面 API 在哪可达。
 
@@ -208,6 +218,13 @@ unit 副本在 [`systemd/`](../systemd/README.md)；生效副本在 `/etc/system
 | `yatterra-usage-meter` | `web/usage_meter.py` | 计费用的用量采样 |
 | `yatterra-pwa-alert-monitor` / `-queue` | `web/pwa_alerts.py` | Pod 告警 → Web Push |
 | `yatterra-module-reboot`（+timer） | `web/module_reboot.py` | NVIDIA 模块落后于已装驱动时排安全重启 |
+
+### 分布式控制面与操作工作流
+
+- 操作工作流索引（脚本、部署/回滚、备份、节点加入、手动窗口清单）：[workflows.md](workflows.md)
+- 分布式控制面与配置示例：[distributed/README.md](distributed/README.md) · [distributed/config.example.json](../deploy/distributed/config.example.json) · [分布式运行/回滚手册](distributed/runbook.md)
+- 角色拓扑由 `scripts/deploy_roles.py install|activate|rollback` 管理，默认仍是单进程 `yatterra-web`（legacy）；备份 timer 与 unit 模板由该脚本安装。
+- 控制库初始化/迁移与状态备份：`scripts/provision_control_db.py`、`scripts/backup_state.py`（含 `make control-db-provision` / `make backup-now`），变量见 [configuration.zh.md](configuration.zh.md)。
 
 ## 仓库结构
 

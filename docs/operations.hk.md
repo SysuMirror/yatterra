@@ -4,6 +4,8 @@
 
 Day-2 運維：服務、監控、備份、計費、安全、FAQ。
 
+> 入口：[操作流程](workflows.md) · [分散式控制面](distributed/README.md) · [分散式運行/回滾手冊](distributed/runbook.md) · [配置參考](configuration.hk.md)
+
 ## 背景服務
 
 unit 副本喺 [`systemd/`](../systemd/README.md)；生效副本喺
@@ -29,15 +31,22 @@ unit 副本喺 [`systemd/`](../systemd/README.md)；生效副本喺
 ## 常用操作
 
 ```bash
-# 後端改動之後
-sudo systemctl restart yatterra-web
+# 後端改動之後（legacy 單進程：鎖 USR2 平滑重載；只喺災難復原先用 systemctl restart）
+cd /srv/yatterra/web && sudo ../scripts/reload_web.sh "$(date -u +%Y%m%dT%H%M%SZ)"
+# 分散式角色拓撲先執行：重啟對應 unit（api / realtime / scheduler）
+# sudo systemctl restart yatterra-api
 sudo journalctl -u yatterra-web -n 50 --no-pager
-curl -s http://127.0.0.1:8090/health
+curl --noproxy '*' -s http://127.0.0.1:8090/health
+curl --noproxy '*' -s http://127.0.0.1:8090/healthz
+curl --noproxy '*' -s http://127.0.0.1:8090/readyz
+curl --noproxy '*' -s http://127.0.0.1:8090/.well-known/yatterra
 
-# 前端改動之後
+# 前端改動之後（類型檢查 + staging 構建/發佈）
+cd web/frontend && npx tsc --noEmit
 cd web/frontend && npm run build:stage && sudo npm run publish:spa -- --staging <output>
 
 # 單元測試
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s web/tests -q   # 或 make test
 PYTHONPATH=/srv/yatterra/web python3 -m unittest discover -s /srv/yatterra/web/tests -v
 
 # 手動調模組（永遠係咁）
@@ -46,7 +55,25 @@ set -a; . web/env.sh; set +a
 # 程式碼/manifest 改完之後重渲染某個組（由權威記錄重新產生落位、
 # GPU 注入、hostPath）
 python3 -c "import groups; groups.apply_group(groups.load_state()['groups']['NAME'])"
+
+# 分散式/備份/控制庫腳本（詳見 workflows.md）
+sudo python3 scripts/deploy_roles.py status
+sudo python3 scripts/backup_state.py           # 或 make backup-now
+sudo python3 scripts/provision_control_db.py   # 或 make control-db-provision
 ```
+
+### Web 世代平滑重載
+
+`scripts/reload_web.sh [release-id]` 只係用喺 legacy `yatterra-web` 拓撲：加宿主鎖、校驗 Gunicorn 配置/匯入、寫 release marker，只向 systemd 拉起嘅 MainPID 發 USR2，並輪詢受本地 secret 保護嘅 `/internal/readiness`。新 Gunicorn master 繼承監聽之後，舊 master/worker 繼續服務；只有預期 release 而且新舊 master/worker 狀態符合預期先 TERM 舊 master 並等佢排空。新世代失敗就終止新 master、唔發訊號畀舊世代，恢復原 release marker。`graceful_timeout=120` 限制舊請求排空。切換期間監聽唔會斷，但 Socket.IO 用戶端會重連；tmux/終端恢復保留終端狀態，記憶體入面嘅 AI run 同舊 PTY 連線唔會遷移。只喺災難復原先用 `systemctl restart`。`.readiness-secret`（0600）同 `.release` 放喺 `web/` 下面，絕對唔好公開。
+
+## 分散式控制面同角色拓撲
+
+- 預設仍然係單進程 legacy `yatterra-web`；可選角色拓撲拆成 `yatterra-api`、`yatterra-realtime`、`yatterra-scheduler` 同本地 router（`yatterra-router`，nginx，聽 `config.json` 嘅 `router.listen`，預設 `127.0.0.1:8090`；Socket.IO/WS 轉 realtime，其餘轉 api）。
+- 安裝/切換/回滾：`scripts/deploy_roles.py install` / `activate` / `rollback`（`make deploy-install|deploy-activate|deploy-rollback`），配置嚟自 gitignored 嘅 `deploy/distributed/config.json`（模板 `config.example.json`）；`status` 睇角色、legacy 同備份 timer 狀態。
+- `activate` 會停用 legacy 再啟動角色 unit 同 `yatterra-state-backup.timer`，並探測 `/healthz`；失敗會自動回滾。`rollback` 停用角色並恢復 legacy `yatterra-web`（唔會刪控制庫）。
+- 控制庫：`scripts/provision_control_db.py`（`make control-db-provision`）冪等創建 PostgreSQL 角色/資料庫、補寫 `.env` 嘅 `YATTERRA_CONTROL_DB_*`（已有密碼唔輪換），再行 `control_db.py migrate`；scheduler 經 PostgreSQL `singleton_lease` 選主（standby 唔行循環）。
+- 健康探針：`/health`（legacy，回 `{"health":"ok"}`）、`/healthz`（匿名存活）、`/readyz`（會話密鑰 + 可寫狀態目錄，未就緒回 503）、`/.well-known/yatterra`（匿名 role/version/capabilities）、`/internal/readiness`（本地 secret 保護，畀 reload 校驗）。
+- 環境變數、部署配置欄位同健康檢查細節見 [configuration.hk.md](configuration.hk.md) 同 [workflows.md](workflows.md)。
 
 ## 監控
 
@@ -73,6 +100,8 @@ python3 -c "import groups; groups.apply_group(groups.load_state()['groups']['NAM
 災備復原草圖：喺新主機上面恢復 `.env` + 狀態檔 + 資料根目錄，重裝 unit，
 `kubectl apply` `manifests/` 入面嘅每個 manifest（或者直接對恢復咗嘅
 `groups.json` 迴圈調 `groups.apply_group`）。
+
+狀態快照腳本：`scripts/backup_state.py`（`make backup-now`）產生 `yatterra-state-*.tar.gz`、外部 `.sha256` 同 `SHA256SUMS`；SQLite 用線上 backup API，包含 `.env`/`.release`/頂層狀態檔/`web/*.db`/systemd/腳本/本地 nginx/frp 配置，排除可重建嘅 `fleet_metrics.db`、`.spa-staging`、`node_modules`、`backups` 同鎖/臨時檔。目標目錄 `YATTERRA_STATE_BACKUP_DIR`（預設 `<root>/backups/state`）、保留日數 `YATTERRA_STATE_BACKUP_KEEP_DAYS`（預設 14）、主機配置開關 `YATTERRA_STATE_BACKUP_HOST_CONFIGS`（預設 `auto`）。`yatterra-state-backup.service/.timer` 模板每日 02:47 行（隨機延遲最多 10 分鐘）。恢復步驟見 [distributed/runbook.md](distributed/runbook.md)，恢復前一定要用 `sha256sum -c SHA256SUMS` 校驗。
 
 ## 計費（可選）
 
@@ -115,3 +144,54 @@ python3 -c "import groups; groups.apply_group(groups.load_state()['groups']['NAM
 **所有人嘅 fleet 取樣都停晒。** 取樣器喺資料庫度揸住 flock；崩潰運行留低嘅
 陳舊鎖會喺下一個週期清走。如果資料庫本身壞咗，停取樣器，`.backup` 讀得到
 嘅部分，刪走佢等佢重建。
+
+## 執行時 SQLite → 共享 MySQL 遷移
+
+七個執行時庫（`terminal`、`fleet`、`scan`、`pwa_alerts`、`maintenance`、`usage`、`feature`）可以用返現有 `platform-infra/mysql` 服務；預設仍然係 SQLite，只有明確切換嘅庫先行 MySQL，Redis 繼續做快取/訊息基礎設施，唔做持久關聯儲存。
+
+用 `YATTERRA_DB_BACKEND=mysql` 一次過切換，或者用 `YATTERRA_<STORE>_BACKEND=sqlite|mysql` 單獨覆蓋。`YATTERRA_MYSQL_DATABASE` 可以指定資料庫（預設平台 `yatterra` 庫）；憑證沿用現有 `db.conf`/服務發現，絕對唔好寫入 unit 或日誌。執行時表用 `rt_` 前綴。
+
+**一次只切一個庫。** 大庫先喺運行中預拷，然後停晒該庫所有寫者（包括 web 背景執行緒），先 dry-run 再 apply：
+
+```sh
+set -a; . /srv/yatterra/.env; set +a   # 換成你嘅平台根目錄
+cd /srv/yatterra/web
+python3 scripts/migrate_runtime_sqlite.py fleet
+python3 scripts/migrate_runtime_sqlite.py fleet --apply
+python3 scripts/smoke_runtime_mysql.py   # 只喺隔離庫；見腳本頭部
+```
+
+匯入器用 SQLite backup API（包括已提交 WAL 資料），喺 `/srv/yatterra/backups/runtime-sqlite` 產生 0600 備份 + SHA-256，並校驗來源主鍵。佢冪等但唔會刪目標端獨有行。切換後先重啟讀端再重啟唯一寫端，確認業務狀態後再切下一個庫；全部改完後重啟 `yatterra-web`，畀佢進程內告警/掃描/維護執行緒都重載配置。
+
+**回滾**：MySQL 未接受寫入前，恢復 SQLite backend 並重啟。MySQL 已接受寫入後唔好直接切返：先停寫，匯出/重放期間所有 insert/update/delete，校驗後再恢復；觀察窗口內保留 SQLite 備份。
+
+## 共享 MySQL 效能基線
+
+- `platform-infra/mysql` 固定 512 MiB InnoDB buffer pool（requests 512 MiB、limit 1 GiB），資料目錄係單 Pod hostPath，所以用 Recreate 發佈；配置變更走 Deployment args。
+- 超過 1 秒嘅語句會記入 `mysql.slow_log`；排查 SQL 見英文版 [operations.md](operations.md#shared-mysql-performance-baseline)，並定期輪轉該表。
+- 線上加索引用 `ALGORITHM=INPLACE, LOCK=NONE`；執行時庫 DDL 要保留對應索引，保證新庫查詢計劃一致。
+- 告警清理預設最多每小時一次（`YATTERRA_ALERT_CLEANUP_INTERVAL=3600`），同 15 秒監控循環解耦；保留期同掃描上限一齊調整。
+
+## 共享平台服務加固同容量檢視
+
+`platform-infra` 服務都係單副本、hostPath 支撐嘅 Deployment，manifest 源喺 `web/{db_svc,minio_svc,clickhouse_svc,kafka_svc}.py`；更新時保持線上 Deployment 同原始碼一致。一定要用 `Recreate`：兩個 Pod 絕對唔可以共用同一個 hostPath 資料目錄，所以重啟係有意嘅短暫中斷，逐個服務做。
+
+| 服務 | 記憶體 request | 記憶體 limit | 探針埠 |
+| --- | ---: | ---: | --- |
+| MySQL | 512Mi | 1Gi | 3306 |
+| Redis | 64Mi | 512Mi | 6379 |
+| PostgreSQL | 256Mi | 1Gi | 5432 |
+| Qdrant | 512Mi | 2Gi | 6333 |
+| MinIO | 256Mi | 2Gi | 9000 |
+| Kafka | 1Gi | 2Gi | 9092 |
+| ClickHouse | 4Gi | 6Gi | 8123 |
+
+Redis 限制 256 MiB 而且 `noeviction`：佢存登入/會話鍵，自動驅逐會踢用戶出登入；監控記憶體餘量，唔好靜靜改驅逐策略。資料庫/Kafka/ClickHouse 查詢助手由 Pod 環境讀憑證，唔會將密碼放入進程參數。
+
+`GET /api/infra/platform-capacity`（權限 `infra.host.view`）支撐儲存（`/infra/storage`）同資料庫（`/infra/databases`）頁，報告 K8s requests/limits、即時用量、各服務邏輯位元組同宿主檔案系統容量。邏輯位元組同實體磁碟用量係唔同指標；共享同一宿主掛載嘅服務只應計一次總容量；缺失指標係 `null`/unknown 而唔係 0。採集器快取 30 秒，帶每服務逾時上限同 single-flight；單個服務失敗唔會隱藏健康服務。
+
+## 翻譯同步說明
+
+- 本頁同英文版 [operations.md](operations.md) 對照維護；最近同步：2026-12-18。
+- 操作流程同分散式控制面目前只有英文原文：[workflows.md](workflows.md)、[distributed/README.md](distributed/README.md)、[distributed/runbook.md](distributed/runbook.md)，如有差異以英文版同 `scripts/`、`systemd/` 原始碼為準。
+- 更新英文文件、腳本入口或者環境變數嗰陣，請同步更新 `operations.zh.md`、`operations.hk.md` 並更新本說明。

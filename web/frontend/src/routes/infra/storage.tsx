@@ -21,7 +21,8 @@ import { api } from '@/api/client'
 import { HostStorageCapacity, CapacityNotice } from '@/components/domain/ServiceCapacity'
 import { useToastStore } from '@/stores/toast'
 import { useAuth } from '@/hooks/useAuth'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
+import { getSiteConfig, subscribeSiteConfig, serviceEndpoint, serviceHostPort, servicePort, type SiteConfig } from '@/lib/site'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { MetricCard } from '@/components/domain/MetricCard'
 import { useThemeStore } from '@/stores/theme'
@@ -70,16 +71,21 @@ function formatDate(ts: number) {
 const permLabel: Record<string, string> = { readwrite: '读写', readonly: '只读', writeonly: '只写' }
 const permVariant: Record<string, 'ok' | 'accent' | 'muted'> = { readwrite: 'ok', readonly: 'accent', writeonly: 'muted' }
 
-const CLUSTER_ENDPOINT = 'http://minio.platform-infra.svc.cluster.local:9000'
+function minioClusterEndpoint(config: SiteConfig): string {
+  return serviceEndpoint('minio', { port: servicePort('minio', 9000, config), scheme: 'http', config })
+}
 
-const PYTHON_EXAMPLE = `from minio import Minio
+function buildPythonExample(config: SiteConfig): string {
+  const endpoint = serviceHostPort('minio', servicePort('minio', 9000, config), config)
+  return `from minio import Minio
 client = Minio(
-    "minio.platform-infra.svc.cluster.local:9000",
+    "${endpoint}",
     access_key="管理员发的 AK",
     secret_key="管理员发的 SK",
     secure=False,
 )
 client.fput_object("授权的桶", "ckpt.bin", "/shared/weights/model.bin")`
+}
 
 function toEntries(d: any): FileEntry[] {
   const dirs = (d?.dirs ?? []).map((n: string) => ({ name: n, type: 'dir' as const }))
@@ -198,6 +204,9 @@ export default function InfraStorage() {
   const [deleteBucketTarget, setDeleteBucketTarget] = useState<string | null>(null)
   const [deleteKeyTarget, setDeleteKeyTarget] = useState<any | null>(null)
   const [bucketQuery, setBucketQuery] = useState('')
+  const site = useSyncExternalStore(subscribeSiteConfig, getSiteConfig, getSiteConfig)
+  const clusterEndpoint = minioClusterEndpoint(site)
+  const pythonExample = buildPythonExample(site)
 
   const { data, isLoading } = useQuery<any>({
     queryKey: ['infra-storage'],
@@ -246,7 +255,7 @@ export default function InfraStorage() {
   })
 
   const handleCopyEndpoint = async () => {
-    await navigator.clipboard.writeText(CLUSTER_ENDPOINT)
+    await navigator.clipboard.writeText(clusterEndpoint)
     setEndpointCopied(true)
     setTimeout(() => setEndpointCopied(false), 2000)
   }
@@ -302,7 +311,7 @@ export default function InfraStorage() {
       {data?.status?.deployed && (
         <SectionHeader title="Pod 内连接端点" onboardingTarget="storage-endpoint-card">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-surface-2 border-line font-mono text-xs text-ink-2 max-w-full">
-            <code className="select-all break-all min-w-0">{CLUSTER_ENDPOINT}</code>
+            <code className="select-all break-all min-w-0">{clusterEndpoint}</code>
             <button
               data-onboarding-target="storage-endpoint"
               onClick={handleCopyEndpoint}
@@ -454,7 +463,7 @@ export default function InfraStorage() {
       {data?.status?.deployed && (
         <SectionHeader title="Python 连接示例" onboardingTarget="storage-example" collapsible defaultOpen={false}>
           <pre className="p-3 rounded-md bg-[#3a3329] text-[#d9d2c8] text-xs whitespace-pre-wrap break-words font-mono leading-relaxed">
-            <code>{PYTHON_EXAMPLE}</code>
+            <code>{pythonExample}</code>
           </pre>
         </SectionHeader>
       )}

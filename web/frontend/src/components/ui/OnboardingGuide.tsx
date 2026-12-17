@@ -57,7 +57,7 @@ const guides: Record<string, Step[]> = {
     step('pod-tab-logs', '查看容器日志', '日志标签页实时流式输出容器 stdout/stderr，用于确认进程是否启动、端口是否监听。', false, undefined, undefined, 'logs'),
     step('pod-tab-app-logs', '查看应用日志', '应用日志标签页查看部署的应用输出。没有日志时先确认应用已启动且写到标准输出或 LOG_DIR。', true, undefined, undefined, 'logs'),
     step('pod-tab-creds', '申请数据库/存储凭证', '凭证页点击「应用凭证」可为 Pod 申请 MySQL、Redis、Qdrant 或 MinIO 的访问权限；MinIO 可指定桶和读写/只读/只写权限。凭证以卡片展示，可随时撤销，撤销后立即失效。', false, undefined, undefined, 'database'),
-    step('pod-tab-domains', '绑定子域名', '子域名页为 Pod 的公网端口绑定自定义前缀，访问 <前缀>.ssemarket.cn 即可打开你的应用。可改前缀、停用或删除映射。', false, undefined, undefined, 'proxy'),
+    step('pod-tab-domains', '绑定子域名', '子域名页为 Pod 的公网端口绑定自定义前缀，访问 <前缀>.<平台域名> 即可打开你的应用。可改前缀、停用或删除映射。', false, undefined, undefined, 'proxy'),
     step('pod-tab-deploys', '管理部署', '部署页管理应用部署：快速模板会立即创建并运行；自定义部署先保存配置再手动启动。', false, undefined, undefined, 'deploy'),
     step('deploy-create', '创建部署', '点击「创建部署」打开表单。仓库来源填写 repo、分支等字段；本地来源只填 deploy.sh 路径。私有仓库 Token 只填密码字段，不要写进脚本。', false, undefined, 'pod-tab-deploys', 'deploy'),
     step('deploy-script', '填写 deploy.sh', 'deploy.sh 需保持前台进程（用 exec），不要 nohup 或 &。服务模式配健康路径 /health；一次性任务退出码 0 即成功。', true, undefined, 'pod-tab-deploys', 'deploy'),

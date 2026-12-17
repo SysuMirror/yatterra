@@ -2,6 +2,10 @@
 
 Day-2 operations: services, monitoring, backups, billing, security, FAQ.
 
+> Related entry points: [Operations workflows](workflows.md) · [Distributed control plane](distributed/README.md) · [Distributed runbook](distributed/runbook.md) · [Configuration reference](configuration.md).
+>
+> Translation sync: [operations.zh.md](operations.zh.md) and [operations.hk.md](operations.hk.md) mirror this page; `workflows.md` and `distributed/*` are English-only. When changing commands, scripts or environment variables here, update both translations and their sync note.
+
 ## Background services
 
 Unit copies live in [`systemd/`](../systemd/README.md); the live copies are in
@@ -91,6 +95,19 @@ The readiness secret and release marker are local files under `web/`
 Disaster recovery sketch: restore `.env` + state files + data roots on a fresh
 host, reinstall units, `kubectl apply` of every manifest in `manifests/`
 (or just loop `groups.apply_group` over the restored `groups.json`).
+
+Automated snapshots use `scripts/backup_state.py` (`make backup-now`), which
+creates `yatterra-state-*.tar.gz` + `.sha256` + `SHA256SUMS` (SQLite via the
+online backup API; `.env`, `.release`, top-level state, `web/*.db`, systemd
+units, scripts and local nginx/frp configs included; `fleet_metrics.db`,
+`.spa-staging`, `node_modules` and lock/temp files excluded). Retention is
+controlled by `YATTERRA_STATE_BACKUP_KEEP_DAYS` (default 14), destination by
+`YATTERRA_STATE_BACKUP_DIR`, and host config inclusion by
+`YATTERRA_STATE_BACKUP_HOST_CONFIGS` (`auto` by default). The
+`yatterra-state-backup.service` / `.timer` templates run daily at 02:47 with
+up to 10 minutes of random delay and are installed by `deploy_roles.py install`
+(timer enabled by `activate`). Validate archives with `sha256sum -c SHA256SUMS`
+before restoring; full steps are in [distributed/runbook.md](distributed/runbook.md).
 
 ## Billing (optional)
 

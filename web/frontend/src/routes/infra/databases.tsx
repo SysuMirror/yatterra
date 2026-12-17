@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { motion } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Database, Plus, Trash2, Shield, Link2, Copy, Globe, Server, Terminal } from 'lucide-react'
@@ -22,80 +22,91 @@ import { api } from '@/api/client'
 import { DatabaseCapacity, CapacityNotice } from '@/components/domain/ServiceCapacity'
 import { useToastStore } from '@/stores/toast'
 import { useAuthStore } from '@/stores/auth'
-import { PUBLIC_HOST } from '@/lib/site'
+import { getSiteConfig, subscribeSiteConfig, serviceEndpoint, serviceHostPort, servicePort, relayEndpoint, type SiteConfig } from '@/lib/site'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { MetricCard } from '@/components/domain/MetricCard'
 import { useThemeStore } from '@/stores/theme'
 import { chartTooltip, axisTick, gridStroke, seriesColor } from '@/lib/chartColors'
 
-const SERVICE_PORTS: Record<string, number> = { mysql: 3306, redis: 6379, qdrant: 6333, postgres: 5432, clickhouse: 8123, kafka: 9092 }
-const NS = 'platform-infra'
+const DEFAULT_SERVICE_PORTS: Record<string, number> = { mysql: 3306, redis: 6379, qdrant: 6333, postgres: 5432, clickhouse: 8123, kafka: 9092 }
 
-// In-cluster endpoints (full k8s service DNS)
-const INCLUSTER_ENDPOINTS = [
-  { label: 'MySQL', value: `mysql.${NS}.svc.cluster.local:3306` },
-  { label: 'Redis', value: `redis.${NS}.svc.cluster.local:6379` },
-  { label: 'Qdrant', value: `http://qdrant.${NS}.svc.cluster.local:6333` },
-  { label: 'Qdrant gRPC', value: `qdrant.${NS}.svc.cluster.local:6334` },
-  { label: 'PostgreSQL', value: `postgres.${NS}.svc.cluster.local:5432` },
-  { label: 'ClickHouse', value: `http://langfuse-clickhouse.${NS}.svc.cluster.local:8123` },
-  { label: 'ClickHouse native', value: `langfuse-clickhouse.${NS}.svc.cluster.local:9000` },
-  { label: 'Kafka', value: `kafka.${NS}.svc.cluster.local:9092` },
-]
+// In-cluster endpoints (from /api/site-config; generic fallback when unavailable)
+function inClusterEndpoints(config: SiteConfig) {
+  return [
+    { label: 'MySQL', value: serviceEndpoint('mysql', { port: servicePort('mysql', 3306, config), config }) },
+    { label: 'Redis', value: serviceEndpoint('redis', { port: servicePort('redis', 6379, config), config }) },
+    { label: 'Qdrant', value: serviceEndpoint('qdrant', { port: servicePort('qdrant', 6333, config), scheme: 'http', config }) },
+    { label: 'Qdrant gRPC', value: serviceEndpoint('qdrant', { port: servicePort('qdrant_grpc', 6334, config), config }) },
+    { label: 'PostgreSQL', value: serviceEndpoint('postgres', { port: servicePort('postgres', 5432, config), config }) },
+    { label: 'ClickHouse', value: serviceEndpoint('clickhouse', { port: servicePort('clickhouse', 8123, config), scheme: 'http', config }) },
+    { label: 'ClickHouse native', value: serviceEndpoint('clickhouse', { port: servicePort('clickhouse_native', 9000, config), config }) },
+    { label: 'Kafka', value: serviceEndpoint('kafka', { port: servicePort('kafka', 9092, config), config }) },
+  ]
+}
 
-// FRP tunnel endpoints (relay host localhost)
-const FRP_ENDPOINTS = [
-  { label: 'MySQL', value: '127.0.0.1:25006' },
-  { label: 'Redis', value: '127.0.0.1:25079' },
-  { label: 'Qdrant', value: 'http://127.0.0.1:25033' },
-  { label: 'Qdrant gRPC', value: '127.0.0.1:25034' },
-  { label: 'PostgreSQL', value: '127.0.0.1:25432' },
-  { label: 'ClickHouse', value: 'http://127.0.0.1:25812' },
-  { label: 'ClickHouse native', value: '127.0.0.1:25900' },
-  { label: 'Kafka', value: '127.0.0.1:29092' },
-]
+// FRP tunnel endpoints (relay host localhost; ports come from site config)
+function frpEndpoints() {
+  return [
+    { label: 'MySQL', value: relayEndpoint('mysql') },
+    { label: 'Redis', value: relayEndpoint('redis') },
+    { label: 'Qdrant', value: relayEndpoint('qdrant', { scheme: 'http' }) },
+    { label: 'Qdrant gRPC', value: relayEndpoint('qdrant_grpc') },
+    { label: 'PostgreSQL', value: relayEndpoint('postgres') },
+    { label: 'ClickHouse', value: relayEndpoint('clickhouse_http', { scheme: 'http' }) },
+    { label: 'ClickHouse native', value: relayEndpoint('clickhouse_native') },
+    { label: 'Kafka', value: relayEndpoint('kafka') },
+  ]
+}
 
-const CONN_EXAMPLE = `# MySQL (pip install --break-system-packages pymysql)
+function buildConnExample(config: SiteConfig): string {
+  const mysqlHost = serviceHostPort('mysql', null, config)
+  const redisHost = serviceHostPort('redis', null, config)
+  const qdrantHost = serviceHostPort('qdrant', null, config)
+  const postgresHost = serviceHostPort('postgres', null, config)
+  const clickhouseHost = serviceHostPort('clickhouse', null, config)
+  const kafkaBootstrap = serviceEndpoint('kafka', { port: servicePort('kafka', 9092, config), config })
+  return `# MySQL (pip install --break-system-packages pymysql)
 import pymysql
-db = pymysql.connect(host="mysql.platform-infra.svc.cluster.local", port=3306,
+db = pymysql.connect(host="${mysqlHost}", port=${servicePort('mysql', 3306, config)},
                      user="管理员发的用户", password="管理员发的密码",
                      database="管理员发的库")
 
 # Redis (pip install --break-system-packages redis)
 import redis
-r = redis.Redis(host="redis.platform-infra.svc.cluster.local", port=6379,
+r = redis.Redis(host="${redisHost}", port=${servicePort('redis', 6379, config)},
                 username="管理员发的用户", password="管理员发的密码")
 r.set("前缀:mykey", "v")   # 键必须以 前缀: 开头
 
 # Qdrant (pip install --break-system-packages qdrant-client)
 from qdrant_client import QdrantClient
-qc = QdrantClient(host="qdrant.platform-infra.svc.cluster.local", port=6333,
+qc = QdrantClient(host="${qdrantHost}", port=${servicePort('qdrant', 6333, config)},
                   api_key="管理员发的key", https=False)
 # 集合名以 前缀_ 开头,如 前缀_docs
 
 # PostgreSQL (pip install --break-system-packages psycopg[binary])
 import psycopg
-conn = psycopg.connect(host="postgres.platform-infra.svc.cluster.local", port=5432,
+conn = psycopg.connect(host="${postgresHost}", port=${servicePort('postgres', 5432, config)},
                         user="管理员发的用户", password="管理员发的密码",
                         dbname="管理员发的库")
 
 # ClickHouse HTTP (pip install --break-system-packages clickhouse-connect)
 import clickhouse_connect
-ch = clickhouse_connect.get_client(host="langfuse-clickhouse.platform-infra.svc.cluster.local",
-                                    port=8123, username="管理员发的用户", password="管理员发的密码")
+ch = clickhouse_connect.get_client(host="${clickhouseHost}",
+                                    port=${servicePort('clickhouse', 8123, config)}, username="管理员发的用户", password="管理员发的密码")
 ch.query("SELECT 1")
 
 # Kafka (pip install --break-system-packages kafka-python)
 from kafka import KafkaProducer, KafkaConsumer
-producer = KafkaProducer(bootstrap_servers="kafka.platform-infra.svc.cluster.local:9092")
+producer = KafkaProducer(bootstrap_servers="${kafkaBootstrap}")
 producer.send("前缀_my-topic", b"hello")   # topic 名以 前缀_ 开头
 producer.flush()
-consumer = KafkaConsumer("前缀_my-topic", bootstrap_servers="kafka.platform-infra.svc.cluster.local:9092")
+consumer = KafkaConsumer("前缀_my-topic", bootstrap_servers="${kafkaBootstrap}")
 for msg in consumer:
     print(msg.value)`
+}
 
-function buildConnStr(svc: string, cred: any, conf: any): string | null {
-  const host = `${svc}:${SERVICE_PORTS[svc]}`
+function buildConnStr(svc: string, cred: any, conf: any, config: SiteConfig): string | null {
+  const host = serviceHostPort(svc, servicePort(svc, DEFAULT_SERVICE_PORTS[svc] || 0, config), config)
   if (svc === 'mysql') {
     const user = cred?.username || 'root'
     const pass = svc === 'mysql' && !cred?.secret ? conf?.mysql_root_password : cred?.secret
@@ -145,6 +156,7 @@ export default function InfraDatabases() {
   const [service, setService] = useState('')
   const [deleteCredTarget, setDeleteCredTarget] = useState<any | null>(null)
   const [dbQuery, setDbQuery] = useState('')
+  const site = useSyncExternalStore(subscribeSiteConfig, getSiteConfig, getSiteConfig)
 
   const { data, isLoading } = useQuery<any>({
     queryKey: ['infra-databases'],
@@ -233,6 +245,10 @@ export default function InfraDatabases() {
   const credsChartData = Object.entries(credsByService)
     .map(([svc, list]) => ({ label: svc, creds: list.length }))
     .sort((a, b) => b.creds - a.creds)
+  const inclusterEndpoints = inClusterEndpoints(site)
+  const frpEndpointList = frpEndpoints()
+  const connExample = buildConnExample(site)
+  const relayLabel = site.relay_host || site.public_host || '中继机'
 
   return (
     <>
@@ -317,8 +333,8 @@ export default function InfraDatabases() {
         {visibleServices.map((svc) => {
           const info = mergedData?.status?.[svc]
           const conf = mergedData?.conf
-          const port = SERVICE_PORTS[svc]
-          const connStr = buildConnStr(svc, null, conf)
+          const port = servicePort(svc, DEFAULT_SERVICE_PORTS[svc] || 0, site)
+          const connStr = buildConnStr(svc, null, conf, site)
           return (
             <Card key={svc} padding="lg">
               <div className="flex items-center gap-2 mb-2">
@@ -328,7 +344,7 @@ export default function InfraDatabases() {
                   {info.deployed ? (info.ready ? '运行中' : info.phase || '启动中') : '未部署'}
                 </Badge>}
               </div>
-              <CodeChip code={`${svc}:${port}`} className="mt-2" />
+              <CodeChip code={serviceHostPort(svc, port, site)} className="mt-2" />
               {connStr && (
                 <Button data-ux="ux-db-copy-tap" data-onboarding-target="db-copy" variant="ghost" size="sm" className="mt-2" onClick={() => copyConnStr(connStr)}>
                   <Link2 size={14} /> 复制连接串
@@ -351,7 +367,7 @@ export default function InfraDatabases() {
             </div>
             <p className="text-xs text-muted mb-3">组内连接信息，pod 经内网访问</p>
             <div className="space-y-2">
-            {INCLUSTER_ENDPOINTS.map((ep) => (
+            {inclusterEndpoints.map((ep) => (
               <div key={ep.label} className="flex items-center gap-3">
                 <span className="text-xs text-muted w-20 flex-shrink-0 font-semibold">{ep.label}</span>
                 <CodeChip code={ep.value} />
@@ -365,12 +381,12 @@ export default function InfraDatabases() {
           <div data-onboarding-target="db-frp" className="min-w-0">
             <div className="flex items-center gap-2 mb-3">
               <Server size={16} className="text-muted" />
-              <p className="text-sm font-medium">{PUBLIC_HOST} 本机端点</p>
+              <p className="text-sm font-medium">{relayLabel} 本机端点</p>
               <Badge variant="muted">frp 隧道</Badge>
             </div>
-            <p className="text-xs text-muted mb-3">仅 {PUBLIC_HOST} 上的应用可连(127.0.0.1)，公网不可达</p>
+            <p className="text-xs text-muted mb-3">仅 {relayLabel} 上的应用可连(127.0.0.1)，公网不可达</p>
             <div className="space-y-2">
-            {FRP_ENDPOINTS.map((ep) => (
+            {frpEndpointList.map((ep) => (
               <div key={ep.label} className="flex items-center gap-3">
                 <span className="text-xs text-muted w-20 flex-shrink-0 font-semibold">{ep.label}</span>
                 <CodeChip code={ep.value} />
@@ -443,7 +459,7 @@ export default function InfraDatabases() {
       {anyReady && (
         <SectionHeader title="连接示例" onboardingTarget="db-examples" meta="Python" collapsible defaultOpen={false}>
           <pre className="bg-[var(--surface-4)] text-[var(--ink)] p-3 rounded-md text-xs whitespace-pre-wrap break-words">
-            <code>{CONN_EXAMPLE}</code>
+            <code>{connExample}</code>
           </pre>
         </SectionHeader>
       )}
@@ -457,7 +473,7 @@ export default function InfraDatabases() {
             <Disclosure key={svc} title={`${svc.charAt(0).toUpperCase() + svc.slice(1)} 凭证 (${creds.length})`} defaultOpen>
               <div className="space-y-2 -mx-4 -mb-3">
                 {creds.map((c: any) => {
-                  const credConnStr = buildConnStr(svc, c, mergedData?.conf)
+                  const credConnStr = buildConnStr(svc, c, mergedData?.conf, site)
                   return (
                     <div key={c.id} className="flex items-center gap-3 p-3 rounded-md hover:bg-surface-2">
                       <Shield size={14} className="text-muted" />
