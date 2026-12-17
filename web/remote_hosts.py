@@ -25,8 +25,9 @@ _CONF = siteconf.path("remote_hosts.json")
 
 # --------------------------------------------------------------------------- #
 # remote collector — stdlib only, runs on the remote host, prints JSON
-# argv[1] = base64(sudo_password), argv[2] = base64(json(vllm_cfg)),
-# argv[3] = base64(json(mounts))
+# argv[1] = base64(probe script), argv[2] = base64(json(vllm_cfg)),
+# argv[3] = base64(json(mounts)); sudo password (legacy hosts only) arrives on
+# stdin so it never appears in local or remote argv.
 # --------------------------------------------------------------------------- #
 _COLLECT = r'''
 import base64, json, os, re, socket, subprocess, sys, urllib.request
@@ -37,13 +38,13 @@ def D(i):
     except Exception:
         return ""
 
-sudo_pw = D(2)
+sudo_pw = sys.stdin.read().strip()
 try:
-    vllm = json.loads(D(3) or "{}")
+    vllm = json.loads(D(2) or "{}")
 except Exception:
     vllm = {}
 try:
-    mounts = json.loads(D(4) or "[]")
+    mounts = json.loads(D(3) or "[]")
 except Exception:
     mounts = ["/"]
 
@@ -211,9 +212,12 @@ else:
     vh["container"] = vllm.get("container", "")
     # container state via sudo docker
     cname = vllm.get("container", "")
-    if cname and sudo_pw:
+    if cname:
         try:
-            cmd = "echo %s | sudo -S -p '' docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' %s 2>/dev/null" % (__import__("shlex").quote(sudo_pw), __import__("shlex").quote(cname))
+            if sudo_pw:
+                cmd = "echo %s | sudo -S -p '' docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' %s 2>/dev/null" % (__import__("shlex").quote(sudo_pw), __import__("shlex").quote(cname))
+            else:
+                cmd = "sudo -n docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' %s 2>/dev/null" % __import__("shlex").quote(cname)
             o, e, rc = sh(cmd, 8)
             if rc == 0 and o.strip():
                 parts = o.strip().split()
@@ -247,7 +251,6 @@ def collect(cfg, timeout=20):
     """
     try:
         script_b64 = _b64(_COLLECT)
-        sudo_b64 = _b64(cfg.get("sudo_password", ""))
         vllm_b64 = _b64(json.dumps(cfg.get("vllm", {})))
         try:
             import fleet_monitor
@@ -255,14 +258,17 @@ def collect(cfg, timeout=20):
         except Exception:
             mounts = cfg.get("mounts") or ["/"]
         mounts_b64 = _b64(json.dumps(mounts))
+        import shlex
         remote_cmd = (
             'python3 -c "import base64,sys;'
             "exec(base64.b64decode(sys.argv[1]).decode())"
-            f'" {script_b64} {sudo_b64} {vllm_b64} {mounts_b64}'
+            '" %s %s %s' % (
+                shlex.quote(script_b64),
+                shlex.quote(vllm_b64), shlex.quote(mounts_b64))
         )
         cmd = _ssh_argv(cfg, remote_cmd)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           env=_ssh_env(cfg))
+                           input=cfg.get("sudo_password", ""), env=_ssh_env(cfg))
         if r.returncode != 0:
             return {"error": (r.stderr or "ssh failed").strip()[:500]}
         return json.loads(r.stdout)
@@ -273,13 +279,18 @@ def collect(cfg, timeout=20):
 
 
 def all_hosts():
-    """Collect from all configured remote hosts. Returns list of {name,desc,data}."""
-    hosts = []
-    for cfg in load():
-        entry = {"name": cfg.get("name", "?"), "desc": cfg.get("desc", ""),
-                 "host": cfg.get("host", ""), "data": collect(cfg)}
-        hosts.append(entry)
-    return hosts
+    """Collect from all configured remote hosts concurrently, preserving order."""
+    from concurrent.futures import ThreadPoolExecutor
+    configs = load()
+    if not configs:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(configs))) as pool:
+        results = list(pool.map(collect, configs))
+    return [
+        {"name": cfg.get("name", "?"), "desc": cfg.get("desc", ""),
+         "host": cfg.get("host", ""), "data": data}
+        for cfg, data in zip(configs, results)
+    ]
 
 
 def _find(name):
@@ -292,7 +303,8 @@ def _find(name):
 
 def _ssh_env(cfg):
     env = os.environ.copy()
-    if not cfg.get("identity_file") and cfg.get("password"):
+    ident = cfg.get("identity_file")
+    if not (ident and os.path.exists(ident)) and cfg.get("password"):
         env["SSHPASS"] = str(cfg.get("password", ""))
     return env
 

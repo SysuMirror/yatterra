@@ -98,12 +98,22 @@ def _ensure_conf():
         "qdrant_api_key": fc.get("qdrant_api_key") or secrets.token_urlsafe(24),
         "postgres_password": fc.get("postgres_password") or secrets.token_urlsafe(18),
     }
-    with open(CONF_FILE, "w") as f:
-        json.dump(c, f)
+    import tempfile
+    os.makedirs(os.path.dirname(CONF_FILE) or ".", exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".db-conf-", suffix=".tmp",
+                               dir=os.path.dirname(CONF_FILE) or ".")
     try:
-        os.chmod(CONF_FILE, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w") as f:
+            json.dump(c, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CONF_FILE)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     return c
 
 
