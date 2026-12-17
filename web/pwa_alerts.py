@@ -12,6 +12,7 @@ import groups
 import lifecycle
 import runtime_db
 import siteconf
+import locks
 
 log = logging.getLogger(__name__)
 DB_PATH = os.environ.get("YATTERRA_PWA_ALERT_DB",
@@ -919,11 +920,15 @@ def monitor_once():
 
 
 def monitor():
-    init_db()
-    while True:
-        try: monitor_once()
-        except Exception: log.exception("monitor iteration failed")
-        time.sleep(POLL_SECONDS)
+    with locks.try_lock("pwa_alerts_monitor") as acquired:
+        if not acquired:
+            log.warning("pwa_alerts monitor already running elsewhere; exiting")
+            return
+        init_db()
+        while True:
+            try: monitor_once()
+            except Exception: log.exception("monitor iteration failed")
+            time.sleep(POLL_SECONDS)
 
 
 def webhook_event_key(repo, branch, payload):
@@ -982,11 +987,15 @@ def process_webhook_queue_once(limit=20):
 
 
 def queue_worker():
-    init_db()
-    while True:
-        try: process_webhook_queue_once()
-        except Exception: log.exception("webhook queue iteration failed")
-        time.sleep(1)
+    with locks.try_lock("pwa_alerts_queue") as acquired:
+        if not acquired:
+            log.warning("pwa_alerts queue worker already running elsewhere; exiting")
+            return
+        init_db()
+        while True:
+            try: process_webhook_queue_once()
+            except Exception: log.exception("webhook queue iteration failed")
+            time.sleep(1)
 
 
 if __name__ == "__main__":

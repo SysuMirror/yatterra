@@ -1,35 +1,47 @@
 """Audit logging module.
 
-Records JSON-line audit entries to /opt/yatterra/audit.log with
-automatic rotation when the file exceeds 5 MB. All I/O is wrapped so that
-no exception ever escapes; failures are silently swallowed on write and
-yield an empty list on read.
+Records JSON-line audit entries to ``<state root>/audit.log`` with automatic,
+multi-process-safe rotation.  Writes go through :mod:`logutil`, which holds a
+cross-process ``flock`` across rotate+reopen+append so concurrent gunicorn
+workers cannot race on rename or write into a rotated inode.
+
+Rotation size/backups default to the unified ``logutil`` configuration
+(``YATTERRA_LOG_MAX_BYTES`` / ``YATTERRA_LOG_BACKUPS``) with optional
+``YATTERRA_AUDIT_LOG_MAX_BYTES`` / ``YATTERRA_AUDIT_LOG_BACKUPS`` overrides.
+All I/O is wrapped so that no exception ever escapes; failures are silently
+swallowed on write and yield an empty list on read.
 """
 
 import json
 import os
 from collections import deque
 
+import logutil
 import siteconf
 
 AUDIT_FILE = siteconf.path("audit.log")
-_MAX_BYTES = 5 * 1024 * 1024  # 5 MB rotation threshold
+
+
+def _env_int(name, default, minimum=0):
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+_MAX_BYTES = _env_int("YATTERRA_AUDIT_LOG_MAX_BYTES", logutil.DEFAULT_MAX_BYTES, 1)
+_BACKUPS = _env_int("YATTERRA_AUDIT_LOG_BACKUPS", logutil.DEFAULT_BACKUPS, 0)
 
 
 def _rotate_if_needed(path):
-    """Rename path to path + '.1' when it exceeds the size limit.
+    """Rotate ``path`` under lock when it exceeds the size limit.
 
+    Kept for callers/tests that exercised the old helper; normal writes go
+    through :func:`logutil.write`, which performs rotate+append atomically.
     Any error is silently ignored.
     """
     try:
-        if os.path.exists(path) and os.path.getsize(path) >= _MAX_BYTES:
-            rotated = path + ".1"
-            try:
-                if os.path.exists(rotated):
-                    os.remove(rotated)
-            except Exception:
-                pass
-            os.rename(path, rotated)
+        logutil.rotate_if_needed(path, max_bytes=_MAX_BYTES, backups=_BACKUPS)
     except Exception:
         pass
 
@@ -51,6 +63,14 @@ def resolve_operator():
         return "system"
 
 
+def _write_line(line):
+    """Append one JSON line with locking/rotation. Never raises."""
+    try:
+        logutil.write(AUDIT_FILE, line, max_bytes=_MAX_BYTES, backups=_BACKUPS)
+    except Exception:
+        pass
+
+
 def record(action, detail="", actor=None, module=None):
     """Append one audit entry as a JSON line.
 
@@ -69,7 +89,7 @@ def record(action, detail="", actor=None, module=None):
     With neither, the actor is auto-resolved from the Flask context and
     falls back to "system".
 
-    Creates the file (mode 644) if missing. Rotates to .1 past 5 MB.
+    Rotation + append are serialized across processes via ``logutil``.
     Never raises; all I/O errors are silently caught.
     """
     try:
@@ -89,20 +109,7 @@ def record(action, detail="", actor=None, module=None):
             "actor": actor,
         }
         line = json.dumps(entry, ensure_ascii=False)
-
-        _rotate_if_needed(AUDIT_FILE)
-
-        # Create with mode 644 if it does not exist.
-        if not os.path.exists(AUDIT_FILE):
-            fd = os.open(
-                AUDIT_FILE,
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                0o644,
-            )
-            os.close(fd)
-
-        with open(AUDIT_FILE, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        _write_line(line + "\n")
     except Exception:
         pass
 

@@ -56,16 +56,41 @@ PRESSURE_FILE = os.environ.get(
     "YATTERRA_ALERT_PRESSURE_FILE",
     os.path.join(siteconf.PRESSURE_DIR, "pressure.json"))
 
-# Root daemons whose silence must not go unnoticed. Only *existing* units are
-# alerted on: `systemctl is-active` on an unknown unit also returns non-zero, so
-# an unknown/unsupported answer is treated as "can't tell" and skipped.
-WATCHED_UNITS = tuple(
-    u.strip() for u in os.environ.get(
-        "YATTERRA_ALERT_UNITS",
-        "yatterra-web,sse-pressure-writer,sse-priority-kill,gpu-scheduler,"
-        "yatterra-fleet-sampler,yatterra-pwa-alert-monitor,yatterra-req-estimator,"
-        "yatterra-usage-meter,yatterra-feat-loop",
-    ).split(",") if u.strip())
+# Root daemons whose silence must not go unnoticed.
+#
+# Role-separated deployments run yatterra-{api,realtime,scheduler,router}
+# instead of the legacy yatterra-web unit, and billing/maintenance are their own
+# units.  The default list includes those role units; discovery at check time
+# also filters role units down to the ones actually enabled/active so a legacy
+# host does not alert on absent units, and a role host does not alert on the
+# intentionally stopped yatterra-web.  ``YATTERRA_WATCHED_UNITS`` (comma list)
+# overrides discovery entirely; the older ``YATTERRA_ALERT_UNITS`` is accepted
+# as an alias.
+STATIC_DAEMON_UNITS = (
+    "sse-pressure-writer", "sse-priority-kill", "gpu-scheduler",
+    "yatterra-fleet-sampler", "yatterra-pwa-alert-monitor",
+    "yatterra-req-estimator", "yatterra-usage-meter", "yatterra-feat-loop",
+)
+ROLE_DAEMON_UNITS = (
+    "yatterra-api", "yatterra-realtime", "yatterra-scheduler",
+    "yatterra-router", "yatterra-billing-settle", "yatterra-maintenance",
+)
+# yatterra-web stays in the configurable default list for legacy installs; the
+# discovery filter in discover_units() only includes it when actually
+# active/failed/enabled, so a role-separated host never gets false hourly
+# alerts for the intentionally stopped legacy unit.
+DEFAULT_WATCHED_UNITS = ROLE_DAEMON_UNITS + STATIC_DAEMON_UNITS + ("yatterra-web",)
+
+
+def _configured_watched_units():
+    raw = (os.environ.get("YATTERRA_WATCHED_UNITS")
+           or os.environ.get("YATTERRA_ALERT_UNITS") or "").strip()
+    if not raw:
+        return None
+    return tuple(dict.fromkeys(u.strip() for u in raw.split(",") if u.strip()))
+
+
+WATCHED_UNITS = _configured_watched_units() or DEFAULT_WATCHED_UNITS
 
 ALERT_URL = "/infra/host"
 
@@ -257,19 +282,101 @@ def check_fleet():
     return fired
 
 
-def _unit_active(unit):
-    """True/False for a known unit, None when it cannot be determined."""
+_LAST_UNIT_STATE = {}
+_ACTIVE_WORDS = ("active", "activating", "reloading", "refreshing")
+_ENABLED_WORDS = ("enabled", "enabled-runtime", "static", "indirect",
+                  "alias", "linked", "linked-runtime")
+
+
+def _unit_state(unit):
+    """Classify a unit as active / inactive / failed / not-found / unknown.
+
+    ``systemctl is-active`` returns rc=4 (and prints ``inactive``) for a unit
+    that does not exist, whereas a known stopped unit returns rc=3.  The old
+    boolean helper collapsed both into False, producing hourly false alerts
+    for every optional unit that was simply not installed.
+    """
     try:
         r = subprocess.run(["systemctl", "is-active", unit],
                            capture_output=True, text=True, timeout=5)
     except Exception:
-        return None
+        return "unknown"
     out = (r.stdout or "").strip()
-    if out in ("active", "activating", "reloading"):
-        return True
-    if out in ("inactive", "failed", "deactivating"):
+    word = out.splitlines()[-1].strip() if out else ""
+    rc = getattr(r, "returncode", 0)
+    if word in _ACTIVE_WORDS:
+        return "active"
+    if word == "failed":
+        return "failed"
+    if word in ("inactive", "deactivating"):
+        return "not-found" if rc == 4 else "inactive"
+    if word == "not-found":
+        return "not-found"
+    if word in ("", "unknown"):
+        return "unknown"
+    if rc == 4:
+        return "not-found"
+    return "unknown"
+
+
+def _unit_enabled(unit):
+    """True when systemd knows the unit and it is enabled/static."""
+    try:
+        r = subprocess.run(["systemctl", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
         return False
-    return None  # unknown unit / no systemd: don't guess
+    out = (r.stdout or "").strip()
+    word = out.splitlines()[-1].strip() if out else ""
+    return bool(getattr(r, "returncode", 1) == 0 and word in _ENABLED_WORDS)
+
+
+def _unit_active(unit):
+    """True/False for a known unit, None when it cannot be determined.
+
+    ``not-found``/``unknown`` return None so missing/optional units are skipped
+    instead of being misreported as down.  The exact classification is cached
+    for check_daemons.
+    """
+    state = _unit_state(unit)
+    _LAST_UNIT_STATE[unit] = (state, time.monotonic())
+    if state == "active":
+        return True
+    if state in ("inactive", "failed"):
+        return False
+    return None  # not-found / unknown / no systemd: don't guess
+
+
+def discover_units():
+    """Build the watch list from the currently enabled/active role units.
+
+    Non-role daemons are always included (missing ones are skipped later via
+    ``not-found``); role units and legacy yatterra-web are included only when
+    they are active, failed, or enabled.  This keeps legacy hosts from watching
+    absent role units and role hosts from alerting on the stopped yatterra-web.
+    """
+    units = list(STATIC_DAEMON_UNITS)
+    for unit in ROLE_DAEMON_UNITS:
+        state = _unit_state(unit)
+        if state in ("active", "failed") or _unit_enabled(unit):
+            units.append(unit)
+    web_state = _unit_state("yatterra-web")
+    if web_state in ("active", "failed") or _unit_enabled("yatterra-web"):
+        units.append("yatterra-web")
+    return tuple(dict.fromkeys(units))
+
+
+discover_watched_units = discover_units
+
+
+def _watched_units():
+    """Resolve the effective unit list: env override > module override > discover."""
+    configured = _configured_watched_units()
+    if configured is not None:
+        return configured
+    if WATCHED_UNITS != DEFAULT_WATCHED_UNITS:
+        return tuple(WATCHED_UNITS)
+    return discover_units()
 
 
 def check_daemons():
@@ -282,9 +389,15 @@ def check_daemons():
     daemon every Pod's degradation logic depends on).
     """
     fired = 0
-    for unit in WATCHED_UNITS:
+    for unit in _watched_units():
         state = _unit_active(unit)
         if state is False:
+            cached = _LAST_UNIT_STATE.get(unit)
+            # A real systemctl answer of not-found is not "down"; never alert
+            # hourly on a unit that is simply not installed on this host.
+            if cached and cached[0] == "not-found" and time.monotonic() - cached[1] < 2.0:
+                log.debug("host_alerts: skipping missing unit %s", unit)
+                continue
             fired += bool(_fire(
                 "daemon-down", unit,
                 f"服务 {unit} 已停止",

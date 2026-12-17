@@ -31,6 +31,7 @@ import siteconf
 import runtime_db
 import credential_exposure
 import redaction
+import locks
 
 log = logging.getLogger(__name__)
 
@@ -1266,6 +1267,17 @@ def _auto_resolve(all_f):
 
 def run_scan(kinds=None, trigger="manual"):
     """跑一遍 L1 静态巡检：写 run + 新增 finding，返回摘要。"""
+    # Single-writer guard across the scheduler thread, manual API requests and
+    # any other role process: a second concurrent full scan is skipped instead
+    # of doubling filesystem traversal / DB writes.
+    with locks.try_lock("scan_svc") as acquired:
+        if not acquired:
+            log.info("scan_svc: another scan is running; skipping trigger=%s", trigger)
+            return {"ok": False, "skipped": True, "error": "scan already running"}
+        return _run_scan_locked(kinds=kinds, trigger=trigger)
+
+
+def _run_scan_locked(kinds=None, trigger="manual"):
     init_db()
     kinds = [k for k in (kinds or list(SCANS.keys())) if SCANS.get(k)]
     t0 = time.time()
@@ -1467,6 +1479,14 @@ def list_findings(severity=None, check=None, q=None, status=None, scope=None,
         f"WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC LIMIT ? OFFSET ?",
         args + [int(limit), int(offset)])
     return {"items": rows, "total": total}
+
+
+def get_finding(fingerprint):
+    """按指纹取单条静态巡检结果；不存在返回 None。"""
+    init_db()
+    rows = _read("SELECT * FROM %s WHERE fingerprint=?" % _table("finding"),
+                 (str(fingerprint or ""),))
+    return rows[0] if rows else None
 
 
 def scope_summary():

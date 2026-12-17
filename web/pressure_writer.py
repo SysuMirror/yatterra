@@ -141,6 +141,7 @@ import subprocess
 import time
 
 import siteconf
+import locks
 
 OUT_DIR = siteconf.PRESSURE_DIR
 OUT_FILE = os.path.join(OUT_DIR, "pressure.json")
@@ -863,12 +864,17 @@ def _push_pressure_alert(metric):
 def main():
     import sys
     once = "--once" in sys.argv[1:]
-    if once:
-        write_once()
-        return
-    while True:
-        write_once()
-        time.sleep(POLL_S)
+    with locks.try_lock("pressure_writer") as acquired:
+        if not acquired:
+            print("pressure_writer: another instance is running; skipping",
+                  file=sys.stderr)
+            return
+        if once:
+            write_once()
+            return
+        while True:
+            write_once()
+            time.sleep(POLL_S)
 
 
 if __name__ == "__main__":

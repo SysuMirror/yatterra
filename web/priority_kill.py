@@ -63,6 +63,7 @@ import deploys      # noqa: E402
 import scheduler    # noqa: E402
 import groups       # noqa: E402
 import logutil      # noqa: E402
+import locks        # noqa: E402
 import nodes        # noqa: E402
 
 POLL_S = float(os.environ.get("PRIORITY_KILL_POLL_S", "5"))
@@ -766,17 +767,21 @@ def main():
     import sys
     dry = "--once" in sys.argv[1:] or "--dry" in sys.argv[1:]
     once = "--once" in sys.argv[1:]
-    log(f"priority_kill start (poll={POLL_S}s high={THRESH_HIGH} "
-        f"crit={THRESH_CRIT} recover_low={RECOVER_LOW} recover_s={RECOVER_S}"
-        f"{' DRY' if dry else ''})")
-    while True:
-        try:
-            cycle(dry)
-        except Exception as e:
-            log(f"loop error: {e!r}\n{traceback.format_exc()}")
-        if once:
-            break
-        time.sleep(POLL_S)
+    with locks.try_lock("priority_kill") as acquired:
+        if not acquired:
+            log("priority_kill already running elsewhere; exiting")
+            return
+        log(f"priority_kill start (poll={POLL_S}s high={THRESH_HIGH} "
+            f"crit={THRESH_CRIT} recover_low={RECOVER_LOW} recover_s={RECOVER_S}"
+            f"{' DRY' if dry else ''})")
+        while True:
+            try:
+                cycle(dry)
+            except Exception as e:
+                log(f"loop error: {e!r}\n{traceback.format_exc()}")
+            if once:
+                break
+            time.sleep(POLL_S)
 
 
 if __name__ == "__main__":

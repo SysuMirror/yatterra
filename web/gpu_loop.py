@@ -29,6 +29,7 @@ import scheduler
 import logutil
 import contract
 import defer_queue
+import locks
 
 POLL_S = 5
 LOG = siteconf.path("gpu_loop.log")
@@ -173,21 +174,25 @@ def handle_mps_rebalance(node):
 
 
 def main():
-    log(f"gpu_loop start (poll={POLL_S}s, threshold={scheduler.PRESSURE_SM_THRESHOLD}%, "
-        f"sustained={scheduler.PRESSURE_SUSTAINED_S}s, mps_bands={scheduler.MPS_BANDS})")
-    while True:
-        try:
-            for node in _scan_nodes():
-                handle_pressure(node)
-                handle_mps_rebalance(node)
-                handle_queued(node)
+    with locks.try_lock("gpu_loop") as acquired:
+        if not acquired:
+            log("gpu_loop already running elsewhere; exiting")
+            return
+        log(f"gpu_loop start (poll={POLL_S}s, threshold={scheduler.PRESSURE_SM_THRESHOLD}%, "
+            f"sustained={scheduler.PRESSURE_SUSTAINED_S}s, mps_bands={scheduler.MPS_BANDS})")
+        while True:
             try:
-                defer_queue.reconcile()   # P1-c: close queue items gone from alloc
+                for node in _scan_nodes():
+                    handle_pressure(node)
+                    handle_mps_rebalance(node)
+                    handle_queued(node)
+                try:
+                    defer_queue.reconcile()   # P1-c: close queue items gone from alloc
+                except Exception as e:
+                    log(f"reconcile error: {e!r}")
             except Exception as e:
-                log(f"reconcile error: {e!r}")
-        except Exception as e:
-            log(f"loop error: {e!r}\n{traceback.format_exc()}")
-        time.sleep(POLL_S)
+                log(f"loop error: {e!r}\n{traceback.format_exc()}")
+            time.sleep(POLL_S)
 
 
 if __name__ == "__main__":

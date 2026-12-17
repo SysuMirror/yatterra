@@ -27,6 +27,8 @@ import time
 
 import fleet_monitor
 import nodes
+import locks
+import logutil
 
 LOG_PATH = os.environ.get('YATTERRA_NODE_LABEL_LOG',
                           '/opt/yatterra/node_label_sync.log')
@@ -103,6 +105,14 @@ def _desired_labels(fleet_name, inv):
 
 def tick():
     """一轮同步。返回变更的节点数。"""
+    with locks.try_lock("node_label_sync") as acquired:
+        if not acquired:
+            log.info('node_label_sync: 另一个实例正在运行,跳过本轮')
+            return 0
+        return _tick_locked()
+
+
+def _tick_locked():
     k8s = _k8s_nodes()
     if not k8s:
         log.warning('kubectl 节点列表不可用,跳过本轮')
@@ -179,17 +189,32 @@ def _sync_profiles(inv):
     return len(updates)
 
 
+class _LogutilHandler(logging.Handler):
+    """Write records through logutil so timer runs rotate safely across procs."""
+
+    def emit(self, record):
+        try:
+            logutil.write(LOG_PATH, self.format(record) + '\n')
+        except Exception:
+            pass
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--once', action='store_true', help='只跑一轮')
     parser.add_argument('--interval', type=int, default=300)
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s %(levelname)s %(message)s',
-        handlers=[logging.FileHandler(LOG_PATH),
-                  logging.StreamHandler(sys.stdout)])
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        root_logger.setLevel(logging.INFO)
+        fmt = logging.Formatter('%(asctime)s %(levelname)s %(message)s')
+        file_handler = _LogutilHandler()
+        file_handler.setFormatter(fmt)
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(fmt)
+        root_logger.addHandler(file_handler)
+        root_logger.addHandler(stream_handler)
     while True:
         started = time.monotonic()
         try:

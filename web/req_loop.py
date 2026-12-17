@@ -34,6 +34,7 @@ import groups
 import req_estimate
 import logutil
 import forecast
+import locks
 
 POLL_S = 60
 LOG = siteconf.path("req_loop.log")
@@ -348,27 +349,31 @@ def reconcile(name, g, sample, now):
 
 
 def main():
-    log(f"req_loop start (poll={POLL_S}s, drift={DRIFT_PCT}%, cooldown={COOLDOWN_S}s, "
-        f"min_samples={MIN_SAMPLES}, deadband={int(CPU_DEADBAND*1000)}m/"
-        f"{int(MEM_DEADBAND_GI*1024)}Mi) — in-place /resize, no restart")
-    while True:
-        try:
-            now = time.time()
-            forecast.tick(now)   # P1-b: publish timeline.json (throttled; never raises)
-            state = groups.load_state()
-            gmap = state.get("groups", {}) or {}
-            usage = sample_usage()
-            storage_usage = sample_storage_usage(gmap)
-            for name, g in gmap.items():
-                try:
-                    cpu_mem = usage.get(name, (0.0, 0.0))
-                    sample = (*cpu_mem, storage_usage.get(name, 0.0))
-                    reconcile(name, g, sample, now)
-                except Exception as ex:
-                    log(f"per-group error {name}: {ex!r}")
-        except Exception as ex:
-            log(f"loop error: {ex!r}\n{traceback.format_exc()}")
-        time.sleep(POLL_S)
+    with locks.try_lock("req_loop") as acquired:
+        if not acquired:
+            log("req_loop already running elsewhere; exiting")
+            return
+        log(f"req_loop start (poll={POLL_S}s, drift={DRIFT_PCT}%, cooldown={COOLDOWN_S}s, "
+            f"min_samples={MIN_SAMPLES}, deadband={int(CPU_DEADBAND*1000)}m/"
+            f"{int(MEM_DEADBAND_GI*1024)}Mi) — in-place /resize, no restart")
+        while True:
+            try:
+                now = time.time()
+                forecast.tick(now)   # P1-b: publish timeline.json (throttled; never raises)
+                state = groups.load_state()
+                gmap = state.get("groups", {}) or {}
+                usage = sample_usage()
+                storage_usage = sample_storage_usage(gmap)
+                for name, g in gmap.items():
+                    try:
+                        cpu_mem = usage.get(name, (0.0, 0.0))
+                        sample = (*cpu_mem, storage_usage.get(name, 0.0))
+                        reconcile(name, g, sample, now)
+                    except Exception as ex:
+                        log(f"per-group error {name}: {ex!r}")
+            except Exception as ex:
+                log(f"loop error: {ex!r}\n{traceback.format_exc()}")
+            time.sleep(POLL_S)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ runs dry on its own allocation, independently of every other pod.
 """
 import argparse
 import fcntl
+import json
 import os
 import signal
 import sys
@@ -54,6 +55,15 @@ LOG = siteconf.path("billing_settle.log")
 _BELOW_ZERO = {}
 BELOW_ZERO_RUNS = 3
 
+# Durable suspend state.  ``_BELOW_ZERO`` keeps its historical {group: count}
+# shape; pending retries live separately.  Both are persisted atomically to a
+# JSON state file under the state root (env overrides + test-only globals).
+_SUSPEND_PENDING = {}
+STATE_FILE = None   # optional explicit path override (tests)
+STATE_PATH = None   # alias for older callers
+_STATE_LOADED_PATH = None
+_STATE_LOCK = threading.Lock()
+
 # 余额不足提醒的「重新武装」窗口: 同一 (组, 档位) 每 COOLDOWN_S 最多提醒一次。
 # 事件键带窗口号, 所以充值后再次欠费会在新窗口重新提醒(旧的是一次性、永不再报)。
 LOW_COOLDOWN_S = int(os.environ.get("YATTERRA_BILLING_LOW_COOLDOWN", "21600"))
@@ -61,6 +71,136 @@ LOW_COOLDOWN_S = int(os.environ.get("YATTERRA_BILLING_LOW_COOLDOWN", "21600"))
 
 def log(msg):
     logutil.write(LOG, f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+
+
+def _state_path():
+    for override in (STATE_FILE, STATE_PATH):
+        if isinstance(override, (str, os.PathLike)) and str(override).strip():
+            return str(override)
+    for name in ("YATTERRA_BILLING_STATE", "YATTERRA_BILLING_SETTLE_STATE",
+                 "YATTERRA_BILLING_STATE_FILE"):
+        val = os.environ.get(name)
+        if val and val.strip():
+            return val.strip()
+    try:
+        path = siteconf.path("billing_settle_state.json")
+    except Exception:
+        return ""
+    if isinstance(path, (str, os.PathLike)) and str(path).strip():
+        return str(path)
+    return ""
+
+
+def _normalize_pending(rec):
+    if not isinstance(rec, dict):
+        return None
+    try:
+        attempts = int(rec.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    try:
+        since = float(rec.get("since") or 0)
+    except (TypeError, ValueError):
+        since = 0.0
+    try:
+        updated = float(rec.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        updated = 0.0
+    return {
+        "attempts": max(0, attempts),
+        "last_error": str(rec.get("last_error") or "")[:300],
+        "since": since,
+        "updated_at": updated,
+        "stage": str(rec.get("stage") or "stop"),
+    }
+
+
+def _ensure_state_loaded():
+    """Load below-zero counters and pending suspend retries once per path.
+
+    Missing/corrupt state is fatal-free (starts empty); the daemon lock remains
+    the only writer in production, and the file is replaced atomically.
+    """
+    global _STATE_LOADED_PATH
+    path = _state_path()
+    if not path:
+        return
+    with _STATE_LOCK:
+        if _STATE_LOADED_PATH == path:
+            return
+        _STATE_LOADED_PATH = path
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    below = data.get("below_zero")
+    if isinstance(below, dict):
+        for group, value in below.items():
+            if isinstance(value, dict):
+                value = value.get("count", value.get("runs", 0))
+            try:
+                count = int(value)
+            except (TypeError, ValueError):
+                continue
+            if count > 0 and group not in _BELOW_ZERO:
+                _BELOW_ZERO[group] = count
+    pending = data.get("suspend_pending")
+    if isinstance(pending, dict):
+        for group, rec in pending.items():
+            norm = _normalize_pending(rec)
+            if norm is not None and group not in _SUSPEND_PENDING:
+                _SUSPEND_PENDING[group] = norm
+
+
+def _save_state():
+    """Atomically persist counters/pending retries; never raises."""
+    path = _state_path()
+    if not path:
+        return
+    payload = {
+        "version": 1,
+        "updated_at": round(time.time(), 3),
+        "below_zero": {str(g): int(c) for g, c in _BELOW_ZERO.items()
+                       if int(c) > 0},
+        "suspend_pending": {str(g): dict(rec)
+                            for g, rec in _SUSPEND_PENDING.items()},
+    }
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _record_pending(group, stage, error="", increment=False, now=None):
+    ts = time.time() if now is None else now
+    rec = _SUSPEND_PENDING.get(group)
+    if rec is None:
+        rec = {"attempts": 0, "last_error": "", "since": ts,
+               "updated_at": ts, "stage": stage or "stop"}
+        _SUSPEND_PENDING[group] = rec
+    if increment:
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+    if stage:
+        rec["stage"] = stage
+    if error is not None:
+        rec["last_error"] = str(error)[:300]
+    rec["updated_at"] = ts
+    return rec
 
 
 def _auto_suspend_enabled():
@@ -180,6 +320,7 @@ def enforce(accounts=None):
     if not _arrears_limits_resources():
         return {"warned": [], "suspended": [], "skipped": True}
 
+    _ensure_state_loaded()
     internal = groups.internal_groups()
     # An account row can outlive its group (deleted / renamed pod).  Such rows
     # carry a zero balance forever and used to be re-warned every window, so the
@@ -190,7 +331,8 @@ def enforce(accounts=None):
         known = set(groups.load_state().get("groups", {}).keys()) or None
     except Exception:
         known = None
-    out = {"warned": [], "suspended": []}
+    out = {"warned": [], "suspended": [], "suspend_pending": [],
+           "suspend_retried": []}
     rows = accounts if accounts is not None else billing_store.list_accounts()
     auto = _auto_suspend_enabled()
     for acct in rows:
@@ -202,6 +344,8 @@ def enforce(accounts=None):
         if g in internal:
             continue          # 内部组不提醒、不停机
         if acct.get("status") == billing_store.STATUS_CLOSED:
+            _BELOW_ZERO.pop(g, None)
+            _SUSPEND_PENDING.pop(g, None)
             continue
         balance = int(acct.get("balance_cents") or 0)
         ratio = billing_store.balance_ratio(acct)
@@ -209,19 +353,98 @@ def enforce(accounts=None):
             _BELOW_ZERO[g] = _BELOW_ZERO.get(g, 0) + 1
         else:
             _BELOW_ZERO.pop(g, None)
+            # Paid/top-up cancels any pending "stop after suspend" retry.
+            _SUSPEND_PENDING.pop(g, None)
         if balance <= 0:
             _notify_low(g, balance, ratio, severe=True)
             out["warned"].append(g)
-            if auto and _BELOW_ZERO.get(g, 0) >= BELOW_ZERO_RUNS \
-                    and acct.get("status") == billing_store.STATUS_ACTIVE:
-                billing_store.set_account(g, status=billing_store.STATUS_SUSPENDED)
+            status = acct.get("status")
+            pending = _SUSPEND_PENDING.get(g)
+            if auto and pending is not None:
+                # Resume a previously failed suspend/stop attempt.  Only retry
+                # when the account is still suspended (or still active because
+                # the status write itself failed).
+                if status == billing_store.STATUS_ACTIVE:
+                    try:
+                        billing_store.set_account(g, status=billing_store.STATUS_SUSPENDED)
+                    except Exception as exc:
+                        _record_pending(g, "suspend",
+                                        f"{type(exc).__name__}: {exc}",
+                                        increment=True)
+                        log(f"auto-suspend {g} retry failed: {type(exc).__name__}: {exc}")
+                        out["suspend_pending"].append(g)
+                        continue
+                    out["suspended"].append(g)
+                    log(f"auto-suspend {g} balance={balance} (retry)")
+                if status in (billing_store.STATUS_ACTIVE, billing_store.STATUS_SUSPENDED):
+                    if _attempt_pending_stop(g, out, retried=True):
+                        log(f"auto-stop {g} retry succeeded")
+                    else:
+                        out["suspend_pending"].append(g)
+                        log(f"auto-stop {g} retry failed: "
+                            f"{(_SUSPEND_PENDING.get(g) or {}).get('last_error', '')}")
+            elif auto and _BELOW_ZERO.get(g, 0) >= BELOW_ZERO_RUNS \
+                    and status == billing_store.STATUS_ACTIVE:
+                try:
+                    billing_store.set_account(g, status=billing_store.STATUS_SUSPENDED)
+                except Exception as exc:
+                    _record_pending(g, "suspend",
+                                    f"{type(exc).__name__}: {exc}",
+                                    increment=True)
+                    log(f"auto-suspend {g} failed: {type(exc).__name__}: {exc}")
+                    out["suspend_pending"].append(g)
+                    continue
                 out["suspended"].append(g)
                 log(f"auto-suspend {g} balance={balance}")
-                _stop_pod(g)
+                _record_pending(g, "stop", "", increment=False)
+                if not _attempt_pending_stop(g, out, retried=False):
+                    out["suspend_pending"].append(g)
+                    log(f"auto-stop {g} failed: "
+                        f"{(_SUSPEND_PENDING.get(g) or {}).get('last_error', '')}")
         elif ratio is not None and ratio < float(acct.get("warn_ratio") or 0.2):
             _notify_low(g, balance, ratio, severe=False)
             out["warned"].append(g)
+    _save_state()
     return out
+
+
+def _attempt_pending_stop(group, out, retried=False):
+    """Try scaling the suspended group to 0 and update persisted retry state."""
+    rec = _SUSPEND_PENDING.get(group)
+    if rec is None:
+        rec = _record_pending(group, "stop", "", increment=False)
+    rec["attempts"] = int(rec.get("attempts") or 0) + 1
+    rec["stage"] = "stop"
+    rec["updated_at"] = time.time()
+    ok, err = _stop_pod_result(group)
+    if ok:
+        _SUSPEND_PENDING.pop(group, None)
+        if retried:
+            out.setdefault("suspend_retried", []).append(group)
+            if group not in out.setdefault("suspended", []):
+                out["suspended"].append(group)
+        return True
+    rec["last_error"] = str(err or "stop failed")[:300]
+    rec["updated_at"] = time.time()
+    return False
+
+
+def _stop_pod_result(group):
+    """Scale a suspended group to 0.  Returns (ok, error_text)."""
+    try:
+        import lifecycle
+        res = lifecycle.stop_group(group)
+        if isinstance(res, dict) and res.get("ok"):
+            log(f"auto-stop {group} (suspended, scaled to 0)")
+            return True, ""
+        err = (res.get("error") or res.get("msg")) if isinstance(res, dict) else "unexpected stop result"
+        err = str(err or "stop failed")
+        log(f"auto-stop {group} failed: {err}")
+        return False, err
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        log(f"auto-stop {group} failed: {err}")
+        return False, err
 
 
 def _stop_pod(group):
@@ -232,15 +455,8 @@ def _stop_pod(group):
     which makes the fallback page's「资源已冻结」branch unreachable.  Best-effort:
     any failure is logged and never breaks settlement.
     """
-    try:
-        import lifecycle
-        res = lifecycle.stop_group(group)
-        if res.get("ok"):
-            log(f"auto-stop {group} (suspended, scaled to 0)")
-        else:
-            log(f"auto-stop {group} failed: {res.get('error') or res.get('msg')}")
-    except Exception as exc:
-        log(f"auto-stop {group} failed: {type(exc).__name__}: {exc}")
+    ok, _err = _stop_pod_result(group)
+    return ok
 
 
 def _notify_low(group, balance, ratio, severe):
@@ -348,6 +564,9 @@ def main():
             if args.once:
                 break
             stop.wait(max(5, args.interval - (time.monotonic() - started)))
+
+
+_ensure_state_loaded()
 
 
 if __name__ == "__main__":

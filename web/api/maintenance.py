@@ -81,6 +81,15 @@ def _incident(iid):
     incident = store().get_incident(iid)
     if not incident:
         return None, (jsonify({"error": "incident not found"}), 404)
+    # A crash can leave executing/verifying rows behind without the daemon
+    # having run recover() yet.  Once the lease has clearly gone stale, recover
+    # that single row lazily so retry/resolve are not permanently blocked.
+    if incident.get("status") in ("executing", "verifying") and not _busy(incident):
+        try:
+            if store().recover_incident(iid):
+                incident = store().get_incident(iid) or incident
+        except Exception:
+            pass
     return incident, None
 
 
@@ -89,8 +98,30 @@ def invalid_request(error):
     return jsonify({"error": str(error)}), 400
 
 
-def _busy(incident):
-    return incident.get("status") in ("executing", "verifying")
+_BUSY_STALE_S = max(30.0, float(os.environ.get("YATTERRA_MAINTENANCE_BUSY_STALE_S", "1800")))
+
+
+def _busy(incident, now=None):
+    """True while an executing/verifying incident is certainly still working.
+
+    Status alone used to block forever after a crash.  A live future lease is
+    authoritative; without one, a fresh ``updated_at`` keeps the busy guard,
+    while an expired lease + stale row is treated as recoverable.
+    """
+    if incident.get("status") not in ("executing", "verifying"):
+        return False
+    current = time.time() if now is None else now
+    try:
+        lease_until = float(incident.get("lease_until") or 0)
+    except (TypeError, ValueError):
+        lease_until = 0.0
+    if lease_until > current:
+        return True
+    try:
+        updated_at = float(incident.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        updated_at = 0.0
+    return bool(updated_at and current - updated_at <= _BUSY_STALE_S)
 
 
 def _blocked(incident):

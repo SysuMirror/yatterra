@@ -400,16 +400,64 @@ CREATE TABLE IF NOT EXISTS maintenance_control (
                   (incident_id, run_id, kind, _json(data), actor, now()))
 
     @staticmethod
+    def _recover_incidents(c, only_id=None):
+        """Convert interrupted executing/verifying incidents to retryable states.
+
+        The pre-crash lease (``lease_until``) and prior status/version are
+        preserved in an ``incident_recovered`` event so the lease audit trail
+        survives; the row itself becomes ``failed`` (execution interrupted,
+        side effects need reconciliation) or ``open`` (verification interrupted)
+        so retry/resolve can proceed instead of being stuck behind ``_busy``.
+        """
+        sql = ("SELECT id,status,lease_until,version FROM maintenance_incidents "
+               "WHERE status IN ('executing','verifying')")
+        args = ()
+        if only_id is not None:
+            sql += " AND id=?"
+            args = (only_id,)
+        rows = c.execute(sql + " ORDER BY id", args).fetchall()
+        recovered = []
+        ts = now()
+        for row in rows:
+            iid = row["id"]
+            previous = row["status"]
+            lease = float(row["lease_until"] or 0)
+            version = int(row["version"] or 0)
+            new_status = "failed" if previous == "executing" else "open"
+            cur = c.execute(
+                "UPDATE maintenance_incidents SET status=?,lease_until=0,updated_at=?,"
+                "version=version+1 WHERE id=? AND status=?",
+                (new_status, ts, iid, previous))
+            if cur.rowcount != 1:
+                continue
+            MaintenanceStore._event(
+                c, "incident_recovered",
+                {"previous_status": previous, "status": new_status,
+                 "lease_until": lease, "previous_version": version,
+                 "reason": "process interrupted; effects require reconciliation"},
+                incident_id=iid, actor="recovery")
+            recovered.append({"id": iid, "previous_status": previous,
+                              "status": new_status, "lease_until": lease,
+                              "previous_version": version})
+        return recovered
+
+    @staticmethod
     def _recover(c):
         """Mark unfinished work interrupted; never replay its effects."""
         c.execute("""UPDATE maintenance_runs SET status='interrupted',
  error='process interrupted; effects require reconciliation',
  updated_at=?, finished_at=? WHERE status='running'""", (now(), now()))
-        c.execute("UPDATE maintenance_incidents SET lease_until=0,updated_at=? WHERE status='executing'", (now(),))
+        return MaintenanceStore._recover_incidents(c)
 
     def recover(self):
         with self.tx() as c:
-            self._recover(c)
+            return self._recover(c)
+
+    def recover_incident(self, iid):
+        """Recover one stale executing/verifying incident (idempotent)."""
+        with self.tx() as c:
+            rows = self._recover_incidents(c, only_id=iid)
+        return rows[0] if rows else None
 
     # -- observations / incidents -------------------------------------------------
     def ingest(self, *, source, source_key, fingerprint, category, resource,

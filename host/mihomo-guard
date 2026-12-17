@@ -32,6 +32,7 @@ Env knobs (all optional):
 Exit code is always 0 (timer-friendly); problems are reported in the log.
 """
 import argparse
+import fcntl
 import json
 import os
 import shlex
@@ -60,6 +61,10 @@ UPDATE_COOLDOWN = int(os.environ.get("MIHOMO_GUARD_UPDATE_COOLDOWN", "1800"))
 MIN_ALIVE = float(os.environ.get("MIHOMO_GUARD_MIN_ALIVE", "0.3"))
 LOG = os.environ.get("MIHOMO_GUARD_LOG") or os.path.join(CONF_DIR, "guard.log")
 STATE = os.environ.get("MIHOMO_GUARD_STATE") or os.path.join(CONF_DIR, "guard.state")
+# Single-instance lock lives in the state/config dir (never the source tree).
+LOCK = os.environ.get("MIHOMO_GUARD_LOCK") or (
+    os.path.join(os.environ["YATTERRA_LOCK_DIR"], "mihomo-guard.lock")
+    if os.environ.get("YATTERRA_LOCK_DIR") else os.path.join(CONF_DIR, "mihomo-guard.lock"))
 
 # Proxy node types that are groups/decisions, not selectable real nodes.
 GROUP_TYPES = {"Selector", "URLTest", "Fallback", "LoadBalance",
@@ -239,6 +244,50 @@ def run(dry_run=False):
     log("exhausted candidates, proxy still unhealthy")
 
 
+def _acquire_guard_lock():
+    """Non-blocking flock so timer + manual invocations never overlap.
+
+    Returns ``(fd_or_none, busy)``.  A lock-file IO error is logged and the
+    caller proceeds without a lock (timer must still do its job on odd hosts).
+    """
+    try:
+        os.makedirs(os.path.dirname(LOCK) or ".", exist_ok=True)
+        fd = open(LOCK, "a+", encoding="utf-8")
+    except OSError as e:
+        log("guard lock unavailable (%r); running without lock" % (e,))
+        return None, False
+    try:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fd.close()
+        return None, True
+    except OSError as e:
+        fd.close()
+        log("guard lock error (%r); running without lock" % (e,))
+        return None, False
+    try:
+        fd.seek(0)
+        fd.truncate()
+        fd.write("%d\n" % os.getpid())
+        fd.flush()
+    except OSError:
+        pass
+    return fd, False
+
+
+def _release_guard_lock(fd):
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fd.close()
+    except OSError:
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="mihomo proxy health guard")
     ap.add_argument("--dry-run", action="store_true",
@@ -255,7 +304,14 @@ def main():
             print("controller unreachable:", e)
         print("healthy  :", proxy_healthy())
         return
-    run(dry_run=a.dry_run)
+    lock_fd, busy = _acquire_guard_lock()
+    if busy:
+        log("another mihomo-guard run owns %s; skipping" % LOCK)
+        return
+    try:
+        run(dry_run=a.dry_run)
+    finally:
+        _release_guard_lock(lock_fd)
 
 
 if __name__ == "__main__":
