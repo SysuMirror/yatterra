@@ -232,15 +232,17 @@ class TmuxBackend:
             "printf \"%s\\n\" \"$geometry\"; "
             "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
             "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
-            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -10000 -t \"$2\"")
+            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -10000 -t \"$2\" | tail -c 262144")
         # One PTY answers session liveness, optional Claude metadata and the
         # screen capture together: attachment must not pay for three execs.
+        # Session options were already applied at create/restore time, so the
+        # hot inspect path skips re-applying all twelve set-options.
         inspect_body = (
             "state=/home/cloud/.local/share/yatterra/claude-runtime/claude-state/\"$2\".json; "
             "enc=; "
             "if [ \"$3\" = 1 ] && [ -r \"$state\" ]; then enc=$(base64 \"$state\" 2>/dev/null | tr -d \"\\n\"); fi; "
             "if ! tmux -S \"$1\" has-session -t \"$2\" 2>/dev/null; then printf \"MISSING\\nC:%s\\n\" \"$enc\"; exit 0; fi; "
-            "printf \"OK\\nC:%s\\n\" \"$enc\"; " + configure_body + "; " + capture_body)
+            "printf \"OK\\nC:%s\\n\" \"$enc\"; " + capture_body)
         # Every attachment carries a marker with its tmux client PID.  Before
         # attaching, prune any client of this session whose marker token is not
         # in the live keep list (or has no marker at all: legacy zombies).  The
@@ -638,38 +640,61 @@ class KubeApiTmuxBackend(TmuxBackend):
     Only `get pod -l ...` is handled here. Exec/attach intentionally retain the
     audited argv-only kubectl path.
     """
+    _api_cache = {}
+    _api_lock = threading.Lock()
+
     def __init__(self):
         super().__init__(runner=self._run)
+        # Warm the kubeconfig/TLS context once at startup instead of on the
+        # first terminal attach after a restart.
+        try:
+            self._api_client()
+        except Exception:
+            pass
 
     def _run(self, *args, **kwargs):
         if len(args) >= 4 and args[0] == "get" and args[1] == "pod" and args[2] == "-l":
             return self._get_pod(args[3], args[-1] if "-o" in args else "")
         return groups.kubectl(*args, **kwargs)
 
-    def _get_pod(self, selector, output):
+    def _api_client(self):
+        """Parse the kubeconfig once and reuse the TLS context across calls."""
         import base64
-        import json
         import ssl
-        import urllib.parse
-        import urllib.request
+        import tempfile
         root = os.environ.get("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
-        try:
+        st = os.stat(root)
+        cache_key = (root, st.st_mtime_ns, st.st_size)
+        with self._api_lock:
+            hit = self._api_cache.get(cache_key)
+            if hit:
+                return hit
             import yaml
             config = yaml.safe_load(open(root))
             cluster = config["clusters"][0]["cluster"]
             user = config["users"][0]["user"]
-            context = ssl.create_default_context(cadata=base64.b64decode(cluster["certificate-authority-data"]).decode())
-            import tempfile
+            context = ssl.create_default_context(
+                cadata=base64.b64decode(cluster["certificate-authority-data"]).decode())
             cert = tempfile.NamedTemporaryFile(delete=False)
             key = tempfile.NamedTemporaryFile(delete=False)
             try:
                 cert.write(base64.b64decode(user["client-certificate-data"])); cert.close()
                 key.write(base64.b64decode(user["client-key-data"])); key.close()
                 context.load_cert_chain(cert.name, key.name)
-                server = cluster["server"]
             finally:
                 cert.close(); key.close()
                 os.unlink(cert.name); os.unlink(key.name)
+            value = (cluster["server"], context)
+            self._api_cache.clear()
+            self._api_cache[cache_key] = value
+            return value
+
+    def _get_pod(self, selector, output):
+        import json
+        import urllib.parse
+        import urllib.request
+        try:
+            server, context = self._api_client()
             url = (server + "/api/v1/namespaces/" +
                    urllib.parse.quote(groups.NS, safe="") + "/pods?" +
                    urllib.parse.urlencode({"labelSelector": selector}))

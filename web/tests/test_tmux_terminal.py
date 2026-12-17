@@ -33,6 +33,7 @@ class TmuxKillTests(unittest.TestCase):
         self.assertEqual(script.count(TMUX_DIR), 1)
         self.assertIn("status off", script)
         self.assertIn("capture-pane -p -e $flag", script)
+        self.assertIn("tail -c 262144", script)
 
     def test_attach_does_not_repeat_configuration(self):
         self.backend._pod = Mock(return_value="pod-name")
@@ -81,8 +82,9 @@ class TmuxKillTests(unittest.TestCase):
         self.assertEqual(self.backend.runner.call_count, 1)
         args = self.backend.runner.call_args.args
         script = args[args.index("-c") + 1]
-        for needle in ("has-session", "base64", "capture-pane", "set-option"):
+        for needle in ("has-session", "base64", "capture-pane"):
             self.assertIn(needle, script)
+        self.assertNotIn("set-option", script)
 
     def test_inspect_reports_missing_session_without_raising(self):
         self.backend._pod = Mock(return_value="pod-name")

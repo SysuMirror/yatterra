@@ -157,6 +157,15 @@ class RecoveryTests(unittest.TestCase):
         self.backend.snapshot.assert_not_called()
         self.backend.read_claude_state.assert_not_called()
 
+    def test_healthy_fast_path_skips_restore_lock(self):
+        self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
+        self.backend.inspect.return_value = {"exists": True, "snapshot": "live", "claude": None}
+        with patch.object(self.reg, "acquire_restore_lock",
+                          side_effect=AssertionError("restore lock")):
+            row, meta, capture = self.recovery.ensure(self.row, capture=True)
+        self.assertEqual(capture["snapshot"], "live")
+        self.assertEqual(row["id"], self.row["id"])
+
     def test_capture_true_persists_claude_metadata_from_inspect(self):
         self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
         captured = {"pod_uid": "old", "session_id": "12345678-1234-1234-1234-123456789abc",

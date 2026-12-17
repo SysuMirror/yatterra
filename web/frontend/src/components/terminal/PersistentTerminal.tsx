@@ -14,6 +14,41 @@ import {
   snapshotLastSeq, socketReconnectDelay,
 } from './terminalReconnect'
 
+let sharedSocket: TerminalSocket | null = null
+let sharedConsumers = 0
+let sharedCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+function acquireSharedSocket(io: any): TerminalSocket {
+  if (sharedCloseTimer) { clearTimeout(sharedCloseTimer); sharedCloseTimer = null }
+  if (!sharedSocket) {
+    sharedSocket = io('/', {
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionDelay: socketReconnectDelay(0),
+      reconnectionDelayMax: 15_000,
+      randomizationFactor: 0.2,
+      reconnectionAttempts: Infinity,
+      timeout: ATTACH_WATCHDOG_MS,
+    }) as TerminalSocket
+  }
+  sharedConsumers += 1
+  return sharedSocket
+}
+
+function releaseSharedSocket(socket: TerminalSocket) {
+  sharedConsumers = Math.max(0, sharedConsumers - 1)
+  if (sharedConsumers > 0) return
+  if (sharedCloseTimer) clearTimeout(sharedCloseTimer)
+  sharedCloseTimer = setTimeout(() => {
+    sharedCloseTimer = null
+    if (sharedConsumers === 0 && sharedSocket === socket) {
+      try { socket.close() } catch { /* ignore */ }
+      sharedSocket = null
+    }
+  }, 20_000)
+}
+
 export interface PersistentTerminalHandle {
   fit: () => void
   getFontSize: () => number
@@ -96,7 +131,51 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let hidden = typeof document !== 'undefined' && document.hidden
       let attachedClean = false
       let attachPending = false
+      let sentCols = 0
+      let sentRows = 0
+      let resizeTimer: ReturnType<typeof setTimeout> | null = null
+      let fitRaf = 0
+      let inputBuffer = ''
+      let inputTimer: ReturnType<typeof setTimeout> | null = null
+      let scrollDelta = 0
+      let scrollTimer: ReturnType<typeof setTimeout> | null = null
+      const registeredListeners: Array<{ event: string; handler: (payload: any) => void }> = []
       let sendAttach: (takeOver?: boolean) => void = () => {}
+      const flushResize = () => {
+        resizeTimer = null
+        if (disposed || !term || !socket?.connected || !attachedClean) return
+        if (term.cols === sentCols && term.rows === sentRows) return
+        sentCols = term.cols; sentRows = term.rows
+        terminalClient.resize(socket, terminalId, connectionId, term.cols, term.rows)
+      }
+      const sendInputText = (text: string) => {
+        let start = 0
+        while (start < text.length) {
+          let end = Math.min(text.length, start + 32768)
+          if (end < text.length) {
+            const code = text.charCodeAt(end - 1)
+            if (code >= 0xd800 && code <= 0xdbff) end -= 1
+          }
+          terminalClient.input(socket as TerminalSocket, terminalId, connectionId, text.slice(start, end))
+          start = end
+        }
+      }
+      const flushInput = () => {
+        if (inputTimer) { clearTimeout(inputTimer); inputTimer = null }
+        if (!inputBuffer) return
+        const data = inputBuffer
+        inputBuffer = ''
+        if (socket?.connected && term && !term.options.disableStdin) sendInputText(data)
+      }
+      const flushScroll = () => {
+        scrollTimer = null
+        if (disposed || !socket?.connected) { scrollDelta = 0; return }
+        if (!scrollDelta) return
+        const step = Math.max(-200, Math.min(200, scrollDelta))
+        scrollDelta -= step
+        terminalClient.scroll(socket, terminalId, connectionId, Math.abs(step), step > 0 ? 'up' : 'down')
+        if (scrollDelta) scrollTimer = setTimeout(flushScroll, 25)
+      }
       const clearWatchdog = () => {
         if (watchdogTimer) clearTimeout(watchdogTimer)
         watchdogTimer = null
@@ -138,7 +217,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           await import('@xterm/xterm/css/xterm.css')
           if (disposed || !hostRef.current) return
           term = new XTerm({
-            cursorBlink: true, fontSize,
+            cursorBlink: true, fontSize, disableStdin: true,
             fontFamily: '"SF Mono", "Menlo", "Consolas", monospace',
             scrollback: 10000, allowProposedApi: true,
             theme: terminalThemes[dark ? 'dark' : 'light'],
@@ -158,8 +237,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               // Fullscreen TUIs use tmux's alternate screen and have no xterm
               // scrollback. Scroll via the dedicated tmux control channel so
               // observers can navigate copy-mode without writer permission.
+              // Coalesce wheel bursts: one exec per RPC, not one per event.
               if (!socket?.connected) return
-              terminalClient.scroll(socket, terminalId, connectionId, lines, event.deltaY < 0 ? 'up' : 'down')
+              const step = event.deltaY < 0 ? lines : -lines
+              scrollDelta = Math.max(-2000, Math.min(2000, scrollDelta + step))
+              if (!scrollTimer) scrollTimer = setTimeout(flushScroll, 35)
             } else {
               term.scrollLines(event.deltaY < 0 ? lines : -lines)
             }
@@ -175,23 +257,30 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           term.onSelectionChange(() => setHasSelection(Boolean(term.getSelection())))
           fitRef.current = () => {
             if (disposed || !term) return
+            const host = hostRef.current
+            if (!host || host.clientWidth < 20 || host.clientHeight < 20) return
             try { fit.fit() } catch { return }
-            if (socket?.connected) terminalClient.resize(socket, terminalId, connectionId, term.cols, term.rows)
+            if (socket?.connected && attachedClean && (term.cols !== sentCols || term.rows !== sentRows) && !resizeTimer) {
+              resizeTimer = setTimeout(flushResize, 60)
+            }
           }
-          observer = new ResizeObserver(fitRef.current)
+          observer = new ResizeObserver(() => {
+            if (disposed || fitRaf) return
+            fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitRef.current() })
+          })
           observer.observe(hostRef.current)
           fitRef.current()
 
           // Same connection_id across reconnects: server releases the old lease
           // and sends a fresh snapshot, making late/duplicate seqs harmless.
-          socket = io('/', {
-            reconnection: true,
-            reconnectionDelay: socketReconnectDelay(0),
-            reconnectionDelayMax: 15_000,
-            randomizationFactor: 0.2,
-            reconnectionAttempts: Infinity,
-            timeout: ATTACH_WATCHDOG_MS,
-          }) as TerminalSocket
+          // One socket is shared by all terminals in this page: terminal_id /
+          // connection_id filter events, and switching/reopening saves a
+          // handshake and one server thread per terminal.
+          socket = acquireSharedSocket(io)
+          const on = (event: string, handler: (payload: any) => void) => {
+            registeredListeners.push({ event, handler })
+            socket!.on(event, handler)
+          }
           let lastSeq = -1
           let awaitingSnapshot = false
           let pendingOutput: { seq: number | null; data: string }[] = []
@@ -223,6 +312,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             const readOnly = msg.read_only === true
             clipboardWritable.current = !readOnly
             term.options.disableStdin = readOnly
+            sentCols = typeof msg.cols === 'number' ? msg.cols : term.cols
+            sentRows = typeof msg.rows === 'number' ? msg.rows : term.rows
             attachAttempts = 0
             restoreAttempts = 0
             setRetrying(false)
@@ -262,14 +353,15 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setTakingOver(true)
             sendAttach(true)
           }
-          socket.on('connect', () => {
+          const connectHandler = () => {
             if (disposed) return
             attachedClean = false; attachPending = false; setTakingOver(false)
             setStatus('connecting'); setError('')
             sendAttach()
-          })
-          socket.on('terminal_attached', attached)
-          socket.on('terminal_restore_status', (msg: any) => {
+          }
+          on('connect', connectHandler)
+          on('terminal_attached', attached)
+          on('terminal_restore_status', (msg: any) => {
             if (disposed || (msg?.terminal_id && msg.terminal_id !== terminalId) ||
               (msg?.connection_id && msg.connection_id !== connectionId)) return
             const event = parseRestoreEvent(msg || {})
@@ -289,7 +381,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               }
             }
           })
-          socket.on('terminal_output', (msg: any) => {
+          on('terminal_output', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId || typeof msg.data !== 'string') return
             const seq = outputSeq(msg.seq)
             if (seq !== null && seq <= lastSeq) return
@@ -297,7 +389,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (seq !== null) lastSeq = seq
             term.write(msg.data)
           })
-          socket.on('terminal_status', (msg: any) => {
+          on('terminal_status', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
             const state = String(msg.status || '')
             if (state === 'reconnecting') {
@@ -342,14 +434,14 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (state === 'gone' || state === 'lost' || state === 'closed') setStatus('closed')
             callbacks.current.onStatus(state, null, terminalId)
           })
-          socket.on('terminal_busy', (msg: any) => {
+          on('terminal_busy', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
             attachPending = false; clearWatchdog(); setTakingOver(false)
             term.options.disableStdin = true
             clipboardWritable.current = false
             setStatus('readonly')
           })
-          socket.on('terminal_error', (msg: any) => {
+          on('terminal_error', (msg: any) => {
             if (disposed || msg?.connection_id !== connectionId) return
             if (msg.code === 'BUSY' || msg.code === 'TAKEOVER_REQUIRED') {
               attachPending = false; clearWatchdog(); setTakingOver(false)
@@ -395,7 +487,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setStatus('error')
             callbacks.current.onStatus('error', null, terminalId)
           })
-          socket.on('disconnect', () => {
+          on('disconnect', () => {
             if (disposed) return
             attachedClean = false; attachPending = false
             clearWatchdog(); clearAttachRetry(); setTakingOver(false)
@@ -406,14 +498,18 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setReconnecting(true)
             setStatus('connecting'); setError('')
           })
-          socket.on('connect_error', (e: any) => {
+          on('connect_error', (e: any) => {
             if (!disposed) {
               attachedClean = false; attachPending = false
               setError(''); setReconnecting(true); setStatus('connecting')
             }
           })
+          if (socket.connected) connectHandler()
           term.onData((data: string) => {
-            if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, terminalId, connectionId, data)
+            if (!socket?.connected || term?.options.disableStdin) return
+            inputBuffer += data
+            if (inputBuffer.length >= 16384) { flushInput(); return }
+            if (!inputTimer) inputTimer = setTimeout(flushInput, 0)
           })
           term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
             if (e.type !== 'keydown' || e.altKey) return true
@@ -438,6 +534,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         document.removeEventListener('visibilitychange', onVisibility)
         window.removeEventListener('online', onOnline)
         clearAttachRetry(); clearWatchdog()
+        if (resizeTimer) clearTimeout(resizeTimer)
+        if (inputTimer) { clearTimeout(inputTimer); inputTimer = null }
+        inputBuffer = ''
+        if (scrollTimer) clearTimeout(scrollTimer)
+        if (fitRaf) cancelAnimationFrame(fitRaf)
         if (stableTimer) clearTimeout(stableTimer)
         for (const timer of focusTimers) {
           if (typeof timer === 'number') cancelAnimationFrame(timer)
@@ -449,7 +550,10 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         observer?.disconnect()
         if (wheelTarget && onWheel) wheelTarget.removeEventListener('wheel', onWheel)
         if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
-        try { socket?.close() } catch { /* ignore */ }
+        if (socket) {
+          for (const { event, handler } of registeredListeners) socket.off(event, handler)
+          releaseSharedSocket(socket)
+        }
         try { term?.dispose() } catch { /* ignore */ }
         termRef.current = null; socket = null; term = null
         fitRef.current = () => {}

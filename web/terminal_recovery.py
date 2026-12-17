@@ -80,56 +80,85 @@ class Recovery:
         current = self.registry.get(row["id"])
         if current["archived_at"]:
             raise TerminalError("SESSION_GONE", "终端已结束", 409)
+        # Fast path: a healthy live session only needs a read-only probe/capture
+        # and does not take the cross-process restore lock, so concurrent
+        # attaches (multiple tabs, switching, observers) run their execs in
+        # parallel instead of rejecting each other with RESTORING.
+        identity = self.backend.pod_identity(current["pod"], fresh=True)
+        if identity["phase"] != "Running":
+            self.registry.set_restore_state_if(current["id"], current["revision"],
+                                                "waiting_pod", "pod_not_running")
+            raise TerminalError("POD_NOT_RUNNING", "Pod 正在启动，将自动恢复", 409)
+        snapshot_meta = None
+        if current.get("restore_state") == "restored":
+            snapshot_meta = self.snapshots.registry.latest_snapshot(current["id"])
+        old_claude = None
+        inspected = None
+        uid_same = identity["uid"] == current["pod_uid"]
+        if uid_same and capture:
+            # One PTY: session liveness + Claude metadata + screen capture.
+            inspected = self.backend.inspect(
+                current["pod"], current,
+                include_claude=claude_session_state.enabled())
+            captured = inspected.get("claude") if inspected else None
+            if captured and captured.get("pod_uid") == current["pod_uid"]:
+                old_claude = captured
+                self.registry.put_claude_state(current["id"], captured)
+        elif claude_session_state.enabled():
+            captured = self.backend.read_claude_state(current["pod"], current)
+            if captured and captured.get("pod_uid") == current["pod_uid"]:
+                old_claude = captured
+                self.registry.put_claude_state(current["id"], captured)
+        if uid_same:
+            if capture:
+                exists = bool(inspected and inspected.get("exists"))
+            else:
+                exists = self.backend.probe_session(current["pod"], current)
+            if exists:
+                state = current.get("restore_state")
+                if state != "restored" and (state != "unknown" or current.get("restore_reason")):
+                    self.registry.set_restore_state_if(current["id"], current["revision"],
+                                                        "unknown", None)
+                if not capture:
+                    return self.registry.get(current["id"]), None
+                snapshot = (inspected or {}).get("snapshot") or ""
+                if current.get("restore_state") == "restored" and self.snapshots and snapshot_meta:
+                    saved = self.snapshots.load(current["id"], snapshot_meta)
+                    if saved:
+                        snapshot = saved[0]
+                return (self.registry.get(current["id"]), None,
+                        {"snapshot": snapshot, "claude": old_claude})
+        return self._restore(current, identity, capture, snapshot_meta, old_claude)
+
+    def _restore(self, current, identity, capture, snapshot_meta, old_claude):
+        """Restore/create the tmux workspace under the cross-process lock."""
         owner = secrets.token_hex(16)
         key = "terminal:" + current["id"]
-        if not self.registry.acquire_restore_lock(key, owner):
-            raise TerminalError("RESTORING", "终端正在恢复，请稍后重试", 409)
+        deadline = time.monotonic() + 6.0
+        waited = False
+        while not self.registry.acquire_restore_lock(key, owner):
+            if time.monotonic() >= deadline:
+                raise TerminalError("RESTORING", "终端正在恢复，请稍后重试", 409)
+            waited = True
+            time.sleep(0.05)
         try:
             # Re-read after acquiring the cross-process lock.
             current = self.registry.get(current["id"])
-            identity = self.backend.pod_identity(current["pod"], fresh=True)
-            if identity["phase"] != "Running":
-                self.registry.set_restore_state_if(current["id"], current["revision"],
-                                                    "waiting_pod", "pod_not_running")
-                raise TerminalError("POD_NOT_RUNNING", "Pod 正在启动，将自动恢复", 409)
-            snapshot_meta = self.snapshots.registry.latest_snapshot(current["id"])
-            old_claude = None
-            inspected = None
-            uid_same = identity["uid"] == current["pod_uid"]
-            if uid_same and capture:
-                # One PTY: session liveness + Claude metadata + screen capture.
-                inspected = self.backend.inspect(
-                    current["pod"], current,
-                    include_claude=claude_session_state.enabled())
-                captured = inspected.get("claude") if inspected else None
-                if captured and captured.get("pod_uid") == current["pod_uid"]:
-                    old_claude = captured
-                    self.registry.put_claude_state(current["id"], captured)
-            elif claude_session_state.enabled():
-                captured = self.backend.read_claude_state(current["pod"], current)
-                if captured and captured.get("pod_uid") == current["pod_uid"]:
-                    old_claude = captured
-                    self.registry.put_claude_state(current["id"], captured)
-            if uid_same:
-                if capture:
-                    exists = bool(inspected and inspected.get("exists"))
-                else:
-                    exists = self.backend.probe_session(current["pod"], current)
-                if exists:
-                    if current.get("restore_state") != "restored":
-                        self.registry.set_restore_state_if(current["id"], current["revision"],
-                                                            "unknown", None)
-                    if not capture:
-                        return self.registry.get(current["id"]), None
-                    snapshot = (inspected or {}).get("snapshot") or ""
-                    if current.get("restore_state") == "restored" and self.snapshots and snapshot_meta:
-                        saved = self.snapshots.load(current["id"], snapshot_meta)
-                        if saved:
-                            snapshot = saved[0]
-                    return (self.registry.get(current["id"]), None,
-                            {"snapshot": snapshot, "claude": old_claude})
-                self.registry.set_restore_state_if(current["id"], current["revision"],
-                                                    "restoring", "session_missing")
+            if current["archived_at"]:
+                raise TerminalError("SESSION_GONE", "终端已结束", 409)
+            if waited:
+                identity = self.backend.pod_identity(current["pod"], fresh=True)
+                if identity["phase"] != "Running":
+                    self.registry.set_restore_state_if(current["id"], current["revision"],
+                                                        "waiting_pod", "pod_not_running")
+                    raise TerminalError("POD_NOT_RUNNING", "Pod 正在启动，将自动恢复", 409)
+            if snapshot_meta is None and current.get("restore_state") == "restored":
+                snapshot_meta = self.snapshots.registry.latest_snapshot(current["id"])
+            created = False
+            if identity["uid"] == current["pod_uid"]:
+                if not self.registry.set_restore_state_if(current["id"], current["revision"],
+                                                           "restoring", "session_missing"):
+                    raise TerminalError("RESTORING", "终端状态已变化，请重试", 409)
                 current = self.registry.get(current["id"])
                 created = self.backend.ensure_session(current["pod"], current)
                 if not self.registry.rebind_pod_uid_if(current["id"], identity["uid"],

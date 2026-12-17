@@ -692,6 +692,113 @@ class SocketTests(unittest.TestCase):
         self.assertTrue(self.reg.is_writer(row["id"], "conn-new1"))
         self.terminal._close(self.terminal.attachments[row["id"]])
 
+    def test_duplicate_attach_same_socket_is_ignored(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+            attaches = self.attach_count
+            self.sio.events.clear()
+            self.terminal.attach(payload)
+        self.assertEqual(self.attach_count, attaches)
+        self.assertEqual(self.events("sid-1", "terminal_attached"), [])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_takeover_suppresses_disconnect_to_same_socket(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        payload = {"terminal_id": row["id"]}
+        with self.context("sid-1"):
+            self.terminal.attach(dict(payload, connection_id="conn-aaaa"))
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb"))
+            self.sio.events.clear()
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb", take_over=True))
+            self.assertFalse(self.events("sid-2", "terminal_attached")[-1]["read_only"])
+            self.assertEqual(self.events("sid-2", "terminal_status"), [])
+        old_events = [p for to, e, p in self.sio.events if to == "sid-1" and e == "terminal_status"]
+        self.assertTrue(any(p.get("reason") == "takeover" for p in old_events))
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_input_hot_path_avoids_registry_queries(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+            with patch.object(self.reg, "get", side_effect=AssertionError("db get")), \
+                 patch.object(self.reg, "is_writer", side_effect=AssertionError("db is_writer")), \
+                 patch("terminal_socket.os.write", return_value=1) as write:
+                self.terminal.input(dict(payload, data="x"))
+                write.assert_called_once()
+        self.assertFalse([p for _, e, p in self.sio.events if e == "terminal_error"])
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_reader_avoids_registry_queries_per_chunk(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        with patch.object(self.reg, "is_writer", side_effect=AssertionError("db is_writer")), \
+             patch.object(self.reg, "renew", side_effect=AssertionError("db renew")), \
+             patch("terminal_socket.os.read", side_effect=[b"hello", b""]), \
+             patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+            self.assertTrue(self.terminal._reader(rec))
+        self.assertEqual([p["data"] for _, e, p in self.sio.events if e == "terminal_output"], ["hello"])
+        self.terminal._close(rec)
+
+    def test_scroll_bursts_coalesce_into_one_exec(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        scrolled = []
+        self.backend.scroll = lambda pod, row, lines, direction: scrolled.append((lines, direction))
+        rec["scroll_lock"].acquire()
+        try:
+            with self.context("sid-1"):
+                self.terminal.scroll(dict(payload, lines=3, direction="up"))
+                self.assertEqual(scrolled, [])
+        finally:
+            rec["scroll_lock"].release()
+        self.terminal._drain_scroll(rec, 0)
+        self.assertEqual(scrolled, [(3, "up")])
+        self.terminal._close(rec)
+
+    def test_resize_dedups_and_coalesces_same_size(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(dict(payload, cols=80, rows=24))
+            rec = self.terminal.attachments[row["id"]]
+            resized = []
+            self.backend.resize = lambda pod, row, cols, rows: resized.append((cols, rows))
+            self.terminal.resize(dict(payload, cols=80, rows=24))
+            self.assertEqual(resized, [])
+            self.terminal.resize(dict(payload, cols=100, rows=30))
+            self.terminal.resize(dict(payload, cols=100, rows=30))
+            self.assertEqual(resized, [(100, 30)])
+            self.assertEqual((rec["cols"], rec["rows"]), (100, 30))
+        self.terminal._close(rec)
+
+    def test_one_socket_multiplexes_two_terminals(self):
+        first = self.reg.create("g", "uid1", "personal", "alice", "one")
+        second = self.reg.create("g", "uid1", "personal", "alice", "two")
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": first["id"], "connection_id": "conn-aaaa"})
+            self.terminal.attach({"terminal_id": second["id"], "connection_id": "conn-bbbb"})
+            self.assertEqual(len(self.terminal.attachments), 2)
+            self.terminal.detach({"terminal_id": first["id"], "connection_id": "conn-aaaa"})
+            self.assertNotIn(first["id"], self.terminal.attachments)
+            self.assertIn(second["id"], self.terminal.attachments)
+            self.terminal._close(self.terminal.attachments[second["id"]])
+
 
 class RestTests(unittest.TestCase):
     def setUp(self):

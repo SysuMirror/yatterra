@@ -26,10 +26,25 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     activeIdRef.current = store.activeId
     const [creating, setCreating] = useState(false)
     const [loadError, setLoadError] = useState('')
+    const [mountedIds, setMountedIds] = useState<Set<string>>(new Set())
     const toast = useToastStore((s) => s.add)
     const sessions = store.pod === pod ? store.sessions : []
     const active = sessions.find((s) => s.id === store.activeId) || null
+    const activeId = active?.id || null
     const openIds = store.pod === pod ? store.openIds : []
+
+    // Mount/attach a terminal on first visit only; tabs stay alive afterwards.
+    useEffect(() => { setMountedIds(new Set()) }, [pod])
+    useEffect(() => {
+      if (!activeId) return
+      setMountedIds((prev) => prev.has(activeId) ? prev : new Set(prev).add(activeId))
+    }, [activeId])
+    useEffect(() => {
+      setMountedIds((prev) => {
+        const next = new Set([...prev].filter((id) => openIds.includes(id)))
+        return next.size === prev.size ? prev : next
+      })
+    }, [openIds])
 
     const load = useCallback((force = false) => {
       setLoadError('')
@@ -113,7 +128,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
         onTransfer={transfer}
         onKill={kill} />}
       <div className="relative min-h-0 flex-1">
-        {openIds.map((id) => {
+        {openIds.filter((id) => mountedIds.has(id)).map((id) => {
           const session = sessions.find((s) => s.id === id)
           if (!session) return null
           return <div key={id} className={cn('absolute inset-0', id !== active?.id && 'hidden')}>

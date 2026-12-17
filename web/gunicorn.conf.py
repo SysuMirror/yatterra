@@ -45,6 +45,9 @@ if _ROLE == "api":
     workers = _env_int("YATTERRA_GUNICORN_WORKERS", 2, minimum=1)
 elif _ROLE == "realtime":
     workers = 1
+    # Each browser page shares one WebSocket; long-lived terminal sockets and
+    # concurrent attach/input events still consume a gthread per connection.
+    threads = _env_int("YATTERRA_REALTIME_THREADS", 64, minimum=1)
 else:
     workers = 1
 
