@@ -13,6 +13,9 @@ import {
   isRetryableDetach, outputSeq, resetSnapshotWrite, shouldAttachOnResume,
   snapshotLastSeq, socketReconnectDelay,
 } from './terminalReconnect'
+import {
+  canResyncGap, classifyOutputSeq, createBatcher, deadlineExpired, decodeTerminalChunk,
+} from './terminalStream'
 
 let sharedSocket: TerminalSocket | null = null
 let sharedConsumers = 0
@@ -134,15 +137,18 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let sentCols = 0
       let sentRows = 0
       let resizeTimer: ReturnType<typeof setTimeout> | null = null
+      let resizeDeadline = 0
       let fitRaf = 0
       let inputBuffer = ''
       let inputTimer: ReturnType<typeof setTimeout> | null = null
-      let scrollDelta = 0
-      let scrollTimer: ReturnType<typeof setTimeout> | null = null
+      let inputDeadline = 0
+      let binaryDecoder = new TextDecoder('utf-8')
+      const resetBinaryDecoder = () => { binaryDecoder = new TextDecoder('utf-8') }
       const registeredListeners: Array<{ event: string; handler: (payload: any) => void }> = []
-      let sendAttach: (takeOver?: boolean) => void = () => {}
+      let sendAttach: (takeOver?: boolean, resync?: boolean) => void = () => {}
       const flushResize = () => {
         resizeTimer = null
+        resizeDeadline = 0
         if (disposed || !term || !socket?.connected || !attachedClean) return
         if (term.cols === sentCols && term.rows === sentRows) return
         sentCols = term.cols; sentRows = term.rows
@@ -162,19 +168,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       }
       const flushInput = () => {
         if (inputTimer) { clearTimeout(inputTimer); inputTimer = null }
+        inputDeadline = 0
         if (!inputBuffer) return
         const data = inputBuffer
         inputBuffer = ''
         if (socket?.connected && term && !term.options.disableStdin) sendInputText(data)
-      }
-      const flushScroll = () => {
-        scrollTimer = null
-        if (disposed || !socket?.connected) { scrollDelta = 0; return }
-        if (!scrollDelta) return
-        const step = Math.max(-200, Math.min(200, scrollDelta))
-        scrollDelta -= step
-        terminalClient.scroll(socket, terminalId, connectionId, Math.abs(step), step > 0 ? 'up' : 'down')
-        if (scrollDelta) scrollTimer = setTimeout(flushScroll, 25)
       }
       const clearWatchdog = () => {
         if (watchdogTimer) clearTimeout(watchdogTimer)
@@ -207,6 +205,22 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       window.addEventListener('online', onOnline)
       let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      // Deadline-aware wheel batching: a late background timer cannot hold
+      // accumulated scrolls until it wakes; the next event flushes synchronously.
+      const scrollBatcher = createBatcher<number>({
+        maxWaitMs: 30,
+        maxItems: 16,
+        now: () => performance.now(),
+        flush: (steps) => {
+          if (disposed || !socket?.connected) return
+          let total = 0
+          for (const step of steps) total += step
+          if (!total) return
+          const step = Math.max(-200, Math.min(200, total))
+          terminalClient.scroll(socket, terminalId, connectionId, Math.abs(step), step > 0 ? 'up' : 'down')
+          if (total !== step) scrollBatcher.push(total - step)
+        },
+      })
       setStatus('connecting'); setError(''); setRetrying(false); setReconnecting(false); setTakingOver(false)
 
       ;(async () => {
@@ -239,9 +253,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               // observers can navigate copy-mode without writer permission.
               // Coalesce wheel bursts: one exec per RPC, not one per event.
               if (!socket?.connected) return
-              const step = event.deltaY < 0 ? lines : -lines
-              scrollDelta = Math.max(-2000, Math.min(2000, scrollDelta + step))
-              if (!scrollTimer) scrollTimer = setTimeout(flushScroll, 35)
+              scrollBatcher.push(event.deltaY < 0 ? lines : -lines)
             } else {
               term.scrollLines(event.deltaY < 0 ? lines : -lines)
             }
@@ -260,8 +272,17 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             const host = hostRef.current
             if (!host || host.clientWidth < 20 || host.clientHeight < 20) return
             try { fit.fit() } catch { return }
-            if (socket?.connected && attachedClean && (term.cols !== sentCols || term.rows !== sentRows) && !resizeTimer) {
-              resizeTimer = setTimeout(flushResize, 60)
+            if (socket?.connected && attachedClean && (term.cols !== sentCols || term.rows !== sentRows)) {
+              const now = performance.now()
+              if (resizeTimer && deadlineExpired(resizeDeadline, now)) {
+                clearTimeout(resizeTimer)
+                resizeTimer = null
+                flushResize()
+              }
+              if (!resizeTimer && (term.cols !== sentCols || term.rows !== sentRows)) {
+                resizeDeadline = now + 60
+                resizeTimer = setTimeout(flushResize, 60)
+              }
             }
           }
           observer = new ResizeObserver(() => {
@@ -282,6 +303,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             socket!.on(event, handler)
           }
           let lastSeq = -1
+          let lastResyncAt = -Infinity
           let awaitingSnapshot = false
           let pendingOutput: { seq: number | null; data: string }[] = []
           const applySnapshot = (msg: any) => {
@@ -289,6 +311,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             const seq = snapshotLastSeq(msg?.snapshot_seq)
             if (seq !== null) lastSeq = seq
             awaitingSnapshot = false
+            resetBinaryDecoder()
             term.write(resetSnapshotWrite(msg.snapshot), () => {
               try { fit.fit() } catch { /* hidden */ }
             })
@@ -297,19 +320,10 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             for (const item of buffered) {
               if (item.seq !== null && item.seq <= lastSeq) continue
               if (item.seq !== null) lastSeq = item.seq
-              term.write(item.data)
+              if (item.data) term.write(item.data)
             }
           }
-          const attached = (msg: any) => {
-            if (disposed || msg?.connection_id !== connectionId) return
-            clearWatchdog(); clearAttachRetry(); restoreAttempts = 0
-            attachPending = false
-            attachedClean = true
-            setTakingOver(false)
-            applySnapshot(msg)
-            // The server decides whether this connection owns the writer lease.
-            // Observers keep live output and scrolling but never send input.
-            const readOnly = msg.read_only === true
+          const finishAttach = (msg: any, readOnly: boolean) => {
             clipboardWritable.current = !readOnly
             term.options.disableStdin = readOnly
             sentCols = typeof msg.cols === 'number' ? msg.cols : term.cols
@@ -334,12 +348,47 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               focusTimers.push(setTimeout(() => { if (!disposed) term?.focus() }, 100))
             }
           }
-          sendAttach = (takeOver = false) => {
+          const attached = (msg: any) => {
+            if (disposed || msg?.connection_id !== connectionId) return
+            clearWatchdog(); clearAttachRetry(); restoreAttempts = 0
+            attachPending = false
+            attachedClean = true
+            setTakingOver(false)
+            applySnapshot(msg)
+            // The server decides whether this connection owns the writer lease.
+            // Observers keep live output and scrolling but never send input.
+            finishAttach(msg, msg.read_only === true)
+          }
+          const resumed = (msg: any) => {
+            if (disposed || msg?.connection_id !== connectionId) return
+            clearWatchdog(); clearAttachRetry(); restoreAttempts = 0
+            attachPending = false
+            attachedClean = true
+            setTakingOver(false)
+            resetBinaryDecoder()
+            const seq = outputSeq(msg.seq)
+            const text = decodeTerminalChunk(msg.data, binaryDecoder)
+            if (seq !== null) lastSeq = seq
+            if (text) term.write(text)
+            awaitingSnapshot = false
+            const buffered = pendingOutput
+            pendingOutput = []
+            for (const item of buffered) {
+              if (item.seq !== null && item.seq <= lastSeq) continue
+              if (item.seq !== null) lastSeq = item.seq
+              if (item.data) term.write(item.data)
+            }
+            finishAttach(msg, msg.read_only === true)
+          }
+          sendAttach = (takeOver = false, resync = false) => {
             if (disposed || hidden || !socket?.connected) return
-            if (attachPending && !takeOver) return
+            if (attachPending && !takeOver && !resync) return
             clearAttachRetry(); clearWatchdog()
             attachPending = true
-            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver })
+            terminalClient.attach(socket, {
+              terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver, resync,
+              binaryOutput: true, resumeSeq: lastSeq >= 0 ? lastSeq : undefined,
+            })
             watchdogTimer = setTimeout(() => {
               watchdogTimer = null
               attachPending = false
@@ -361,6 +410,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           }
           on('connect', connectHandler)
           on('terminal_attached', attached)
+          on('terminal_resumed', resumed)
           on('terminal_restore_status', (msg: any) => {
             if (disposed || (msg?.terminal_id && msg.terminal_id !== terminalId) ||
               (msg?.connection_id && msg.connection_id !== connectionId)) return
@@ -382,12 +432,29 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             }
           })
           on('terminal_output', (msg: any) => {
-            if (disposed || msg?.terminal_id !== terminalId || typeof msg.data !== 'string') return
+            if (disposed || msg?.terminal_id !== terminalId) return
             const seq = outputSeq(msg.seq)
             if (seq !== null && seq <= lastSeq) return
-            if (awaitingSnapshot) { pendingOutput.push({ seq, data: msg.data }); return }
+            if (seq !== null && !awaitingSnapshot && classifyOutputSeq(seq, lastSeq) === 'gap') {
+              const now = performance.now()
+              if (canResyncGap(now, lastResyncAt)) {
+                // Ordered transport should never gap; if it does, drop this
+                // packet and replace the stream with an authoritative snapshot.
+                lastResyncAt = now
+                awaitingSnapshot = true
+                pendingOutput = []
+                attachedClean = false
+                setReconnecting(true)
+                setStatus('connecting')
+                sendAttach(false, true)
+                return
+              }
+            }
+            const text = decodeTerminalChunk(msg?.data, binaryDecoder)
+            if (text === null) return
+            if (awaitingSnapshot) { pendingOutput.push({ seq, data: text }); return }
             if (seq !== null) lastSeq = seq
-            term.write(msg.data)
+            if (text) term.write(text)
           })
           on('terminal_status', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
@@ -495,6 +562,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             clipboardWritable.current = false
             awaitingSnapshot = true
             pendingOutput = []
+            resetBinaryDecoder()
             setReconnecting(true)
             setStatus('connecting'); setError('')
           })
@@ -507,9 +575,13 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           if (socket.connected) connectHandler()
           term.onData((data: string) => {
             if (!socket?.connected || term?.options.disableStdin) return
+            if (inputTimer && deadlineExpired(inputDeadline, performance.now())) flushInput()
             inputBuffer += data
             if (inputBuffer.length >= 16384) { flushInput(); return }
-            if (!inputTimer) inputTimer = setTimeout(flushInput, 0)
+            if (!inputTimer) {
+              inputDeadline = performance.now() + 8
+              inputTimer = setTimeout(flushInput, 0)
+            }
           })
           term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
             if (e.type !== 'keydown' || e.altKey) return true
@@ -537,7 +609,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         if (resizeTimer) clearTimeout(resizeTimer)
         if (inputTimer) { clearTimeout(inputTimer); inputTimer = null }
         inputBuffer = ''
-        if (scrollTimer) clearTimeout(scrollTimer)
+        scrollBatcher.close()
         if (fitRaf) cancelAnimationFrame(fitRaf)
         if (stableTimer) clearTimeout(stableTimer)
         for (const timer of focusTimers) {

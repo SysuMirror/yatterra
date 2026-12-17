@@ -5,6 +5,7 @@ Leases and attachments are guarded per-terminal so takeover is atomic in this
 single-worker deployment.  Every input checks the current writer lease.
 """
 import codecs
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
@@ -12,7 +13,7 @@ import random
 import re
 import secrets
 import select
-from threading import Event, Lock, RLock, Thread
+from threading import Event, Lock, RLock, Thread, Timer
 import time
 
 import audit
@@ -22,6 +23,48 @@ from terminal_registry import TerminalError, authorize, ID_RE
 log = logging.getLogger("terminal")
 INPUT_MAX = 64 * 1024
 CONNECTION_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# Keep a short browser reconnect window alive in memory. The reader keeps
+# draining the PTY into a bounded retention buffer, so a same-CID reconnect
+# can catch up by sequence instead of paying for a fresh kubectl exec/snapshot.
+GRACE_SECONDS = 15.0
+OUTPUT_BUFFER_BYTES = 256 * 1024
+GRACE_REASONS = {"transport close", "transport error", "ping timeout"}
+
+
+def utf8_complete_prefix(data):
+    """Split *data* into a complete UTF-8 prefix and a trailing partial tail.
+
+    Binary terminal frames are emitted without server-side text decoding, but
+    must still end on a character boundary so a reconnect can resume from the
+    last sequence without losing the leading bytes of a multibyte character.
+    Invalid bytes are passed through unchanged (the browser decoder replaces
+    them), and at most three trailing bytes are ever held back.
+    """
+    if not data:
+        return b"", b""
+    n = len(data)
+    i = n - 1
+    cont = 0
+    while i >= 0 and 0x80 <= data[i] <= 0xBF and cont < 3:
+        i -= 1
+        cont += 1
+    if i < 0:
+        return data, b""
+    lead = data[i]
+    if lead < 0x80:
+        return data, b""
+    if 0xC2 <= lead <= 0xDF:
+        need = 2
+    elif 0xE0 <= lead <= 0xEF:
+        need = 3
+    elif 0xF0 <= lead <= 0xF4:
+        need = 4
+    else:
+        return data, b""
+    remaining = n - i
+    if remaining >= need:
+        return data, b""
+    return data[:i], data[i:]
 
 
 def transport_retry_delay(attempt, rng=None):
@@ -53,8 +96,11 @@ class TerminalSocket:
         self.observers = {}  # terminal id -> read-only attachments
         self.sid_attachments = {}  # sid -> set(attachment records)
         self.sid_terminals = {}  # sid -> set(ids), retained for compatibility
+        self.graces = {}  # (terminal id, connection id) -> detached live record
+        self.send_locks = {}  # sid -> lock serializing multi-packet emits
         self.lock = RLock()
         self.rates = {}  # (sid,event) -> [second,count]
+        self.grace_seconds = GRACE_SECONDS
 
     def register(self):
         self.socketio.on_event("terminal_attach", self.attach)
@@ -76,10 +122,23 @@ class TerminalSocket:
             return bucket[1] <= self.rate_limit
 
     def _send(self, sid, event, payload):
-        # Never let a dead browser tear down the reader/session.
-        self.socketio.emit(event, payload, to=sid, namespace="/")
+        # python-socketio is not thread safe for multi-packet (binary) emits to
+        # one client: serialize every emit per sid so a BINARY_EVENT header and
+        # its attachment cannot interleave with another terminal's frame.
+        if not sid:
+            return
+        with self.lock:
+            lock = self.send_locks.get(sid)
+            if lock is None:
+                lock = Lock()
+                self.send_locks[sid] = lock
+        with lock:
+            # Never let a dead browser tear down the reader/session.
+            self.socketio.emit(event, payload, to=sid, namespace="/")
 
     def _safe_send(self, sid, event, payload):
+        if not sid:
+            return True
         try:
             self._send(sid, event, payload)
             return True
@@ -137,7 +196,8 @@ class TerminalSocket:
                 raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
             tid, cid = self._validate(data)
             take_over = data.get("take_over") is True
-            if not take_over:
+            resync = data.get("resync") is True
+            if not take_over and not resync:
                 with self.lock:
                     duplicate = next((r for r in [self.attachments.get(tid),
                                                   *self.observers.get(tid, [])]
@@ -153,6 +213,20 @@ class TerminalSocket:
                 raise TerminalError("SESSION_GONE", "终端已结束", 409)
             cols = dimension(data.get("cols"), 2, 500, 80)
             rows = dimension(data.get("rows"), 2, 300, 24)
+            binary_output = data.get("binary_output") is True
+            self._close_stale_graces(tid, cid, take_over)
+            if not take_over:
+                resumed = self._try_resume(row, tid, cid, cols, rows,
+                                           data.get("resume_seq"), binary_output, request.sid)
+                if resumed is not None:
+                    audit.record("terminal_resume",
+                                 detail=self._detail("attach", tid, cid, result="resumed", row=row))
+                    log.info("terminal_resume tid=%s elapsed_ms=%d", tid,
+                             int((time.monotonic() - started) * 1000))
+                    return resumed
+            # No resume happened: drop any remaining grace record for this
+            # terminal before creating a fresh transport under the same CID.
+            self._close_stale_graces(tid, None, True)
             snapshot_meta = None
             live_capture = None
             if self.recovery:
@@ -208,6 +282,11 @@ class TerminalSocket:
                     existing["cancel"].set()
                     existing["retry_attempt"] = 0
                     existing["retry_pending"] = False
+                    if bool(existing.get("binary_output")) != binary_output:
+                        existing["outbuf"] = deque()
+                        existing["outbuf_bytes"] = 0
+                    existing["binary_output"] = binary_output
+                    existing["out_carry"] = b""
                     existing.setdefault("io_lock", RLock())
                     existing.setdefault("resize_lock", Lock())
                     existing.setdefault("scroll_lock", Lock())
@@ -247,7 +326,8 @@ class TerminalSocket:
                 if preserve:
                     rec = existing
                     rec.update(master=master, proc=proc, row=row, closed=False, alive=True,
-                               decoder=codecs.getincrementaldecoder("utf-8")("replace"))
+                               decoder=codecs.getincrementaldecoder("utf-8")("replace"),
+                               out_carry=b"", grace=False, binary_output=binary_output)
                 else:
                     rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
                            "master": master, "proc": proc, "seq": 0, "closed": False,
@@ -255,7 +335,9 @@ class TerminalSocket:
                            "token": token,
                            "io_lock": RLock(), "resize_lock": Lock(),
                            "scroll_lock": Lock(), "scroll_pending": 0,
-                           "decoder": codecs.getincrementaldecoder("utf-8")("replace")}
+                           "decoder": codecs.getincrementaldecoder("utf-8")("replace"),
+                           "binary_output": binary_output, "out_carry": b"",
+                           "outbuf": deque(), "outbuf_bytes": 0, "grace": False}
                 rec.update(generation=rec.get("generation", 0) + 1,
                            cancel=Event(), retry_attempt=0, stable_since=time.monotonic(),
                            connected_at=0.0, cols=cols, rows=rows,
@@ -290,7 +372,7 @@ class TerminalSocket:
                 attached_ok = self._safe_send(request.sid, "terminal_attached",
                                 {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,
                                  "snapshot": snapshot, "snapshot_seq": rec["seq"], "read_only": read_only,
-                                 "writer": writer_cid,
+                                 "writer": writer_cid, "binary_output": bool(rec.get("binary_output")),
                                  "quarantine": quarantine_info,
                                  "history_may_be_incomplete": True,
                                  "restored": row.get("restore_state") == "restored",
@@ -330,6 +412,142 @@ class TerminalSocket:
                 if not rec or not rec["read_only"]:
                     self.registry.release(tid, cid)
             self._error(TerminalError("ATTACH_FAILED", "附件连接失败", 502), tid, cid)
+
+    def _close_stale_graces(self, tid, cid, take_over):
+        """A grace record must never coexist with a different attachment."""
+        with self.lock:
+            for key, rec in list(self.graces.items()):
+                if key[0] != tid or rec.get("closed"):
+                    continue
+                if take_over or key[1] != cid:
+                    self._close_locked(rec, notify=False, announce=False)
+
+    def _try_resume(self, row, tid, cid, cols, rows, resume_seq, binary_output, sid):
+        """Resume a same-CID reconnect from the retention buffer when possible."""
+        if not isinstance(resume_seq, int) or isinstance(resume_seq, bool) or resume_seq < 0:
+            return None
+        with self.lock:
+            rec = self.graces.get((tid, cid))
+            if not rec or rec.get("closed") or not rec.get("grace"):
+                return None
+            if (rec.get("cols") != cols or rec.get("rows") != rows
+                    or bool(rec.get("binary_output")) != binary_output
+                    or rec.get("master") is None or rec.get("retry_pending")):
+                self._close_locked(rec, notify=False, announce=False)
+                return None
+            live = self.attachments.get(tid)
+            if not rec["read_only"] and live is not None and live is not rec:
+                self._close_locked(rec, notify=False, announce=False)
+                return None
+            timer = rec.pop("grace_timer", None)
+            if timer is not None:
+                try:
+                    timer.cancel()
+                except Exception:
+                    pass
+            # Hold the record I/O lock so the running reader cannot emit between
+            # the replay boundary and the sid switch.
+            with rec["io_lock"]:
+                missed = self._collect_missed_locked(rec, resume_seq)
+                if missed is None:
+                    self._close_locked(rec, notify=False, announce=False)
+                    return None
+                end_seq, missed_data = missed
+                self.graces.pop((tid, cid), None)
+                rec["grace"] = False
+                rec["sid"] = sid
+                rec["row"] = row
+                rec["auth_at"] = time.monotonic()
+                rec["cols"], rec["rows"] = cols, rows
+                rec["binary_output"] = binary_output
+                if rec["read_only"]:
+                    self.observers.setdefault(tid, []).append(rec)
+                else:
+                    self.attachments[tid] = rec
+                self.sid_attachments.setdefault(sid, []).append(rec)
+                self.sid_terminals.setdefault(sid, set()).add(tid)
+                writer_cid = None
+                if rec["read_only"]:
+                    writer = self.attachments.get(tid)
+                    writer_cid = writer["cid"] if writer else None
+                ok = self._safe_send(sid, "terminal_resumed",
+                                     {"terminal_id": tid, "connection_id": cid,
+                                      "cols": cols, "rows": rows, "seq": end_seq,
+                                      "data": missed_data, "read_only": rec["read_only"],
+                                      "writer": writer_cid,
+                                      "binary_output": binary_output, "resumed": True})
+                if not ok:
+                    self._close_locked(rec, notify=False, announce=False)
+                    return None
+                return rec
+
+    @staticmethod
+    def _collect_missed_locked(rec, resume_seq):
+        end = rec.get("seq", 0)
+        if resume_seq > end:
+            return None
+        binary = bool(rec.get("binary_output"))
+        if resume_seq == end:
+            return end, (b"" if binary else "")
+        outbuf = rec.get("outbuf")
+        if not outbuf:
+            return None
+        if outbuf[0][0] > resume_seq + 1:
+            return None
+        parts = [chunk for seq, chunk in outbuf if seq > resume_seq]
+        if binary:
+            if any(not isinstance(chunk, (bytes, bytearray)) for chunk in parts):
+                return None
+            return end, b"".join(bytes(part) for part in parts)
+        if any(not isinstance(chunk, str) for chunk in parts):
+            return None
+        return end, "".join(parts)
+
+    def _enter_grace(self, rec, sid):
+        """Detach a transport drop into a short reconnect window."""
+        with self.lock:
+            if rec.get("closed") or rec.get("sid") != sid or rec.get("grace"):
+                return False
+            if rec.get("master") is None or rec.get("retry_pending"):
+                return False
+            if rec.get("cancel"):
+                rec["cancel"].set()
+            if not rec["read_only"]:
+                if self.attachments.get(rec["tid"]) is rec:
+                    self.attachments.pop(rec["tid"], None)
+            else:
+                observers = self.observers.get(rec["tid"], [])
+                if rec in observers:
+                    observers.remove(rec)
+                if not observers:
+                    self.observers.pop(rec["tid"], None)
+            attachments = self.sid_attachments.get(sid, [])
+            if rec in attachments:
+                attachments.remove(rec)
+            ids = self.sid_terminals.get(sid)
+            if ids:
+                ids.discard(rec["tid"])
+                if not ids:
+                    self.sid_terminals.pop(sid, None)
+            rec["grace"] = True
+            rec["grace_sid"] = sid
+            rec["sid"] = None
+            timer = Timer(self.grace_seconds, self._grace_expire, args=(rec,))
+            timer.daemon = True
+            rec["grace_timer"] = timer
+            self.graces[(rec["tid"], rec["cid"])] = rec
+        timer.start()
+        return True
+
+    def _grace_expire(self, rec):
+        with self.lock:
+            key = (rec["tid"], rec["cid"])
+            if self.graces.get(key) is not rec:
+                return
+            self.graces.pop(key, None)
+            if rec.get("closed"):
+                return
+            self._close_locked(rec, notify=False, announce=False)
 
     def _writer(self, data, cols_rows=False):
         tid, cid = self._validate(data)
@@ -539,6 +757,7 @@ class TerminalSocket:
 
     def disconnect(self, reason=None):
         sid = request.sid
+        grace = reason in GRACE_REASONS
         with self.lock:
             for key in list(self.rates):
                 if key[0] == sid:
@@ -552,17 +771,53 @@ class TerminalSocket:
                 # an attachment that now belongs to another connection.
                 if rec.get("closed") or rec.get("sid") != sid:
                     continue
+            if grace and self._enter_grace(rec, sid):
+                audit.record("terminal_grace",
+                             detail=self._detail("disconnect", rec["tid"], rec["cid"], result="grace", row=rec["row"]))
+                continue
             self._close(rec)
             audit.record("terminal_detach", detail=self._detail("disconnect", rec["tid"], rec["cid"], row=rec["row"]))
+        with self.lock:
+            self.send_locks.pop(sid, None)
 
     def _current(self, rec, generation):
         if rec["closed"] or rec.get("generation") != generation:
             return False
+        if rec.get("grace"):
+            return self.graces.get((rec["tid"], rec["cid"])) is rec
         if rec["read_only"]:
             return any(r is rec for r in self.observers.get(rec["tid"], []))
         # The single realtime worker's in-memory map is authoritative; the DB
         # lease is renewed periodically by the reader for cross-process visibility.
         return self.attachments.get(rec["tid"]) is rec
+
+    def _remember_output(self, rec, seq, chunk):
+        outbuf = rec.get("outbuf")
+        if outbuf is None:
+            outbuf = deque()
+            rec["outbuf"] = outbuf
+        outbuf.append((seq, chunk))
+        rec["outbuf_bytes"] = rec.get("outbuf_bytes", 0) + len(chunk)
+        while rec["outbuf_bytes"] > OUTPUT_BUFFER_BYTES and len(outbuf) > 1:
+            _old_seq, old = outbuf.popleft()
+            rec["outbuf_bytes"] -= len(old)
+
+    def _emit_output_locked(self, rec, generation, chunk):
+        """Emit and retain one output frame; caller holds rec['io_lock']."""
+        if rec["closed"] or rec.get("generation") != generation:
+            return True
+        rec["seq"] += 1
+        seq = rec["seq"]
+        self._remember_output(rec, seq, chunk)
+        sid = rec.get("sid")
+        if sid is None:
+            return True
+        return self._safe_send(sid, "terminal_output",
+                               {"terminal_id": rec["tid"], "seq": seq, "data": chunk})
+
+    def _emit_output(self, rec, generation, chunk):
+        with rec["io_lock"]:
+            return self._emit_output_locked(rec, generation, chunk)
 
     def _reader(self, rec, generation=None):
         """Return True only when a transport failure is retryable."""
@@ -595,28 +850,42 @@ class TerminalSocket:
                         return True
                     data = os.read(master, 65536)
                     decoder = rec["decoder"]
+                    binary = bool(rec.get("binary_output"))
+                    if not data and not binary:
+                        tail = decoder.decode(b"", final=True)
+                    else:
+                        tail = ""
                 if not data:
-                    tail = decoder.decode(b"", final=True)
-                    if tail and not rec["closed"]:
+                    if binary:
                         with io_lock:
                             if rec["closed"] or rec.get("generation") != generation:
                                 return True
-                            rec["seq"] += 1
-                            ok = self._safe_send(rec["sid"], "terminal_output",
-                                                 {"terminal_id": rec["tid"], "seq": rec["seq"], "data": tail})
-                        if not ok:
+                            carry = rec.get("out_carry") or b""
+                            rec["out_carry"] = b""
+                            if carry and not self._emit_output_locked(rec, generation, carry):
+                                return False
+                        return True
+                    if tail and not rec["closed"]:
+                        if not self._emit_output(rec, generation, tail):
                             return False
                     return True
+                if binary:
+                    with io_lock:
+                        if rec["closed"] or rec.get("generation") != generation:
+                            return True
+                        combined = (rec.get("out_carry") or b"") + data
+                        safe, carry = utf8_complete_prefix(combined)
+                        rec["out_carry"] = carry
+                        if not safe:
+                            continue
+                        if not self._emit_output_locked(rec, generation, safe):
+                            return False
+                    continue
                 text = decoder.decode(data, final=False)
                 if not text:
                     continue
-                with io_lock:
-                    if rec["closed"] or rec.get("generation") != generation:
-                        return True
-                    rec["seq"] += 1
-                    if not self._safe_send(rec["sid"], "terminal_output",
-                                           {"terminal_id": rec["tid"], "seq": rec["seq"], "data": text}):
-                        return False
+                if not self._emit_output(rec, generation, text):
+                    return False
         except OSError:
             log.debug("attachment reader OSError", exc_info=True)
         except Exception:
@@ -627,9 +896,15 @@ class TerminalSocket:
         retryable = self._reader(rec, generation)
         with self.lock:
             active = self._current(rec, generation)
+            in_grace = bool(rec.get("grace"))
         if active and retryable:
-            self._close_transport(rec)
-            self._retry_transport(rec, generation)
+            if in_grace:
+                # No browser is attached during grace; don't start a background
+                # transport replacement under a dead sid.
+                self._close(rec)
+            else:
+                self._close_transport(rec)
+                self._retry_transport(rec, generation)
         elif active:
             self._close(rec)
 
@@ -657,7 +932,8 @@ class TerminalSocket:
 
     def _retry_transport(self, rec, generation):
         with self.lock:
-            if rec["closed"] or not self._current(rec, generation) or rec.get("retry_pending"):
+            if (rec["closed"] or rec.get("grace") or not self._current(rec, generation)
+                    or rec.get("retry_pending")):
                 return
             rec["retry_pending"] = True
         delay = transport_retry_delay(rec.get("retry_attempt", 0))
@@ -676,7 +952,7 @@ class TerminalSocket:
         """Replace only SSH/kubectl transport; tmux and logical identity stay."""
         with self.lock:
             rec["retry_pending"] = False
-        while self._current(rec, generation):
+        while self._current(rec, generation) and not rec.get("grace"):
             if not rec["read_only"]:
                 try:
                     if self.registry.renew(rec["tid"], rec["cid"], lease=30) is False:
@@ -725,6 +1001,7 @@ class TerminalSocket:
                         return
                     rec.update(master=master, proc=proc, row=row,
                                decoder=codecs.getincrementaldecoder("utf-8")("replace"),
+                               out_carry=b"",
                                generation=generation + 1, connected_at=time.monotonic(),
                                size=(rec.get("cols", 80), rec.get("rows", 24)))
                     generation += 1
@@ -785,6 +1062,15 @@ class TerminalSocket:
     def _close_locked(self, rec, notify, announce=True):
         rec["closed"] = True
         rec["alive"] = False
+        rec["grace"] = False
+        timer = rec.pop("grace_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        if self.graces.get((rec["tid"], rec["cid"])) is rec:
+            self.graces.pop((rec["tid"], rec["cid"]), None)
         if rec.get("cancel"):
             rec["cancel"].set()
         self._close_transport(rec)
@@ -801,15 +1087,17 @@ class TerminalSocket:
                 observers.remove(rec)
             if not observers:
                 self.observers.pop(rec["tid"], None)
-        attachments = self.sid_attachments.get(rec["sid"], [])
-        if rec in attachments:
-            attachments.remove(rec)
-        ids = self.sid_terminals.get(rec["sid"])
-        if ids:
-            ids.discard(rec["tid"])
-            if not ids:
-                self.sid_terminals.pop(rec["sid"], None)
-        if announce:
+        sid = rec.get("sid")
+        if sid is not None:
+            attachments = self.sid_attachments.get(sid, [])
+            if rec in attachments:
+                attachments.remove(rec)
+            ids = self.sid_terminals.get(sid)
+            if ids:
+                ids.discard(rec["tid"])
+                if not ids:
+                    self.sid_terminals.pop(sid, None)
+        if announce and sid is not None:
             if notify:
                 self._safe_send(rec["sid"], "terminal_status",
                                 {"terminal_id": rec["tid"], "status": "readonly",

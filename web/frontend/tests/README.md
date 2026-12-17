@@ -15,5 +15,6 @@
 - `terminalClipboard.test.mjs`
 - `terminalReconnect.test.mjs`
 - `terminalRestore.test.mjs`
+- `terminalStream.test.mjs`
 - `test_docs_lessons.py`
 - `test_publish_spa.py`

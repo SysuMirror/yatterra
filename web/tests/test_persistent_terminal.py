@@ -224,6 +224,21 @@ class FakeAttachment:
         self.killed = True
 
 
+class FakeTimer:
+    def __init__(self, interval, fn, args=(), kwargs=None):
+        self.interval = interval
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs or {}
+        self.daemon = False
+        self.cancelled = False
+        self.started = False
+    def start(self):
+        self.started = True
+    def cancel(self):
+        self.cancelled = True
+
+
 class SocketTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -239,7 +254,8 @@ class SocketTests(unittest.TestCase):
         self.patches = [patch("terminal_socket.Thread", FakeThread),
                         patch("terminal_registry.current_user_obj", return_value=self.actor),
                         patch("terminal_registry.groups.load_state", return_value={"groups": {"g": {"owners": ["alice"], "members": ["alice"]}}}),
-                        patch("terminal_registry.users.can_pod", return_value=True)]
+                        patch("terminal_registry.users.can_pod", return_value=True),
+                        patch("terminal_socket.Timer", FakeTimer)]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -799,6 +815,202 @@ class SocketTests(unittest.TestCase):
             self.assertIn(second["id"], self.terminal.attachments)
             self.terminal._close(self.terminal.attachments[second["id"]])
 
+
+    def test_binary_output_splits_utf8_without_replacement(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa",
+                                  "binary_output": True})
+        rec = self.terminal.attachments[row["id"]]
+        self.assertTrue(self.events("sid-1", "terminal_attached")[-1]["binary_output"])
+        self.sio.events.clear()
+        with patch("terminal_socket.os.read",
+                   side_effect=[b"a\xe4", b"\xb8", b"\xad\xf0", b"\x9f", b"\x98\x80", b""]), \
+                patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+            self.assertTrue(self.terminal._reader(rec))
+        outputs = [(p["seq"], p["data"]) for _, e, p in self.sio.events if e == "terminal_output"]
+        self.assertTrue(all(isinstance(data, bytes) for _, data in outputs))
+        self.assertEqual([seq for seq, _ in outputs], [1, 2, 3])
+        self.assertEqual("".join(data.decode("utf-8") for _, data in outputs), "a中😀")
+        self.terminal._close(rec)
+
+    def test_binary_output_flushes_partial_tail_at_eof(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa",
+                                  "binary_output": True})
+        rec = self.terminal.attachments[row["id"]]
+        self.sio.events.clear()
+        with patch("terminal_socket.os.read", side_effect=[b"x\xe4", b""]), \
+                patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+            self.assertTrue(self.terminal._reader(rec))
+        outputs = [(p["seq"], p["data"]) for _, e, p in self.sio.events if e == "terminal_output"]
+        self.assertEqual([seq for seq, _ in outputs], [1, 2])
+        self.assertEqual(b"".join(data for _, data in outputs).decode("utf-8", "replace"), "x�")
+        self.terminal._close(rec)
+
+    def test_grace_resume_replays_buffer_without_new_transport(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        self.terminal._emit_output(rec, rec["generation"], "one")
+        self.terminal._emit_output(rec, rec["generation"], "two")
+        self.sio.events.clear()
+        attaches = self.attach_count
+        with self.context("sid-1"):
+            self.terminal.disconnect("transport close")
+        self.assertFalse(rec["closed"])
+        self.assertNotIn(row["id"], self.terminal.attachments)
+        self.assertIs(self.terminal.graces[(row["id"], "conn-aaaa")], rec)
+        timer = rec["grace_timer"]
+        self.assertEqual(self.terminal.sid_attachments.get("sid-1", []), [])
+        # Output produced while the browser is gone is retained, not emitted.
+        self.terminal._emit_output(rec, rec["generation"], "three")
+        self.assertEqual([p for _, e, p in self.sio.events if e == "terminal_output"], [])
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, resume_seq=2, cols=80, rows=24))
+        self.assertEqual(self.attach_count, attaches)
+        resumed = self.events("sid-2", "terminal_resumed")[-1]
+        self.assertEqual(resumed["data"], "three")
+        self.assertEqual(resumed["seq"], 3)
+        self.assertFalse(resumed["read_only"])
+        self.assertIs(self.terminal.attachments[row["id"]], rec)
+        self.assertEqual(rec["sid"], "sid-2")
+        self.assertFalse(rec["grace"])
+        self.assertTrue(timer.cancelled)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(rec)
+
+    def test_grace_resume_binary_buffer_and_dimension_guard(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa", "binary_output": True}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        self.terminal._emit_output(rec, rec["generation"], "中".encode())
+        self.terminal._emit_output(rec, rec["generation"], "😀".encode())
+        with self.context("sid-1"):
+            self.terminal.disconnect("ping timeout")
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, resume_seq=1, cols=80, rows=24))
+        resumed = self.events("sid-2", "terminal_resumed")[-1]
+        self.assertIsInstance(resumed["data"], bytes)
+        self.assertEqual(resumed["data"].decode("utf-8"), "😀")
+        self.assertEqual(resumed["seq"], 2)
+        self.assertTrue(resumed["binary_output"])
+        self.terminal._close(rec)
+
+    def test_grace_resume_falls_back_when_range_missing(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        old = self.terminal.attachments[row["id"]]
+        self.terminal._emit_output(old, old["generation"], "one")
+        self.sio.events.clear()
+        attaches = self.attach_count
+        with self.context("sid-1"):
+            self.terminal.disconnect("transport close")
+        with old["io_lock"]:
+            old["outbuf"].clear()
+            old["outbuf_bytes"] = 0
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, resume_seq=0, cols=80, rows=24))
+        self.assertTrue(old["closed"])
+        self.assertEqual(self.attach_count, attaches + 1)
+        new = self.terminal.attachments[row["id"]]
+        self.assertIsNot(new, old)
+        attached = self.events("sid-2", "terminal_attached")[-1]
+        self.assertEqual(attached["snapshot"], "snapshot")
+        self.assertEqual(attached["snapshot_seq"], 0)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(new)
+
+    def test_same_cid_without_resume_closes_old_grace(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        old = self.terminal.attachments[row["id"]]
+        old_proc = old["proc"]
+        with self.context("sid-1"):
+            self.terminal.disconnect("transport close")
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, cols=80, rows=24))
+        self.assertTrue(old["closed"])
+        self.assertTrue(old_proc.killed)
+        new = self.terminal.attachments[row["id"]]
+        self.assertIsNot(new, old)
+        self.assertNotIn((row["id"], "conn-aaaa"), self.terminal.graces)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(new)
+
+    def test_grace_expires_releases_lease_and_transport(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        proc = rec["proc"]
+        with self.context("sid-1"):
+            self.terminal.disconnect("transport error")
+        self.assertFalse(rec["closed"])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._grace_expire(rec)
+        self.assertTrue(rec["closed"])
+        self.assertTrue(proc.killed)
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.assertNotIn((row["id"], "conn-aaaa"), self.terminal.graces)
+
+    def test_different_cid_attachment_closes_grace(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "shared")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        old = self.terminal.attachments[row["id"]]
+        with self.context("sid-1"):
+            self.terminal.disconnect("transport close")
+        self.assertIs(self.terminal.graces[(row["id"], "conn-aaaa")], old)
+        attaches = self.attach_count
+        with self.context("sid-2"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-bbbb",
+                                  "cols": 80, "rows": 24})
+        self.assertTrue(old["closed"])
+        self.assertEqual(self.attach_count, attaches + 1)
+        new = self.terminal.attachments[row["id"]]
+        self.assertIsNot(new, old)
+        self.assertFalse(self.events("sid-2", "terminal_attached")[-1]["read_only"])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-bbbb"))
+        self.terminal._close(new)
+
+    def test_resync_attach_bypasses_duplicate_guard(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        old_proc = rec["proc"]
+        old_generation = rec["generation"]
+        rec["seq"] = 3
+        self.sio.events.clear()
+        attaches = self.attach_count
+        with self.context("sid-1"):
+            self.terminal.attach(dict(payload, resync=True, cols=80, rows=24))
+        self.assertIs(self.terminal.attachments[row["id"]], rec)
+        self.assertEqual(self.attach_count, attaches + 1)
+        self.assertTrue(old_proc.killed)
+        self.assertGreater(rec["generation"], old_generation)
+        self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["snapshot_seq"], 3)
+        self.terminal._close(rec)
 
 class RestTests(unittest.TestCase):
     def setUp(self):

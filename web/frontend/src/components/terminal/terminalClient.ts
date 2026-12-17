@@ -21,7 +21,19 @@ export interface TerminalSession {
 }
 export interface TerminalCapabilities { tmuxInstalled: boolean; version?: string; installHint?: string }
 export interface BusyInfo { terminalId: string; writer: string | null; connectedAt?: string | number }
-export interface AttachOptions { terminalId: string; connectionId: string; cols: number; rows: number; takeOver?: boolean }
+export interface AttachOptions {
+  terminalId: string
+  connectionId: string
+  cols: number
+  rows: number
+  takeOver?: boolean
+  /** Negotiate raw UTF-8 binary output frames instead of JSON-escaped strings. */
+  binaryOutput?: boolean
+  /** Last output sequence the client rendered; enables server retention replay. */
+  resumeSeq?: number
+  /** Force a fresh snapshot on the same attachment after a sequence gap. */
+  resync?: boolean
+}
 export interface TerminalSocket {
   connected: boolean
   on(event: string, handler: (payload: any) => void): void
@@ -45,9 +57,17 @@ export const terminalClient = {
     api.post<TerminalSession>(`${base(pod)}/${encodeURIComponent(id)}/flags`, flags),
   kill: (pod: string, id: string) =>
     api.post(`${base(pod)}/${encodeURIComponent(id)}/kill`),
-  attach: (socket: TerminalSocket, options: AttachOptions) =>
-    socket.emit('terminal_attach', { connection_id: options.connectionId, terminal_id: options.terminalId,
-      cols: options.cols, rows: options.rows, take_over: options.takeOver ?? false }),
+  attach: (socket: TerminalSocket, options: AttachOptions) => {
+    const payload: Record<string, unknown> = {
+      connection_id: options.connectionId, terminal_id: options.terminalId,
+      cols: options.cols, rows: options.rows, take_over: options.takeOver ?? false,
+    }
+    if (options.binaryOutput !== false) payload.binary_output = true
+    if (typeof options.resumeSeq === 'number' && Number.isFinite(options.resumeSeq))
+      payload.resume_seq = options.resumeSeq
+    if (options.resync === true) payload.resync = true
+    socket.emit('terminal_attach', payload)
+  },
   input: (socket: TerminalSocket, terminalId: string, connectionId: string, data: string) =>
     socket.emit('terminal_input', { terminal_id: terminalId, connection_id: connectionId, data }),
   scroll: (socket: TerminalSocket, terminalId: string, connectionId: string, lines: number, direction: 'up' | 'down') =>
