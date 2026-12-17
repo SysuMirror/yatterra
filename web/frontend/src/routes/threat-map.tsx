@@ -352,8 +352,8 @@ export default function ThreatMap() {
         <AiInsightPanel
           page="threat-map"
           title="威胁态势洞察"
-          promptHint="请根据以下威胁数据生成安全洞察摘要，包括：主要威胁来源、攻击模式分析、封禁状态、安全建议。控制在 3-5 行以内。"
-          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} [${(() => { const d = defenseOf(a); return d.who !== '—' ? `${d.who}·${d.act}` : d.act })()}]`).join('\n')}`}
+          promptHint="安全威胁：攻击总量、攻击源 IP 数、封禁状态、主要攻击类型与高频来源；识别最活跃的攻击源与模式，封禁建议只针对数据中的具体 IP。"
+          context={`威胁统计: 总攻击 ${stats.total_attacks ?? attacks.length}, 封禁 ${stats.total_banned ?? 0}, 攻击源IP ${uniqueIps}\n主要模式: ${topPattern}\n威胁等级: ${level.label} (${riskScore}/100)\n攻击类型分布: ${patternStats.map((p) => `${p.label}(${p.n})`).join(', ')}\n最近攻击（前 15 条）:\n${attacks.slice(0, 15).map(a => `  ${a.ip} (${a.city ?? '?'}, ${a.country ?? '?'}) ${a.pattern} x${a.count} [${(() => { const d = defenseOf(a); return d.who !== '—' ? `${d.who}·${d.act}` : d.act })()}]`).join('\n')}`}
         />
         </div>
       )}

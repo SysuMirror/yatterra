@@ -228,17 +228,17 @@ def ai_chat():
 @ai_bp.route("/analyze", methods=["POST"])
 @require_auth()
 def ai_analyze():
-    """Text analysis: summarize, classify, extract, translate, explain.
+    """Text analysis: summarize, classify, extract, translate, explain, insight.
 
     Body: {text, task, categories?, extract_type?, stream?}
-    task: summarize | classify | extract | translate | explain
+    task: summarize | classify | extract | translate | explain | insight
     """
     body = request.get_json(silent=True) or {}
     text = (body.get("text") or "").strip()
     if not text:
         raise bad_request("text is required")
     task = body.get("task", "summarize")
-    if task not in ("summarize", "classify", "extract", "translate", "explain"):
+    if task not in ("summarize", "classify", "extract", "translate", "explain", "insight"):
         raise bad_request(f"Unknown task: {task}")
     categories = body.get("categories")
     extract_type = body.get("extract_type")
@@ -252,10 +252,13 @@ def ai_analyze():
                 "extract": ai_service._SYS_EXTRACT,
                 "translate": ai_service._SYS_TRANSLATE,
                 "explain": ai_service._SYS_EXPLAIN,
+                "insight": ai_service._SYS_INSIGHT,
             }
+            prompt = text if task == "insight" else f"请{task}以下内容：\n\n{text}"
             yield from ai_service.stream_chat(
-                f"请{task}以下内容：\n\n{text}",
-                system=sys_map.get(task, ""), max_tokens=4096, user=_user())
+                prompt,
+                system=sys_map.get(task, ""),
+                max_tokens=1024 if task == "insight" else 4096, user=_user())
         return _sse_stream(gen())
 
     result = ai_service.analyze_text(text, task=task, categories=categories,

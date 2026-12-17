@@ -37,20 +37,101 @@ _MAX_TOKENS = 2048
 
 _PREFIX = "insight:"    # kvcache key prefix (becomes yt:insight:<page>)
 
-# Generic ops-summary prompt (matches AiInsightPanel default)
-_DEFAULT_PROMPT = (
-    "请根据以下平台数据生成简洁的运维洞察摘要，包括：关键状态、潜在风险、建议操作。控制在 3-5 行以内。"
-)
+# 洞察 prompt 由两部分组成：
+# 1) ai_service._SYS_INSIGHT（角色、事实约束、输出格式，task="insight"）
+# 2) 本文件的「分析重点」——告诉模型每个页面该关注什么、哪些展示限制不算异常。
+# 修改任一部分后请 bump _PROMPT_REV，使缓存指纹失效，后台会自动重新生成。
+_PROMPT_REV = "2026-12-18-4"
 
-# Per-page custom prompt prefixes (only threat-map overrides)
-PROMPT_HINTS = {
-    "threat-map": (
-        "请根据以下威胁数据生成安全洞察摘要，包括：主要威胁来源、攻击模式分析、封禁状态、安全建议。控制在 3-5 行以内。"
+# Default focus when a page has no tailored entry.
+_DEFAULT_FOCUS = "概括整体状态，识别最值得关注的风险并给出针对性操作。"
+
+# Per-page focus. Keep each entry to what matters on that page; global rules
+# (grounding, no-hallucination, output format) live in _SYS_INSIGHT.
+_PAGE_FOCUS = {
+    "dashboard": (
+        "集群总览：Pod 运行/失败、主机内存与磁盘、GPU 利用率与显存、K3s 节点、威胁拦截。"
+        "只指出真正异常或接近阈值的项，不要逐项复述正常数据。"
+    ),
+    "pod": (
+        "Pod 总览：运行/停止/失败数量以及失败或异常 Pod。列表为部分展示；"
+        "不要根据 Pod 名称猜测用途、环境或归属。"
+    ),
+    "gpu": (
+        "GPU 资源：各卡利用率、显存占用、温度。关注显存接近上限、高负载或高温、长期闲置卡；"
+        "结合显存与利用率判断是否存在常驻占用。"
+    ),
+    "host": (
+        "主机健康：CPU 核数与负载、内存/磁盘占用率、运行时间、Pod 数量。"
+        "负载需结合核数评估，内存或磁盘超过 80% 应警示。"
     ),
     "fleet": (
-        "请根据以下多主机集群数据生成集群健康洞察摘要，包括：关键状态、潜在风险(单点/资源瓶颈/离线)、建议操作。控制在 3-5 行以内。"
+        "多主机集群：在线/离线/数据陈旧主机，各主机 CPU、内存、负载与 GPU 指标。"
+        "优先关注离线、数据陈旧和资源瓶颈，不要罗列正常主机。"
+    ),
+    "infra": (
+        "基础设施总览：主机资源、MinIO、MySQL/Redis/Qdrant、反代与 FRP 隧道状态。"
+        "关注未运行或异常组件。"
+    ),
+    "storage": (
+        "存储：MinIO 状态、桶数量、访问密钥概况。关注服务未运行、桶为空或密钥配置异常；"
+        "密钥列表为部分展示。"
+    ),
+    "databases": (
+        "数据库：MySQL/Redis/Qdrant 运行状态与凭证概况。仅评估数据中列出的服务；"
+        "凭证列表为部分展示（仅前 N 条），未展示条目不算缺失。"
+    ),
+    "proxy": (
+        "反向代理：映射数量、启用/禁用、FRP 隧道与容器状态。映射列表为部分展示（仅前 20 条）；"
+        "FRP 0/0 表示未配置隧道，不一定是异常。"
+    ),
+    "audit": (
+        "审计：最近审计条数、失败/删除/登录次数、操作分布与最近事件。"
+        "展示的是最近部分记录，不代表全量；关注异常操作或失败集中。"
+    ),
+    "ops": (
+        "运维总览：审计事件、威胁拦截与主机负载的综合态势，指出异常或需要关注的变化。"
+    ),
+    "users": (
+        "用户：用户总数、角色分布与账号列表（部分展示）。关注权限分布或异常账号；"
+        "不要猜测用户身份或用途。"
+    ),
+    "threat-map": (
+        "安全威胁：攻击总量、封禁数与攻击源数量；点出最活跃的 1-2 个攻击源（IP/类型/次数）和主要模式，"
+        "封禁建议只针对具体 IP。攻击列表仅展示前 15 条。"
+    ),
+    "mcp": (
+        "MCP 服务：服务器数量、启用状态与传输方式。数据仅含配置概况，没有调用量/错误率；"
+        "配置正常时如实写正常，不要编造运行风险；数量为 0 时如实说明。"
+    ),
+    "dev": (
+        "开发资源：Agent 数量与运行状态、MCP/LLM/Harness 数量、LLM 用量。只基于给出的维度判断。"
+    ),
+    "harness": (
+        "Agent 编排：Agent 与编排文件数量、运行中的 Agent 数。"
+        "不要根据文件名推测编排内容或用途；数据只有数量与状态，正常时不要硬凑风险。"
+    ),
+    "llm": (
+        "LLM 配置与用量：Provider 数量、默认/禁用状态、模型与 Token 用量结构。"
+        "关注单点与用量异常；没有延迟/错误率数据，不要编造。"
+    ),
+    "shared": (
+        "共享目录：条目总数、目录/文件数量与列表（部分展示）。仅描述概况，不要推测文件内容或用途；"
+        "正常时无需找风险。"
+    ),
+    "scan": (
+        "安全巡检：ARTEX findings 数量、分类分布、AI 分析状态、GitHub issue 统计，"
+        "以及静态安全检查/暴露与隔离/Pod 巡逻与画像的 AI 评估结果。"
+        "重点看凭据泄漏、核心代码等高危类别占比与未完成项；数据未给出密钥是否仍有效，不要断言。"
     ),
 }
+
+_POD_DETAIL_FOCUS = (
+    "单个 Pod：结合项目用途、技术栈、入口、部署应用与最近变更，说明该项目在做什么及当前状态；"
+    "指出最近代码变更或部署异常带来的风险并给出建议。资料未提供的信息直接说明，"
+    "不要根据 Pod 名称或成员猜测。"
+)
+
 
 def _cache_key(page):
     """Redis key for *page*'s on-demand LLM summary.
@@ -69,10 +150,12 @@ def _cache_key(page):
 # in GATHERERS (the sweep can't enumerate live pods); _resolve_gatherer() maps
 # them to _g_pod_detail(name) on demand.
 _POD_PREFIX = "pod"
-_POD_DETAIL_PROMPT = (
-    "请根据以下单个 Pod 的资料，说明该 Pod 里的项目在做什么、当前状态与最近代码变更，"
-    "指出潜在风险与建议操作。控制在 4-6 行以内。"
-)
+
+
+def _build_prompt(page, ctx):
+    """User message for a page insight; system prompt lives in ai_service."""
+    focus = _POD_DETAIL_FOCUS if page.startswith(_POD_PREFIX + ":") else _PAGE_FOCUS.get(page, _DEFAULT_FOCUS)
+    return f"页面：{page}\n分析重点：{focus}\n\n数据：\n{ctx}"
 
 
 # ── helpers ────────────────────────────────────────────────────
@@ -127,7 +210,7 @@ def _g_dashboard():
     _kver = next((n.get("version", "") for n in (k3s.get("nodes") or []) if n.get("version")), "")
     lines.append(f"K3s: {k3s.get('count', '?')} 节点, 版本 {_kver or '?'}")
     lines.append(f"Agent: {len(agents)} 个, MCP: {len(mcp)} 个, LLM: {len(providers)} 个")
-    lines.append(f"最近审计: {len(audit_entries)} 条")
+    lines.append(f"最近审计: 显示最近 {len(audit_entries)} 条")
     if threat:
         st = threat.get("stats", {})
         lines.append(f"威胁: {st.get('total_attacks', 0)} 次攻击, {st.get('total_banned', 0)} 个封禁")
@@ -142,7 +225,8 @@ def _g_dashboard():
     # pod list (first 20)
     pod_items = list(pods.items())[:20]
     if pod_items:
-        lines.append("Pod 列表:")
+        note = f"（仅列前 {len(pod_items)} 个，共 {len(pods)} 个）" if len(pods) > len(pod_items) else ""
+        lines.append(f"Pod 列表{note}:")
         for name, _ in pod_items:
             lines.append(f"  {name} [{statuses.get(name, '?')}]")
     return "\n".join(lines)
@@ -158,8 +242,12 @@ def _g_pod():
     stopped = sum(1 for s in statuses.values() if s in ("Stopped", "Succeeded"))
     failed = sum(1 for s in statuses.values() if s in ("Failed", "CrashLoopBackOff", "Error"))
     lines = [f"Pod 总数: {len(pods)}, 运行 {running}, 停止 {stopped}, 失败 {failed}"]
-    for name in list(pods.keys())[:25]:
-        lines.append(f"  {name} [{statuses.get(name, '?')}]")
+    shown = list(pods.keys())[:25]
+    if shown:
+        note = f"（仅列前 {len(shown)} 个，共 {len(pods)} 个）" if len(pods) > len(shown) else ""
+        lines.append(f"Pod 列表{note}:")
+        for name in shown:
+            lines.append(f"  {name} [{statuses.get(name, '?')}]")
     return "\n".join(lines)
 
 
@@ -199,7 +287,8 @@ def _g_pod_detail(name):
     except Exception:
         deps = []
     if deps:
-        lines.append(f"部署应用: {len(deps)} 个")
+        note = "（仅列前 10 个）" if len(deps) > 10 else ""
+        lines.append(f"部署应用: {len(deps)} 个{note}")
         for d in deps[:10]:
             lines.append(
                 f"  {d.get('name', '?')} [{d.get('kind', '?')}/{d.get('last_status', '?')}] "
@@ -355,6 +444,8 @@ def _g_storage():
     ]
     for k in (keys or [])[:10]:
         lines.append(f"  {k.get('label', k.get('id','?'))}: 桶={k.get('bucket','?')}, 权限={k.get('perm','rw')}")
+    if len(keys or []) > 10:
+        lines.append(f"（密钥列表仅展示前 10 个，共 {len(keys)} 个）")
     return "\n".join(lines)
 
 
@@ -363,14 +454,16 @@ def _g_databases():
 
     st = _safe(db_svc.status) or {}
     creds = _safe(db_svc.list_creds) or []
+    shown_creds = creds[:15]
+    cred_note = f"（仅展示前 {len(shown_creds)} 条，共 {len(creds)} 条）" if len(creds) > len(shown_creds) else ""
     lines = [
         "数据库状态: " + ", ".join(
             f"{s}={'运行' if st.get(s,{}).get('ready') else '启动中' if st.get(s,{}).get('deployed') else '未部署'}"
             for s in ("mysql", "redis", "qdrant")
         ),
-        f"凭证: {len(creds)} 个",
+        f"凭证: {len(creds)} 个{cred_note}",
     ]
-    for c in creds[:15]:
+    for c in shown_creds:
         lines.append(f"  {c.get('service','?')}: {c.get('group', c.get('username', c.get('id','?')))}")
     return "\n".join(lines)
 
@@ -388,9 +481,11 @@ def _g_proxy():
         f"反代映射: {len(mappings)} 个 ({enabled} 启用, {disabled} 禁用), "
         f"FRP 隧道 {frpc.get('running',0)}/{frpc.get('total',0)} 运行, "
         f"反代容器 {'运行中' if px.get('container_running') else '停止'}",
-        "映射列表:",
     ]
-    for m in mappings[:20]:
+    shown = mappings[:20]
+    note = f"（仅展示前 {len(shown)} 个，共 {len(mappings)} 个）" if len(mappings) > len(shown) else ""
+    lines.append(f"映射列表{note}:")
+    for m in shown:
         lines.append(f"  {m.get('subdomain','?')} → :{m.get('port','?')} {'✓' if m.get('enabled',True) else '✗'} {m.get('note','')}")
     return "\n".join(lines)
 
@@ -416,9 +511,9 @@ def _g_audit():
             actors.add(e["actor"])
     top = sorted(dist.items(), key=lambda x: -x[1])[:8]
     lines = [
-        f"审计日志: 共 {len(entries)} 条, 失败/删除 {fail}, 登录 {login}, 活跃用户 {len(actors)}",
+        f"审计日志: 最近 {len(entries)} 条, 失败/删除 {fail}, 登录 {login}, 活跃用户 {len(actors)}",
         f"操作分布: {', '.join(f'{a}({c})' for a, c in top)}",
-        "最近事件:",
+        "最近事件（前 20 条）:",
     ]
     for e in entries[:20]:
         lines.append(f"  {e.get('ts','')} {e.get('actor','?')} {e.get('action','')} {e.get('detail','')}")
@@ -435,7 +530,7 @@ def _g_ops():
     st = threat.get("stats", {})
     lines = [
         f"运维概览: 审计 {len(entries)} 条, 威胁 {st.get('total_attacks',0)} 次攻击/{st.get('total_banned',0)} 封禁, 主机负载 {load.get('load1','?')}",
-        "最近审计:",
+        "最近审计（前 10 条）:",
     ]
     for e in entries[:10]:
         lines.append(f"  {e.get('ts','')} {e.get('actor','?')} {e.get('action','')}")
@@ -453,9 +548,11 @@ def _g_users():
     lines = [
         f"用户总数: {len(ulist)}",
         f"角色分布: {', '.join(f'{r}={c}' for r, c in sorted(roles.items()))}",
-        "用户列表:",
     ]
-    for u in ulist[:30]:
+    shown = ulist[:30]
+    note = f"（前 {len(shown)} 个，共 {len(ulist)} 个）" if len(ulist) > len(shown) else ""
+    lines.append(f"用户列表{note}:")
+    for u in shown:
         lines.append(f"  {u.get('username', u.get('name','?'))} [{u.get('role','?')}]")
     return "\n".join(lines)
 
@@ -470,7 +567,7 @@ def _g_threat_map():
     banned = sum(1 for a in attacks if a.get("banned"))
     lines = [
         f"威胁统计: 总攻击 {st.get('total_attacks', len(attacks))}, 封禁 {st.get('total_banned', banned)}, 攻击源IP {len(ips)}",
-        "最近攻击:",
+        "最近攻击（前 15 条）:",
     ]
     for a in attacks[:15]:
         lines.append(
@@ -503,7 +600,7 @@ def _g_dev():
     lines = [
         f"开发概览: Agent {len(agents)} 个 ({running} 运行中), MCP {len(mcp)} 个, LLM {len(providers)} 个, Harness {len(harnesses)} 个",
         f"LLM用量: {usage.get('total',0)} tokens, {usage.get('calls',0)} 次调用",
-        "Agent列表:",
+        "Agent列表（前 10 个）:",
     ]
     for a in agents[:10]:
         lines.append(f"  {a.get('label', a.get('id','?'))} [{'运行中' if a.get('run_id') else '空闲'}]")
@@ -519,7 +616,7 @@ def _g_harness():
     running = sum(1 for a in agents if a.get("run_id"))
     lines = [
         f"Agent 编排: {len(agents)} 个 Agent ({running} 运行中), {len(harnesses)} 个编排",
-        "编排:",
+        "编排（前 15 个）:",
     ]
     for h in harnesses[:15]:
         lines.append(f"  {h}")
@@ -548,6 +645,8 @@ def _g_shared():
     dirs = sum(1 for e in items if e.get("is_dir"))
     files = len(items) - dirs
     lines = [f"共享目录: {len(items)} 个条目 ({dirs} 目录, {files} 文件)"]
+    if len(items) > 20:
+        lines.append(f"条目列表仅展示前 20 条，共 {len(items)} 条")
     for e in items[:20]:
         tag = "📁" if e.get("is_dir") else "📄"
         sz = f"({e.get('size',0)})" if not e.get("is_dir") and e.get("size") else ""
@@ -650,26 +749,26 @@ def _compute_one(page, force=False):
     if not ctx or len(ctx) < 10:
         return None
 
-    fp = hashlib.sha1(ctx.encode("utf-8", "replace")).hexdigest()[:16]
+    prompt = _build_prompt(page, ctx)
+    # Prompt revision participates in the fingerprint so prompt changes trigger
+    # a regeneration even when the underlying page data is unchanged.
+    fp = hashlib.sha1(f"{_PROMPT_REV}\n{prompt}".encode("utf-8", "replace")).hexdigest()[:16]
     key = _cache_key(page)   # pod pages → insight:pod:<name>:detail (ownership split)
     prev = kvcache.get(key)
     if not force and isinstance(prev, dict):
         if prev.get("fp") == fp:
             kvcache.set(key, prev, ttl=TTL)   # unchanged → re-warm only
             return prev
+        # A prompt revision always recomputes immediately; only data-driven
+        # changes are throttled by _MIN_RECOMPUTE.
+        same_rev = prev.get("rev") == _PROMPT_REV
         try:
             last = float(prev.get("ts") or 0)
         except (TypeError, ValueError):
             last = 0.0
-        if time.time() - last < _MIN_RECOMPUTE:
+        if same_rev and time.time() - last < _MIN_RECOMPUTE:
             kvcache.set(key, prev, ttl=TTL)   # changed but rate-limited
             return prev
-
-    if page.startswith(_POD_PREFIX + ":"):
-        hint = _POD_DETAIL_PROMPT
-    else:
-        hint = PROMPT_HINTS.get(page, _DEFAULT_PROMPT)
-    prompt = f"{hint}\n\n数据:\n{ctx}"
 
     # per-caller 日配额(YATTERRA_LLM_DAILY_INSIGHT, 默认 0 不限): 超限降级
     # —— 本页不生成 AI 摘要, 缓存过期后返回 None(前端显示无摘要)。
@@ -685,15 +784,17 @@ def _compute_one(page, force=False):
 
     try:
         import ai_service
-        content = ai_service.analyze_text(prompt, task="summarize", user="insight-bot",
+        content = ai_service.analyze_text(prompt, task="insight", user="insight-bot",
                                           component="insight")
     except Exception as e:
         log.warning("insight: LLM failed for %s: %s", page, e)
         return None
-    if not content:
+    content = (content or "").strip()
+    if len(content) < 10 or content in ("{}", "[]", "null"):
+        log.warning("insight: empty/invalid LLM output for %s", page)
         return None
 
-    result = {"content": content, "ts": time.time(), "fp": fp}
+    result = {"content": content, "ts": time.time(), "fp": fp, "rev": _PROMPT_REV}
     kvcache.set(key, result, ttl=TTL)
     log.info("insight: computed %s (%d chars)", page, len(content))
     return result

@@ -98,10 +98,9 @@ export function AiInsightPanel({
     setError('')
     setSummary('')
     try {
-      const prompt = promptHint
-        ? `${promptHint}\n\n数据:\n${ctx}`
-        : `请根据以下平台数据生成简洁的运维洞察摘要，包括：关键状态、潜在风险、建议操作。控制在 3-5 行以内。\n\n数据:\n${ctx}`
-      const res = await aiApi.analyze({ text: prompt, task: 'summarize' })
+      const focus = promptHint || '概括整体状态，识别最值得关注的风险并给出针对性操作。'
+      const prompt = `页面：${page ?? ''}\n分析重点：${focus}\n\n数据：\n${ctx}`
+      const res = await aiApi.analyze({ text: prompt, task: 'insight' })
       setSummary(res.content)
       setInsightTs(Date.now() / 1000)
     } catch (e: any) {
@@ -109,7 +108,7 @@ export function AiInsightPanel({
     } finally {
       setLoading(false)
     }
-  }, [promptHint])
+  }, [page, promptHint])
 
   // ── On mount: try cached insight first ──
   useEffect(() => {

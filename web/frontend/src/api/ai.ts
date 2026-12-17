@@ -14,7 +14,7 @@ export interface AiChatRequest {
 
 export interface AiAnalyzeRequest {
   text: string
-  task: 'summarize' | 'classify' | 'extract' | 'translate' | 'explain'
+  task: 'summarize' | 'classify' | 'extract' | 'translate' | 'explain' | 'insight'
   categories?: string[]
   extract_type?: string
   stream?: boolean
