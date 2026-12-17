@@ -133,7 +133,7 @@ function BucketBrowser({ bucket, onClose }: { bucket: string; onClose: () => voi
 
 /** 存储概览: 指标卡 + 各桶容量条形图。数据来自 /infra/storage/stats(60s 缓存)。 */
 function StorageOverview({ keysCount }: { keysCount: number }) {
-  const dark = useThemeStore((s) => s.dark)
+  const dark = useThemeStore((s) => s.resolved === 'dark')
   const { data: stats } = useQuery<any>({
     queryKey: ['infra-storage-stats'],
     queryFn: () => api.get('/infra/storage/stats').catch(() => null),

@@ -76,6 +76,12 @@ export default function Reports() {
 
   const report = list.find(r => r.id === activeReport) ?? initialReport
 
+  const selectReport = (id: string) => {
+    setActiveReport(id)
+    if (window.location.hash !== `#${id}`) {
+      window.history.pushState(null, '', `#${id}`)
+    }
+  }
   useEffect(() => {
     const sync = () => {
       const id = window.location.hash.replace(/^#/, '')
@@ -83,7 +89,11 @@ export default function Reports() {
     }
     sync()
     window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
+    window.addEventListener('popstate', sync)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('popstate', sync)
+    }
   }, [list])
   const q = reportQuery.trim().toLowerCase()
   const reportHit = (r: (typeof list)[number]) => {
@@ -181,7 +191,7 @@ export default function Reports() {
                 <div key={r.id}>
                   <button
                     type="button"
-                    onClick={() => setActiveReport(r.id)}
+                    onClick={() => selectReport(r.id)}
                     className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
                       isActive ? 'bg-white/[.06] text-white' : 'text-slate-400 hover:bg-white/[.03] hover:text-slate-200'
                     }`}
@@ -256,7 +266,7 @@ export default function Reports() {
               <button
                 key={r.id}
                 type="button"
-                onClick={() => setActiveReport(r.id)}
+                onClick={() => selectReport(r.id)}
                 className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs transition-colors ${
                   r.id === activeReport
                     ? 'border-cyan-200/30 bg-cyan-300/[.1] text-cyan-100'

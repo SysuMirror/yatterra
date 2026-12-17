@@ -227,7 +227,7 @@ export default function InfraDatabases() {
       credsByService[svc].push(c)
     }
   }
-  const dark = useThemeStore((s) => s.dark)
+  const dark = useThemeStore((s) => s.resolved === 'dark')
   const readyCount = dbServices.filter((s) => mergedData?.status?.[s]?.ready).length
   const pendingCount = dbServices.filter((s) => mergedData?.status?.[s]?.deployed && !mergedData?.status?.[s]?.ready).length
   const credsChartData = Object.entries(credsByService)

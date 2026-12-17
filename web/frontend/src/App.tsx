@@ -3,7 +3,7 @@ import { Routes, Route, Outlet, useNavigate, useLocation, Navigate, useSearchPar
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import AuthLayout from './routes/_auth.layout'
 import MainLayout from './routes/_layout'
-import { api, getCsrfToken } from './api/client'
+import { api, ApiError, getCsrfToken } from './api/client'
 import { useAuthStore } from './stores/auth'
 import { useAuth } from './hooks/useAuth'
 import { Link } from 'react-router'
@@ -63,7 +63,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const { isLoggedIn, login, logout } = useAuthStore()
 
-  const { data, isError, refetch } = useQuery({
+  const { data, error, isError, refetch } = useQuery({
     queryKey: ['auth-check'],
     queryFn: () => api.get<{ is_logged_in: boolean; user: string; user_id?: string | null; username?: string | null; display_name?: string | null; avatar_url?: string | null; display_source?: string | null; role: string; perms: string[] }>('/auth/me'),
     staleTime: 300_000,       // 5 min — don't re-check on every navigation
@@ -149,10 +149,11 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // Only a hard 401 while we hold no cached login sends us to /login. Any
     // other error (offline, 5xx, timeout) leaves the cached login alone.
-    if (isError && !isLoggedIn && location.pathname !== '/login') {
+    if (error instanceof ApiError && error.status === 401
+        && !isLoggedIn && location.pathname !== '/login') {
       leaveForLogin()
     }
-  }, [isError, isLoggedIn, leaveForLogin, location.pathname])
+  }, [error, isLoggedIn, leaveForLogin, location.pathname])
 
   // 任意业务接口返回 401 → 立即复查 session。data-effect 里的双查逻辑
   // (再问一次才信)会处理多入口 cookie 竞态,确认失效才 logout+跳登录页。

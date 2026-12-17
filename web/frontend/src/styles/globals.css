@@ -16,7 +16,7 @@
   --surface-1: #ffffff;      /* 兼容旧名, 恒等于 surface-0 */
   --surface-2: #f5f5f4;
   --surface-3: #edeceb;
-  --surface-4: #1c1917;      /* 内嵌深色区(终端/代码), 语义不变 */
+  --surface-4: #fafaf9;      /* 内嵌编辑器/终端,跟随明暗主题 */
   --canvas: #fafaf9;
   --line: #e7e5e4;
   --line-strong: #d6d3d1;
@@ -99,7 +99,7 @@
   --surface-1: #101012;
   --surface-2: #1a1a1c;
   --surface-3: #222224;
-  --surface-4: #060607;
+  --surface-4: #0c0c0e;
   --canvas: #0c0c0e;
   --line: rgba(255,255,255,.08);
   --line-strong: rgba(255,255,255,.16);

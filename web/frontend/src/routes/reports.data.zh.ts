@@ -1,6 +1,7 @@
 // 技術報告繁體中文版(書面語)。譯自 reports.data.ts;結構與英文版完全同構。
 // 圖注按 reportDiagrams[report.id] 數組順序對應;SVG 內部標籤保留英文。
 import type { Report } from './reports.data'
+import { tr005Zh } from './reports.architecture'
 
 export const tr001Zh = {
   "id": "tr-001",
@@ -900,7 +901,7 @@ export const tr004CaptionsZh: string[] = [
   "Fig. 6.1 — 每一個可選控制都有關閉開關；safety 是剩餘，編碼為檢查處的註解與釘住關閉行為的測試。"
 ]
 
-export const reportsZh: Report[] = [tr001Zh, tr002Zh, tr003Zh, tr004Zh]
+export const reportsZh: Report[] = [tr001Zh, tr002Zh, tr003Zh, tr004Zh, tr005Zh]
 
 export const captionsZh: Record<string, string[]> = {
   'tr-001': tr001CaptionsZh,

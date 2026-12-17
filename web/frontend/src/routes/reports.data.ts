@@ -1,4 +1,6 @@
-// 自动生成:reports-rewrite workflow 产物。请勿手改;重新生成见 /tmp/gen_reports_data.py
+// Existing reports are generated; TR-005 is maintained separately.
+import { tr005 } from './reports.architecture'
+
 export interface Subsection {
   title: string
   paragraphs: string[]
@@ -19,7 +21,7 @@ export interface Report {
   sections: Section[]
 }
 
-export const reports: Report[] = [
+const generatedReports: Report[] = [
   {
     "id": "tr-001",
     "label": "TR-001 / INTERCONNECT",
@@ -879,3 +881,5 @@ export const reports: Report[] = [
     ]
   }
 ]
+
+export const reports: Report[] = [...generatedReports, tr005]

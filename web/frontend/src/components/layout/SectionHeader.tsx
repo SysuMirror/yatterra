@@ -16,7 +16,7 @@ interface SectionHeaderProps {
   /** 透传为 section 上的 data-onboarding-target */
   onboardingTarget?: string
   className?: string
-  children: React.ReactNode
+  children?: React.ReactNode
 }
 
 /** 全站唯一 section 形制:glass-card 容器 + text-title 标题 + 右对齐 mono 计数。

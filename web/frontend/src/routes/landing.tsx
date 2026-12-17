@@ -13,6 +13,7 @@ const reports = [
   { label: 'TR-002 / AGENTOPS', title: 'AI-Native Platform Operations: Assistant Architectures and Tool Governance', desc: 'An account of integrating language-model agents directly into an operational platform: multi-modal assistance, continuous code profiling, hybrid structural–semantic indexing, and permission-scoped tool access.', tags: ['LLM Agents', 'Code Indexing', 'Tool Governance'], date: '2026-10', href: '/reports#tr-002' },
   { label: 'TR-003 / HARDENING', title: 'Reliability Engineering for Single-Administrator Infrastructure', desc: 'A systematic treatment of layered self-healing, automated deployment, push-based alerting, and federated identity — keeping small-scale platforms dependable without a dedicated operations team.', tags: ['Self-Healing', 'SSO', 'Hardening'], date: '2026-10', href: '/reports#tr-003' },
   { label: 'TR-004 / SAFETY', title: 'Fail-Closed Safety Surfaces on an LLM-Operated Multi-Tenant Platform', desc: 'We reconstruct the guest-to-root chain that leaked host credentials through an anonymous session, then present the remainder that still holds when every optional control is off: a read-only allowlist with a fail-closed hard floor, an absolute session lifetime, uniform denials that are not existence oracles, and a four-layer inspection ladder in which the platform pentests its own tenants.', tags: ['Fail-Closed', 'Allowlist', 'Pentest'], date: '2026-11', href: '/reports#tr-004' },
+  { label: 'TR-005 / ARCHITECTURE', title: 'Lifecycle Boundaries for a Single-Administrator Platform', desc: 'An implementation review and staged migration plan: explicit worker lifecycles, durable jobs with backpressure, repositories separated from provisioners, and fail-closed account suspension across every credential path.', tags: ['Architecture', 'Durable Jobs', 'Authentication'], date: '2026-12', href: '/reports#tr-005' },
 ]
 
 function Reveal({ children, delay = 0, className = '', pop = false }: { children: ReactNode; delay?: number; className?: string; pop?: boolean }) {
@@ -231,7 +232,7 @@ export default function Landing() {
             </div>
             <Reveal delay={.14} className="terra-hero-visual">
               <figure className="terra-still">
-                <img src="/landing/hero.jpg" alt={c.illus.stills.heroAlt} width={1600} height={900} />
+                <img src="/landing/hero.jpg" alt={c.illus.stills.heroAlt} width={1600} height={900} fetchPriority="high" decoding="async" />
               </figure>
             </Reveal>
           </div>
@@ -260,7 +261,7 @@ export default function Landing() {
             />
             <Reveal>
               <figure className="terra-still terra-still-wide">
-                <img src="/landing/path.jpg" alt={c.illus.stills.pathAlt} width={1600} height={900} />
+                <img src="/landing/path.jpg" alt={c.illus.stills.pathAlt} width={1600} height={900} loading="lazy" decoding="async" />
                 <figcaption>{c.illus.stills.pathCaption}</figcaption>
               </figure>
             </Reveal>
@@ -294,7 +295,7 @@ export default function Landing() {
             />
             <Reveal>
               <figure className="terra-still terra-still-wide">
-                <img src="/landing/layer.jpg" alt={c.illus.stills.layerAlt} width={1600} height={900} />
+                <img src="/landing/layer.jpg" alt={c.illus.stills.layerAlt} width={1600} height={900} loading="lazy" decoding="async" />
                 <figcaption>{c.illus.stills.layerCaption}</figcaption>
               </figure>
             </Reveal>
