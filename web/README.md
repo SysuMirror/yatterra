@@ -30,7 +30,7 @@ Flask 应用（`app.py`）+ 一组扁平的功能模块 + 前端 SPA。gunicorn 
 
 **用户与权限**
 - `users.py` — 4 角色 + Pod 级 owner/member 权限；MySQL 存储；API Token
-- `audit.py` — 审计流水（写 `/srv/yatterra/audit.log`）
+- `audit.py` — 审计流水（写 `/opt/yatterra/audit.log`）
 - `oauth2_login.py` — SSE Market / UniSSO OAuth
 
 **AI 能力**
@@ -63,10 +63,12 @@ Flask 应用（`app.py`）+ 一组扁平的功能模块 + 前端 SPA。gunicorn 
 ## 常用操作
 
 ```bash
-sudo systemctl restart yatterra-web              # 改后端后必做
+# after backend changes: locked USR2 reload, readiness-gated cutover
+cd /opt/yatterra/web && sudo ../scripts/reload_web.sh "$(date -u +%Y%m%dT%H%M%SZ)"
 sudo journalctl -u yatterra-web -n 50 --no-pager
 curl --noproxy '*' -s http://127.0.0.1:8090/health
-PYTHONPATH=/srv/yatterra/web python3 -m unittest discover -s /srv/yatterra/web/tests -v
+PYTHONPATH=/opt/yatterra/web python3 -m unittest discover -s /opt/yatterra/web/tests -v
 ```
 
-详细操作指南见 [SKILL.md](SKILL.md)。
+详细操作指南见 [SKILL.md](SKILL.md)。USR2 保留 listener，但 Socket.IO 客户端会重连；
+tmux/恢复机制保留终端状态，内存 AI run/旧式 PTY 附件不会迁移。硬重启仅用于灾难恢复。

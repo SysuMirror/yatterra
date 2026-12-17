@@ -9,17 +9,25 @@ description: 改 YatTerra 平台后端（Flask 应用、Agent 引擎、Pod 生�
 
 ```bash
 # 1. 改 web/*.py
-# 2. 语法自检
-python3 -c "import ast;ast.parse(open('/srv/yatterra/web/XXX.py').read())"
-# 3. 重启（唯一让改动生效的方式）
-sudo systemctl restart yatterra-web && sleep 5
+# 2. 语法 + Gunicorn 配置/导入预检
+cd /opt/yatterra/web
+sudo python3 -m gunicorn -c gunicorn.conf.py --check-config app:app
+# 3. 分代安全重载（内部 readiness 通过后才 TERM 旧 master）
+cd /opt/yatterra/web && sudo ../scripts/reload_web.sh "$(date -u +%Y%m%dT%H%M%SZ)"
 curl --noproxy '*' -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8090/health
 # 4. 看日志确认后台线程起来了
 sudo journalctl -u yatterra-web -n 30 --no-pager
 ```
 
 `preload_app=False` + `workers=1`：没有热重载，也没有多进程一致性问题。
-后台线程（`metrics` / `insight` / `req_loop` 等）在 worker 内启动，重启即重启它们。
+后台线程（`metrics` / `insight` / `req_loop` 等）在 worker 内启动，重载即重启它们。
+
+`web_supervisor.py` 作为稳定 systemd MainPID（subreaper），避免旧 master 退出触发 systemd 重启。
+USR2 保留监听 socket：当前 Gunicorn 会 fork 出新 master 继承 listener，旧 master/worker 继续服务；新代通过本地密钥认证的
+`/internal/readiness`（返回 worker/master PID 与 release ID）并确认进程稳定后，脚本才 TERM 旧 master、等待排空。
+失败只清理失败的新 master，不自动 `systemctl restart`。Socket.IO 客户端会重连；
+tmux/恢复机制保留终端状态，但内存中的 AI run 和旧式 PTY 附件不会迁移。
+`systemctl restart` 仅用于灾难恢复。`graceful_timeout=120` 给旧请求留出排空时间。
 
 ## 定位表
 

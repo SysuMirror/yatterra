@@ -82,8 +82,9 @@ cd /srv/yatterra
 cp .env.example .env && chmod 600 .env      # fill real values — see docs/configuration.md
 
 curl -sfL https://get.k3s.io | sh -s - --node-name platform
-sudo cp systemd/yatterra-*.service systemd/*.timer /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now yatterra-web yatterra-fleet-sampler
+sudo python3 scripts/deploy_roles.py install
+sudo systemctl enable --now yatterra-web yatterra-fleet-sampler
+# role topology (api/realtime/scheduler/router) is optional: sudo python3 scripts/deploy_roles.py activate
 
 # first group, from the web UI (https://<public-host>:24000) or:
 sudo python3 web/node_join.py add-group my-first-group --node auto
@@ -132,6 +133,7 @@ GPU automation: **[docs/multi-node-and-gpu.md](docs/multi-node-and-gpu.md)**
 
 | Guide | Contents |
 |---|---|
+| [Operations workflows](docs/workflows.md) | Scripts, deploy/rollback workflows and manual-window checklist |
 | [Installation](docs/install.md) · [🇨🇳](docs/install.zh.md) · [🇭🇰](docs/install.hk.md) | Prerequisites, K3s + platform setup, relay configuration, verification, troubleshooting |
 | [Configuration](docs/configuration.md) · [🇨🇳](docs/configuration.zh.md) · [🇭🇰](docs/configuration.hk.md) | Complete `.env` reference, port arithmetic, node profile layering |
 | [Architecture](docs/architecture.md) · [🇨🇳](docs/architecture.zh.md) · [🇭🇰](docs/architecture.hk.md) | Components, data flows, core concepts, request lifecycle |

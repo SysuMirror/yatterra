@@ -27,16 +27,16 @@ Every unit is independent — run the subset you need.
 ## Common procedures
 
 ```bash
-# after backend changes
-sudo systemctl restart yatterra-web
+# after backend changes: locked USR2 reload (new readiness before old TERM)
+cd /opt/yatterra/web && sudo ../scripts/reload_web.sh "$(date -u +%Y%m%dT%H%M%SZ)"
 sudo journalctl -u yatterra-web -n 50 --no-pager
-curl -s http://127.0.0.1:8090/health
+curl --noproxy '*' -s http://127.0.0.1:8090/health
 
 # after frontend changes
 cd web/frontend && npm run build:stage && sudo npm run publish:spa -- --staging <output>
 
 # unit tests
-PYTHONPATH=/srv/yatterra/web python3 -m unittest discover -s /srv/yatterra/web/tests -v
+PYTHONPATH=/opt/yatterra/web python3 -m unittest discover -s /opt/yatterra/web/tests -v
 
 # manual module invocation (always)
 set -a; . web/env.sh; set +a
@@ -45,6 +45,25 @@ set -a; . web/env.sh; set +a
 # GPU injection, hostPaths from the authoritative record)
 python3 -c "import groups; groups.apply_group(groups.load_state()['groups']['NAME'])"
 ```
+
+### Web generation reloads
+
+`scripts/reload_web.sh [release-id]` takes a host lock, validates the Gunicorn
+configuration/import, writes the release marker, sends USR2 only to the systemd
+supervisor MainPID, and polls the local-secret-protected `/internal/readiness` endpoint.
+A small subreaper supervisor is the stable systemd MainPID. Installed Gunicorn
+forks a new master that inherits the listener while the old master/worker
+continue serving; the supervisor adopts the new master when the old one exits. Only the expected release plus a distinct,
+stable new master and worker permits cutover: the script TERMs the old master
+and waits for it to drain, leaving the new generation active. A failed new
+generation has its new master terminated without restarting the service or
+signalling the old generation; the previous release marker is restored.
+`graceful_timeout=120` bounds old-request drain.
+The listener remains available across USR2, but Socket.IO clients reconnect;
+tmux/recovery preserves terminal state, while in-memory AI runs and legacy PTY
+attachments do not migrate. Use `systemctl restart` only for disaster recovery.
+The readiness secret and release marker are local files under `web/`
+(`.readiness-secret`, mode 600, and `.release`); never expose them publicly.
 
 ## Monitoring
 

@@ -148,3 +148,18 @@ podwatch/**
 # ── 运行时锁（flock 文件，进程用后仍留档）─────────────────────────────────────
 locks/
 *.lock
+
+# ── 运行态/本地工具/一次性本机数据 ───────────────────────────────────────────
+web/data/
+web/.readiness-secret
+web/.release
+.claude/
+web/frontend/.claude/
+web/frontend/.agents/
+groups.json.op-*
+
+# 部署私有实例配置与派生产物（模板/示例入库）
+deploy/distributed/config.json
+deploy/distributed/*.rendered
+!deploy/distributed/config.example.json
+!deploy/distributed/*.template
