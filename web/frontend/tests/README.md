@@ -11,6 +11,7 @@
 ## 当前文件
 
 - `quarantine.test.mjs`
+- `swCachePolicy.test.mjs`
 - `terminalClipboard.test.mjs`
 - `terminalReconnect.test.mjs`
 - `terminalRestore.test.mjs`

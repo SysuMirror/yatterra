@@ -8,10 +8,12 @@ declare const self: ServiceWorkerGlobalScope
 
 import { precacheAndRoute, cleanupOutdatedCaches, createHandlerBoundToURL } from 'workbox-precaching'
 import { registerRoute, NavigationRoute } from 'workbox-routing'
-import { NetworkFirst, CacheFirst } from 'workbox-strategies'
+import { CacheFirst, StaleWhileRevalidate } from 'workbox-strategies'
 import { ExpirationPlugin } from 'workbox-expiration'
 import { CacheableResponsePlugin } from 'workbox-cacheable-response'
-import { clientsClaim } from 'workbox-core'
+import {
+  APP_SHELL_URL, STATIC_CACHE, STATIC_RUNTIME_CACHE, staleAppCacheNames,
+} from './lib/sw-cache-policy'
 
 // Build assets, including offline.html, are immutable and safe to precache.
 precacheAndRoute(self.__WB_MANIFEST)
@@ -52,14 +54,15 @@ async function refreshBadgeFromServer(): Promise<void> {
 // registerType: 'prompt' — 新版本停在 waiting,等用户点「刷新获取新版本」
 // (main.tsx 发 SKIP_WAITING)后才接管。install 时不能无条件 skipWaiting,
 // 否则永远没有 waiting worker,按钮取 reg.waiting 恒为 null 变成 no-op。
-clientsClaim()
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
+    // Only prune our own obsolete versioned caches. Deleting every cache (the
+    // previous behaviour) also wiped the fresh Workbox precache and runtime
+    // caches installed moments earlier, breaking offline shell/offline.html.
     const cacheNames = await caches.keys()
-    await Promise.all(cacheNames.map((name) => caches.delete(name)))
+    await Promise.all(staleAppCacheNames(cacheNames).map((name) => caches.delete(name)))
     await self.clients.claim()
-  })()
-  )
+  })())
 })
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting()
@@ -78,26 +81,30 @@ self.addEventListener('periodicsync' as 'push', ((event: ExtendableEvent & { tag
 }) as EventListener)
 
 const offlineHandler = createHandlerBoundToURL('/offline.html')
+const appShellHandler = createHandlerBoundToURL(APP_SHELL_URL)
 
-// Navigations use the network when possible, then a short-lived cached shell;
-// if neither exists, show the standalone offline page. API and OAuth requests
-// are deliberately excluded so they can never receive HTML from this route.
-const navigationStrategy = new NetworkFirst({
-  cacheName: 'yatterra-navigation-v2',
-  networkTimeoutSeconds: 3,
-  plugins: [
-    new CacheableResponsePlugin({ statuses: [200] }),
-    new ExpirationPlugin({ maxEntries: 20, maxAgeSeconds: 24 * 60 * 60 }),
-  ],
-})
-
+// Serve the precached SPA shell instantly for navigations while online: avoids
+// waiting for a network round-trip on PWA launch/reload and never blocks on a
+// cold service-worker boot. Offline navigations get the standalone offline
+// page. API and OAuth paths are denied so redirects never receive HTML.
 registerRoute(
   new NavigationRoute(
     async ({ event, request, url }) => {
+      if (self.navigator.onLine === false) {
+        try {
+          return await offlineHandler({ event, request, url })
+        } catch {
+          // Fall through to the cached shell if offline.html is unavailable.
+        }
+      }
       try {
-        return await navigationStrategy.handle({ event, request, url })
+        return await appShellHandler({ event, request, url })
       } catch {
-        return offlineHandler({ event, request, url })
+        try {
+          return await offlineHandler({ event, request, url })
+        } catch {
+          return fetch(request)
+        }
       }
     },
     { denylist: [/^\/api\//, /^\/oauth\//] },
@@ -108,17 +115,37 @@ registerRoute(
 // data and secrets. Queries still work online and React Query retains a short
 // in-memory cache for fast in-app navigation. Mutations are never queued.
 
-// Versioned/static resources are safe to reuse across sessions.
+// Content-hashed build assets are immutable: cache-first (also caches lazily
+// loaded chunks that were excluded from the install-time precache).
 registerRoute(
   ({ url, request, sameOrigin }) =>
     request.method === 'GET'
     && sameOrigin
+    && url.pathname.startsWith('/assets/')
     && /\.(ttf|woff2|css|js)$/.test(url.pathname),
   new CacheFirst({
-      cacheName: 'yatterra-static-v2',
+    cacheName: STATIC_CACHE,
     plugins: [
       new CacheableResponsePlugin({ statuses: [200] }),
-      new ExpirationPlugin({ maxEntries: 100, maxAgeSeconds: 30 * 24 * 3600 }),
+      new ExpirationPlugin({ maxEntries: 160, maxAgeSeconds: 30 * 24 * 3600 }),
+    ],
+  }),
+  'GET',
+)
+
+// Non-hashed host static files (fonts, /static/vendor/socket.io.min.js) are
+// served stale-while-revalidate so a deploy takes effect on the next load.
+registerRoute(
+  ({ url, request, sameOrigin }) =>
+    request.method === 'GET'
+    && sameOrigin
+    && url.pathname.startsWith('/static/')
+    && /\.(ttf|woff2|css|js)$/.test(url.pathname),
+  new StaleWhileRevalidate({
+    cacheName: STATIC_RUNTIME_CACHE,
+    plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
+      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 30 * 24 * 3600 }),
     ],
   }),
   'GET',
@@ -186,15 +213,25 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   if (event.action === 'dismiss') return
 
-  const url = event.notification.data?.url || '/'
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          return (client as WindowClient).focus()
+  const rawUrl = event.notification.data?.url || '/'
+  let url = `${self.location.origin}/`
+  try {
+    const target = new URL(rawUrl, self.location.origin)
+    if (target.origin === self.location.origin) url = target.href
+  } catch {
+    // Malformed notification URL falls back to the app root.
+  }
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of clients) {
+      if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+        const focused = await (client as WindowClient).focus()
+        if (focused.url !== url && 'navigate' in focused) {
+          try { await focused.navigate(url) } catch { /* keep focus */ }
         }
+        return focused
       }
-      return self.clients.openWindow(url)
-    }),
-  )
+    }
+    return self.clients.openWindow(url)
+  })())
 })

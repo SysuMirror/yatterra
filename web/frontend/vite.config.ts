@@ -21,7 +21,6 @@ export default defineConfig({
       strategies: 'injectManifest',
       srcDir: 'src',
       filename: 'sw.ts',
-      includeAssets: ['offline.html', 'fonts/*.ttf', 'icons/*.png'],
       manifest: {
         id: '/',
         name: 'YatTerra',
@@ -85,6 +84,19 @@ export default defineConfig({
       },
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,ttf,woff2}'],
+        // Heavy lazy route chunks are fetched on demand and cached at runtime
+        // by the CacheFirst /assets/ rule; precaching them at install time
+        // contradicted modulePreload: false and inflated first-visit install.
+        globIgnores: [
+          '**/reports-*.js',
+          '**/docs-*.js',
+          '**/scan-*.js',
+          '**/ide-*.js',
+          '**/ide-*.css',
+          '**/vendor-charts-*.js',
+          '**/vendor-codemirror-*.js',
+          '**/vendor-highlight-*.js',
+        ],
       },
     }),
   ],

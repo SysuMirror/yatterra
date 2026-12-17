@@ -9,6 +9,23 @@ navigator.serviceWorker?.addEventListener('controllerchange', () => {
   location.reload()
 })
 
+// A long-lived tab from an old deploy may request a lazy chunk whose hash was
+// replaced. Reload once into the current build instead of leaving the route
+// broken forever; the sessionStorage timestamp prevents reload loops.
+const __chunkReloadKey = 'yatterra:chunk-reload-at'
+window.addEventListener('vite:preloadError', (event) => {
+  if (!navigator.onLine) return
+  const now = Date.now()
+  try {
+    if (now - Number(sessionStorage.getItem(__chunkReloadKey) || 0) < 30_000) return
+    sessionStorage.setItem(__chunkReloadKey, String(now))
+  } catch {
+    return
+  }
+  event.preventDefault()
+  location.reload()
+})
+
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
