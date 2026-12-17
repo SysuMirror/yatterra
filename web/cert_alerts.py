@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""证书到期检查 + 攻击激增检查(后台守护线程, import 时自启)。
+"""证书到期检查 + 攻击激增检查(后台守护线程)。
 
-启动模式同 podwatch/insight: 模块被 app.py 加载链上的模块(approvals.py
-底部)import, 单个 daemon 线程幂等启动, 所有错误吞掉, 不影响主服务。
+启动由 scheduler/legacy 入口显式调用 start()(幂等), import 本模块不再
+自动起线程; 所有错误吞掉, 不影响主服务。
 env YATTERRA_CERT_ALERTS_DISABLED=1 可关闭。
 
 职责:
@@ -201,7 +201,7 @@ def _loop():
 
 
 def start():
-    """幂等启动守护线程(import 时自启, 同 podwatch 模式)。"""
+    """幂等启动守护线程(由 scheduler/legacy 启动入口调用, 不在 import 时自启)。"""
     global _started
     if _started or os.environ.get("YATTERRA_CERT_ALERTS_DISABLED"):
         return
@@ -213,6 +213,3 @@ def start():
         _started = True
         log.info("cert_alerts thread started (cert hosts=%s, interval=%ss)",
                  CERT_HOSTS, min(CHECK_S, ATTACK_CHECK_S))
-
-
-start()

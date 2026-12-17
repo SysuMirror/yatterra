@@ -17,12 +17,12 @@ import hashlib
 import json
 import logging
 import os
-import sys
 import threading
 import time
 
 import kvcache
 import siteconf
+import runtime_config
 
 log = logging.getLogger(__name__)
 
@@ -555,6 +555,31 @@ def _g_shared():
     return "\n".join(lines)
 
 
+def _g_scan():
+    """安全巡检 / ARTEX AI 工作台本地快照统计（不访问 ARTEX/LLM）。"""
+    import artex_ai_store as store
+
+    try:
+        cats, states = store.finding_counts_by_category()
+        issues = store.issue_counts()
+        tasks = store.list_tasks()
+    except Exception:
+        return None
+    lines = [f"ARTEX findings: {sum((v or {}).get('count', 0) for v in cats.values())} 条，"
+             f"任务: {len(tasks)} 个"]
+    for c, label in (("core_code", "核心代码"), ("credential", "凭据泄漏"),
+                     ("exposure", "配置/信息暴露"), ("other", "其他"),
+                     ("unlabeled", "未标记")):
+        n = (cats.get(c) or {}).get("count", 0)
+        if n:
+            lines.append(f"  - {label}: {n}")
+    if states:
+        lines.append("  AI 状态: " + ", ".join(f"{k}={v}" for k, v in sorted(states.items())))
+    if issues:
+        lines.append("GitHub issue: " + ", ".join(f"{k}={v}" for k, v in sorted(issues.items())))
+    return "\n".join(lines)
+
+
 # ── gatherer registry ──────────────────────────────────────────
 GATHERERS = {
     "dashboard": _g_dashboard,
@@ -575,6 +600,7 @@ GATHERERS = {
     "harness": _g_harness,
     "llm": _g_llm,
     "shared": _g_shared,
+    "scan": _g_scan,
 }
 
 
@@ -686,26 +712,12 @@ _thread = None
 
 
 def _autostart_ok():
-    """后台线程只应在 web 主进程(gunicorn / app.py)里启动。
+    """后台线程是否应在当前角色启动(由 runtime_config 统一裁决)。
 
-    平台的一批守护(pressure_writer / pwa_alerts / …)会**传递性** import 本模块;
-    旧版在 import 副作用里无条件起线程 → 同一个 sweep 在多个进程里各跑一份
-    (实测 insight-precompute 同时存在于 web + 2 个守护里, LLM 用量×3)。
-    YATTERRA_BG_THREADS=0/1 可强制关/开(调试/手工跑用)。
+    平台守护/多 worker 场景应使用 worker/api 等角色, 避免同一个 sweep 在
+    多个进程里各跑一份。YATTERRA_BG_THREADS=0/1 仍可强制关/开。
     """
-    env = (os.environ.get("YATTERRA_BG_THREADS") or "").strip().lower()
-    if env in ("0", "false", "no", "off"):
-        return False
-    if env in ("1", "true", "yes", "on"):
-        return True
-    try:
-        argv = list(sys.argv or [])
-        main = os.path.basename(argv[0]) if argv else ""
-        cmdline = " ".join(argv)
-    except Exception:
-        main = cmdline = ""
-    # `python -m gunicorn` 的 argv[0] 是 python3, 所以扫整条命令行
-    return "gunicorn" in cmdline or main == "app.py"
+    return runtime_config.background_threads_enabled()
 
 
 def _loop():

@@ -58,7 +58,7 @@ def _category(check):
 
 
 # ── 扫描根 / scope ──────────────────────────────────────────────────────────
-_GROUP_ROOT = os.environ.get("YATTERRA_GROUP_ROOT", "/mnt/sdb/groups")
+_GROUP_ROOT = os.environ.get("YATTERRA_GROUP_ROOT", siteconf.path("groups"))
 
 
 def _extra_roots():
@@ -1557,6 +1557,7 @@ def _loop():
 
 
 def start():
+    """幂等启动巡检线程(由 scheduler/legacy 启动入口调用, 不在 import 时自启)。"""
     global _started
     if _started or DISABLED:
         return
@@ -1566,6 +1567,3 @@ def start():
         threading.Thread(target=_loop, name="scan-svc", daemon=True).start()
         _started = True
         log.info("scan_svc thread started (interval=%ss)", INTERVAL_S)
-
-
-start()

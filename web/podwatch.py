@@ -31,11 +31,11 @@ import logging
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 
 import siteconf
+import runtime_config
 
 log = logging.getLogger(__name__)
 
@@ -1666,25 +1666,12 @@ def _loop():
 
 
 def _autostart_ok():
-    """后台线程只应在 web 主进程(gunicorn / app.py)里启动。
+    """后台线程是否应在当前角色启动(由 runtime_config 统一裁决)。
 
-    守护进程(pressure_writer / pwa_alerts / …)会传递性 import 本模块; 无条件
-    起 sweep 线程会让每-Pod LLM 巡检在多个进程里各跑一份(用量翻倍)。
-    YATTERRA_BG_THREADS=0/1 可强制关/开。
+    守护进程/多 worker 场景应使用 worker/api 等角色, 避免每-Pod LLM 巡检
+    在多个进程里各跑一份。YATTERRA_BG_THREADS=0/1 仍可强制关/开。
     """
-    env = (os.environ.get("YATTERRA_BG_THREADS") or "").strip().lower()
-    if env in ("0", "false", "no", "off"):
-        return False
-    if env in ("1", "true", "yes", "on"):
-        return True
-    try:
-        argv = list(sys.argv or [])
-        main = os.path.basename(argv[0]) if argv else ""
-        cmdline = " ".join(argv)
-    except Exception:
-        main = cmdline = ""
-    # `python -m gunicorn` 的 argv[0] 是 python3, 所以扫整条命令行
-    return "gunicorn" in cmdline or main == "app.py"
+    return runtime_config.background_threads_enabled()
 
 
 def _start_thread():

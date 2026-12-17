@@ -31,6 +31,7 @@ import time
 import kvcache
 
 import siteconf
+import runtime_config
 
 NS = siteconf.GROUP_NS
 INTERVAL = 10          # seconds between samples
@@ -421,9 +422,9 @@ def _sampler_loop():
 
 
 def _start_thread():
-    """Start the background sampler thread once (idempotent, guarded by flag)."""
+    """Start the background sampler thread once (role-gated and idempotent)."""
     global _started, _thread
-    if _started:
+    if _started or not runtime_config.background_threads_enabled():
         return
     try:
         t = threading.Thread(target=_sampler_loop, name="metrics-sampler", daemon=True)
