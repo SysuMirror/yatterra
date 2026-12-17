@@ -5,17 +5,22 @@ import urllib.parse
 shlex_quote = shlex.quote
 from datetime import timedelta
 from flask import (Flask, request, redirect,
-                   session, flash, Response, jsonify)
+                   session, flash, Response, jsonify, g)
 from flask.sessions import SecureCookieSessionInterface
 from flask_socketio import SocketIO, emit
 from flask_compress import Compress
+import runtime_config
+_ROLE = runtime_config.get_role()
+_LEGACY_PTY_ENABLED = runtime_config.legacy_pty_enabled(_ROLE)
 import groups
 import agent
 import agent_runs
-import cert_alerts  # noqa: F401 模块级 start() 拉起证书到期/攻击激增巡检线程
-import scan_svc  # noqa: F401 模块级 start() 拉起安全巡检(明文密钥/危险代码)线程
+# cert_alerts / scan_svc no longer auto-start on import; start_scheduler_services()
+# (legacy/scheduler roles) owns their idempotent start() calls.
+import cert_alerts
+import scan_svc
+import artex_ai_svc
 import quarantine_worker
-quarantine_worker.start_background()
 import harness_runs
 import agent_conf
 import users
@@ -31,7 +36,7 @@ import insight
 import podwatch
 import group_guard
 import terminal_registry, tmux_terminal
-group_guard.start()
+import terminal_snapshots, terminal_recovery
 import remote_hosts
 import proxy_map
 import mcp_client
@@ -45,6 +50,15 @@ import siteconf
 
 SECRET_FILE = siteconf.web_path("secret.key")
 def load_secret_key():
+    """Resolve the session secret.
+
+    ``YATTERRA_SECRET_KEY`` takes precedence and is never written to disk so
+    multiple API workers can share one key without touching the state dir.
+    Otherwise keep the historical persistent file behaviour.
+    """
+    env_key = (os.environ.get("YATTERRA_SECRET_KEY") or "").strip()
+    if env_key:
+        return env_key
     try:
         with open(SECRET_FILE) as f:
             key = f.read().strip()
@@ -62,6 +76,29 @@ def load_secret_key():
     return key
 
 app.secret_key = load_secret_key()
+
+# --- per-request identity / release headers -------------------------------
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_YATTERRA_VERSION = os.environ.get("YATTERRA_VERSION") or "1.0.0"
+
+
+def _request_id():
+    """Return the request id, generating one or reusing a sane incoming value."""
+    rid = getattr(g, "_yatterra_request_id", None)
+    if rid:
+        return rid
+    incoming = (request.headers.get("X-Request-Id") or "").strip()
+    if incoming and _REQUEST_ID_RE.fullmatch(incoming):
+        rid = incoming
+    else:
+        rid = secrets.token_hex(16)
+    g._yatterra_request_id = rid
+    return rid
+
+
+@app.before_request
+def _ensure_request_id():
+    _request_id()
 
 # --- session hardening ---
 app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -131,6 +168,10 @@ def _set_cache_headers(resp):
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         resp.headers["Pragma"] = "no-cache"
+    elif request.path in ("/healthz", "/readyz", "/internal/readiness"):
+        resp.headers["Cache-Control"] = "no-store"
+    elif request.path == "/.well-known/yatterra":
+        resp.headers["Cache-Control"] = "public, max-age=60"
     elif resp.status_code >= 400:
         resp.headers["Cache-Control"] = "no-store"
     elif (200 <= resp.status_code < 300 or resp.status_code == 304) and re.fullmatch(
@@ -288,6 +329,10 @@ def guard():
         # Health check — must reach Flask route handler
         elif path == '/health':
             pass  # fall through to Flask route handler
+        elif path == '/internal/readiness':
+            pass  # fall through to local-secret-authenticated readiness handler
+        elif path in ('/healthz', '/readyz', '/.well-known/yatterra'):
+            pass  # fall through to anonymous liveness/readiness/discovery handlers
         # Pod Web 兜底页 — 公开页面, 不能被 SPA index.html 吞掉
         elif path == '/pod-offline':
             pass  # fall through to Flask route handler
@@ -314,7 +359,8 @@ def guard():
             return send_from_directory(_SPA_DIR, 'index.html')
     if request.endpoint in ("oauth_callback_ssemarket", "oauth_callback_unisso",
                             "deploy_webhook", "deploy_internal_report", "health",
-                            "pod_offline_page", "static"):
+                            "internal_readiness", "healthz", "readyz",
+                            "well_known_yatterra", "pod_offline_page", "static"):
         return
     # REST API — token auth handled inside api.py
     if request.path.startswith("/api/"):
@@ -410,6 +456,8 @@ def security_headers(resp):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["X-Yatterra-Release"] = _current_release_id()
+    resp.headers["X-Request-Id"] = _request_id()
     return resp
 
 # --- Socket.IO (web 终端) ---
@@ -448,6 +496,8 @@ socketio = SocketIO(app, async_mode='threading',
 
 # Persistent terminals: separate modules, legacy PTY protocol remains below.
 terminal_registry_store = terminal_registry.Registry()
+if terminal_registry_store.backend == "mysql" and _ROLE in ("legacy", "realtime"):
+    terminal_registry_store._mysql_migrate()
 class _HostTerminalBackend:
     """Keep ordinary Pods on kubectl; known remote hosts use direct tmux."""
     def __init__(self):
@@ -463,6 +513,14 @@ class _HostTerminalBackend:
 
 
 tmux_backend = _HostTerminalBackend()
+terminal_snapshot_store = terminal_snapshots.SnapshotStore(
+    terminal_registry_store, tmux_backend,
+    interval=int(os.environ.get("YATTERRA_TERMINAL_SNAPSHOT_INTERVAL", "30")),
+    enabled=terminal_recovery.enabled())
+terminal_recovery_service = terminal_recovery.Recovery(
+    terminal_registry_store, tmux_backend, terminal_snapshot_store)
+terminal_registry_store.snapshot_store = terminal_snapshot_store
+tmux_backend.local.recovery = terminal_recovery_service
 
 # --- REST API (all API blueprints) ---
 register_all_blueprints(app)
@@ -490,9 +548,11 @@ _SPA_AVAILABLE = _os.path.isfile(_SPA_INDEX)
 # 记录: {'master','proc','thread','token','sid','buf','cleanup_timer'}
 # 断开后不立即杀 PTY, 保留 TERM_GRACE 秒供 socket.io 自动重连续传
 # (重连带 resume token → 重绑 sid + 回放 buf, shell 状态不丢)。
-SESSIONS = {}
-_TERM_TOKENS = {}
-_SESSIONS_LOCK = threading.Lock()
+# 旧 PTY 协议只在 legacy/realtime 进程初始化; api/worker/scheduler 不分配这些全局对象。
+if _LEGACY_PTY_ENABLED:
+    SESSIONS = {}
+    _TERM_TOKENS = {}
+    _SESSIONS_LOCK = threading.Lock()
 TERM_GRACE = int(os.environ.get("YATTERRA_TERM_GRACE", "300"))
 TERM_BUF_MAX = 200_000   # 重连回放缓冲上限(字符)
 
@@ -526,6 +586,8 @@ def _term_child_setup(slave_fd):
 
 def _term_drop(rec):
     """真正销毁一个终端会话: 关 master fd、杀进程、从两张表摘除。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     with _SESSIONS_LOCK:
         if SESSIONS.get(rec.get('sid')) is rec:
             SESSIONS.pop(rec.get('sid'), None)
@@ -557,6 +619,8 @@ def _term_drop(rec):
 
 def _term_cleanup(sid):
     """按 sid 清理(输入失败/进程退出路径)。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     with _SESSIONS_LOCK:
         rec = SESSIONS.get(sid)
     if rec:
@@ -564,6 +628,8 @@ def _term_cleanup(sid):
 
 def _term_cleanup_token(token):
     """延迟清理定时器到点: token 对应会话仍未被重连认领 → 销毁。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     with _SESSIONS_LOCK:
         rec = _TERM_TOKENS.get(token)
     if rec:
@@ -668,6 +734,8 @@ def oauth_callback_ssemarket():
             users.bind_identity(username, "ssemarket", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "ssemarket", user_id, name, email, avatar)
         existing = users.get_user(username)
+        if not users.is_active(existing):
+            return redirect("/login?error=account_suspended")
 
         # log in
         ip = request.remote_addr or "unknown"
@@ -752,6 +820,8 @@ def oauth_callback_unisso():
             users.bind_identity(username, "unisso", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "unisso", user_id, name, email, avatar)
         existing = users.get_user(username)
+        if not users.is_active(existing):
+            return redirect("/login?error=account_suspended")
 
         # log in
         ip = request.remote_addr or "unknown"
@@ -923,6 +993,10 @@ def _sio_connect():
         return False
     name = request.args.get('name', '')
     resume = request.args.get('resume', '')
+    if not _LEGACY_PTY_ENABLED:
+        # 旧 PTY 协议仅在 legacy/realtime 可用; api/worker/scheduler 明确拒绝
+        # 带 legacy 参数的接入(持久终端走 terminal_attach 事件)。
+        return not (name or resume)
     # 断线重连: token 命中且会话还活着 → 重绑 sid + 回放缓冲,不重建 shell
     if resume:
         # The resume token is a query parameter, so it can land in proxy logs.
@@ -1030,6 +1104,8 @@ def _sio_connect():
 @socketio.on('term_input')
 def _sio_term_input(data):
     """客户端键盘输入 -> 写入 PTY master。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     sid = request.sid
     with _SESSIONS_LOCK:
         s = SESSIONS.get(sid)
@@ -1049,6 +1125,8 @@ def _sio_term_input(data):
 @socketio.on('term_resize')
 def _sio_term_resize(data):
     """终端尺寸变化 -> 设置 PTY winsize。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     sid = request.sid
     with _SESSIONS_LOCK:
         s = SESSIONS.get(sid)
@@ -1061,6 +1139,8 @@ def _sio_term_resize(data):
 @socketio.on('disconnect')
 def _sio_disconnect():
     """客户端断开 -> 不立即杀 shell, 留 TERM_GRACE 秒等自动重连认领。"""
+    if not _LEGACY_PTY_ENABLED:
+        return
     sid = request.sid
     with _SESSIONS_LOCK:
         rec = SESSIONS.get(sid)
@@ -1078,8 +1158,10 @@ def _sio_disconnect():
 # Register new events after legacy handlers; disconnect invokes both.
 from terminal_socket import TerminalSocket
 persistent_terminal_socket = TerminalSocket(socketio, terminal_registry_store,
-    tmux_backend, _set_winsize, _term_child_setup)
-persistent_terminal_socket.register()
+    tmux_backend, _set_winsize, _term_child_setup,
+    recovery=terminal_recovery_service, snapshots=terminal_snapshot_store)
+if _ROLE in ("legacy", "realtime"):
+    persistent_terminal_socket.register()
 
 # --- LLM Config + Usage ---
 import llm_conf
@@ -1089,6 +1171,184 @@ import llm_usage
 @app.route('/health')
 def health():
     return jsonify({'health': 'ok'})
+
+
+@app.route('/healthz')
+def healthz():
+    """Liveness only: the process can answer HTTP; no dependency probing."""
+    resp = jsonify({'ok': True, 'release': _current_release_id()})
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+# --- Local generation readiness (never exposed through public routes) ---
+_READINESS_SECRET_FILE = os.environ.get(
+    "YATTERRA_READINESS_SECRET_FILE", "/opt/yatterra/web/.readiness-secret")
+_RELEASE_FILE = (os.environ.get("YATTERRA_RELEASE_FILE")
+                 or os.environ.get("YATTERRA_READINESS_RELEASE_FILE")
+                 or "/opt/yatterra/web/.release")
+
+
+def _release_file_path():
+    return _RELEASE_FILE
+
+
+def _readiness_token():
+    """Read the local-only bearer secret; fail closed when unavailable."""
+    try:
+        with open(_READINESS_SECRET_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _current_release_id():
+    try:
+        with open(_release_file_path(), encoding="utf-8") as f:
+            value = f.read().strip()
+    except OSError:
+        return "unknown"
+    if (not value or len(value) > 128
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+        return "unknown"
+    return value
+
+
+def _secret_available():
+    key = getattr(app, "secret_key", None)
+    if not key or not str(key).strip():
+        return False
+    if (os.environ.get("YATTERRA_SECRET_KEY") or "").strip():
+        return True
+    try:
+        with open(SECRET_FILE, encoding="utf-8") as f:
+            return bool(f.read().strip())
+    except OSError:
+        return False
+
+
+def _state_dir():
+    return os.environ.get("YATTERRA_STATE_DIR") or siteconf.ROOT
+
+
+def _state_dir_writable(path=None):
+    """Non-blocking local write probe; never leaves a file behind."""
+    directory = _state_dir() if path is None else path
+    if not directory or not os.path.isdir(directory):
+        return False
+    probe = os.path.join(
+        directory, ".readyz-%d-%s" % (os.getpid(), secrets.token_hex(4)))
+    try:
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, b"ok")
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+
+
+@app.route('/readyz')
+def readyz():
+    """Readiness: usable session secret + writable state directory."""
+    secret_ok = _secret_available()
+    state_ok = _state_dir_writable()
+    ready = bool(secret_ok and state_ok)
+    resp = jsonify({
+        "ready": ready,
+        "release": _current_release_id(),
+        "checks": {
+            "secret": secret_ok,
+            "state_dir": state_ok,
+        },
+    })
+    resp.status_code = 200 if ready else 503
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route('/.well-known/yatterra')
+def well_known_yatterra():
+    """Minimal anonymous discovery document (role/version/capabilities)."""
+    selected = runtime_config.get_role()
+    resp = jsonify({
+        "role": selected,
+        "version": _YATTERRA_VERSION,
+        "capabilities": runtime_config.capabilities(selected),
+    })
+    resp.headers["Cache-Control"] = "public, max-age=60"
+    return resp
+
+
+@app.route('/internal/readiness')
+def internal_readiness():
+    expected = _readiness_token()
+    supplied = request.headers.get("Authorization", "")
+    if (not expected or not secrets.compare_digest(
+            supplied, "Bearer " + expected)):
+        resp = jsonify({"ready": False, "error": "unauthorized"})
+        resp.status_code = 401
+    else:
+        # Under gunicorn the worker's parent is the master. os.getppid() is
+        # captured per request so old/new workers are distinguishable.
+        resp = jsonify({"ready": True,
+                        "worker_pid": os.getpid(),
+                        "master_pid": os.getppid(),
+                        "release_id": _current_release_id()})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+# --- Central background/scheduler service startup ---
+_SCHEDULER_STARTED = False
+_SCHEDULER_LOCK = threading.Lock()
+
+
+def _start_ide_goal_resume():
+    import ide_agent as _ide_agent
+    _ide_agent.resume_goals()
+
+
+def _start_service(name, fn):
+    try:
+        fn()
+    except Exception:
+        __import__("logging").getLogger("scheduler").exception(
+            "failed to start background service %s", name)
+
+
+def start_scheduler_services():
+    """Start the legacy background loops once, only for scheduler-capable roles.
+
+    Idempotent.  Returns True when this call performed the startup, False when
+    the current role has background threads disabled or they were already
+    started.  Legacy mode calls this on import to preserve historical
+    single-process behaviour; ``run_scheduler.py`` calls it explicitly.
+    """
+    global _SCHEDULER_STARTED
+    if not runtime_config.background_threads_enabled():
+        return False
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER_STARTED:
+            return False
+        _SCHEDULER_STARTED = True
+    _start_service("quarantine_worker", quarantine_worker.start_background)
+    _start_service("group_guard", group_guard.start)
+    _start_service("terminal_recovery", terminal_recovery_service.start)
+    _start_service("ide_agent", _start_ide_goal_resume)
+    _start_service("cert_alerts", cert_alerts.start)
+    _start_service("scan_svc", scan_svc.start)
+    _start_service("artex_ai_svc", artex_ai_svc.start)
+    _start_service("metrics", metrics._start_thread)
+    _start_service("podwatch", podwatch._start_thread)
+    _start_service("insight", insight._start_thread)
+    return True
 
 # --- Pod Web 入口兜底页 ---
 # 当某个 Pod 的 Web 服务没起来时, relay nginx 把它的公网 23xxx server block
@@ -1102,12 +1362,9 @@ def pod_offline_page():
     resp.headers['Cache-Control'] = 'no-store'
     return resp, 404
 
-# --- /goal 目标: 平台启动后延迟拉起未完成的 IDE 目标(自动复核完成度) ---
-try:
-    import ide_agent as _ide_agent
-    _ide_agent.resume_goals()
-except Exception:
-    pass
+# --- Legacy compatibility: default single-process start still launches all loops ---
+if _ROLE == "legacy" and runtime_config.background_threads_enabled():
+    start_scheduler_services()
 
 if __name__ == "__main__":
     socketio.run(app, host="127.0.0.1", port=8090, allow_unsafe_werkzeug=True)

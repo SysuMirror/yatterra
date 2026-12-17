@@ -1,0 +1,14 @@
+[Unit]
+Description=Yatterra local HTTP/WebSocket role router
+After=network-online.target yatterra-api.service yatterra-realtime.service
+Wants=network-online.target yatterra-api.service yatterra-realtime.service
+
+[Service]
+Type=simple
+ExecStart=@NGINX@ -c @RENDERED_DIR@/router.conf -g 'daemon off;'
+Restart=always
+RestartSec=2
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -74,9 +74,21 @@ KAFKA_SERVICE = _env("YATTERRA_KAFKA_SERVICE",
 # ARTEX 自主渗透平台（group-artex pod 的 Go 单体后端）。安全巡检板通过它的
 # HTTP API 驱动端到端渗透测试：yatterra 侧不需要它的管理员口令——直接读它的
 # HS256 签名密钥(jwt.key)自签一枚 JWT 调用 /api/*（见 artex_svc.py）。
-ARTEX_URL = _env("YATTERRA_ARTEX_URL", "http://127.0.0.1:32038")
+ARTEX_URL = _env("YATTERRA_ARTEX_URL", "")
 ARTEX_KEY_FILE = _env("YATTERRA_ARTEX_KEY_FILE",
-                      "/mnt/sdb/groups/artex/home/artex/jwt.key")
+                      os.path.join(ROOT, "artex", "jwt.key"))
+# ARTEX AI 工作台：本地标签/队列库、调度参数、仓库映射与 GitHub issue。
+ARTEX_AI_DB = _env("YATTERRA_ARTEX_AI_DB", "")
+ARTEX_AI_INTERVAL_S = _int("YATTERRA_ARTEX_AI_INTERVAL_S", 300)
+ARTEX_AI_BATCH_SIZE = _int("YATTERRA_ARTEX_AI_BATCH", 8)
+ARTEX_AI_CONCURRENCY = _int("YATTERRA_ARTEX_AI_CONCURRENCY", 3)
+ARTEX_AI_TICK_CAP = _int("YATTERRA_ARTEX_AI_TICK_CAP", 60)
+ARTEX_AI_AUTO = _env("YATTERRA_ARTEX_AI_AUTO", "1") not in (
+    "0", "false", "off", "no", "False")
+ARTEX_PUBLIC_URL = _env("YATTERRA_ARTEX_PUBLIC_URL", "")
+GITHUB_GH_HOSTS_FILE = _env(
+    "YATTERRA_GH_HOSTS_FILE",
+    os.path.join(os.path.expanduser("~"), ".config", "gh", "hosts.yml"))
 
 # --------------------------------------------------------------------------- #
 # Public entry (relay domain + port scheme)

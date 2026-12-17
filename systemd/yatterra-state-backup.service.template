@@ -1,0 +1,15 @@
+[Unit]
+Description=Snapshot Yatterra platform state
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=YATTERRA_ROOT=@ROOT@
+EnvironmentFile=-@ENV_FILE@
+ExecStart=@PYTHON@ @ROOT@/scripts/backup_state.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h

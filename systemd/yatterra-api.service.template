@@ -1,0 +1,22 @@
+[Unit]
+Description=Yatterra API (multi-worker stateless HTTP role)
+After=network-online.target k3s.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+Environment=YATTERRA_ROLE=api
+Environment=YATTERRA_GUNICORN_WORKERS=@API_WORKERS@
+Environment=YATTERRA_GUNICORN_MAX_REQUESTS=@API_MAX_REQUESTS@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ @GUNICORN@ -c gunicorn.conf.py -b @API_BIND@ run_api:app
+Restart=always
+RestartSec=3
+TimeoutStopSec=150
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

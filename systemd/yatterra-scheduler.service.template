@@ -1,0 +1,19 @@
+[Unit]
+Description=Yatterra background scheduler loops (singleton per deployment)
+After=network-online.target k3s.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/web
+Environment=PYTHONUNBUFFERED=1
+Environment=KUBECONFIG=@KUBECONFIG@
+Environment=YATTERRA_ROLE=scheduler
+EnvironmentFile=@ENV_FILE@
+ExecStart=@PYTHON@ @ROOT@/web/run_scheduler.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

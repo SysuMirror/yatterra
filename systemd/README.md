@@ -51,3 +51,10 @@ sudo systemctl edit yatterra-web       # 生成 /etc/systemd/system/yatterra-web
 ```
 
 细节见 [SKILL.md](SKILL.md)。
+
+## 角色化分布式单元（模板）
+
+`yatterra-{api,realtime,scheduler,router,state-backup}.service.template` 与
+`yatterra-state-backup.timer.template` 是模板，不含任何主机路径/端口；由
+`scripts/deploy_roles.py install|activate` 按 `deploy/distributed/config.json`
+（模板见 `config.example.json`）渲染到 `/etc/systemd/system`。不要手工复制模板。

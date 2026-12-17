@@ -1,0 +1,27 @@
+{
+  "root": "/opt/yatterra",
+  "python": "/usr/bin/python3",
+  "gunicorn": "/usr/local/bin/gunicorn",
+  "nginx": "/usr/sbin/nginx",
+  "kubeconfig": "/etc/rancher/k3s/k3s.yaml",
+  "env_file": "/opt/yatterra/.env",
+  "rendered_dir": "/etc/yatterra",
+  "router": {
+    "listen": "127.0.0.1:8090",
+    "api_bind": "127.0.0.1:8092",
+    "realtime_bind": "127.0.0.1:8091",
+    "pid_file": "/run/yatterra-router.pid",
+    "log_dir": "/opt/yatterra"
+  },
+  "api": {
+    "workers": 2,
+    "max_requests": 5000
+  },
+  "control_db": {
+    "namespace": "platform-infra",
+    "deploy": "postgres",
+    "service": "postgres",
+    "role": "yatterra_control",
+    "database": "yatterra_control"
+  }
+}

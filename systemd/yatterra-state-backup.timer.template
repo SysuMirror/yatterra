@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Yatterra state snapshot
+
+[Timer]
+OnCalendar=*-*-* 02:47:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

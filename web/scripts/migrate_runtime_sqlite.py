@@ -55,10 +55,17 @@ def import_rows(source, module, apply=False):
         tables = [r[0] for r in src.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         if apply:
-            runtime_db.execute_ddl(module.__name__.replace("_store", "").replace("_registry", "").replace("_svc", "").replace("_monitor", ""), module.MYSQL_DDL)
+            store = module.__name__.replace("_store", "").replace("_registry", "").replace("_svc", "").replace("_monitor", "")
+            runtime_db.execute_ddl(store, module.MYSQL_DDL)
+            if store == "terminal" and hasattr(module, "Registry"):
+                # Existing MySQL tables need columns added before row import.
+                module.Registry(path=str(source), backend="mysql")._mysql_migrate()
         context = runtime_db.connect("migration") if apply else nullcontext(None)
         with context as cn:
             for name in tables:
+                if store == "terminal" and name == "terminal_restore_locks":
+                    summary[name] = 0  # ephemeral leases must never be migrated
+                    continue
                 columns = [r[1] for r in src.execute("PRAGMA table_info(%s)" % name)]
                 quoted = ",".join("`%s`" % c for c in columns)
                 rows = src.execute("SELECT * FROM %s" % name).fetchall()
