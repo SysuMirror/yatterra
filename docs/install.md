@@ -151,10 +151,10 @@ ssh cloud@<relay-host> -p 22001              # the group's SSH endpoint
 
 ```bash
 # dry-run first — probes the machine, prints the plan, changes nothing
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…' --check
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 --check
 
 # join
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…'
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519
 ```
 
 What the command does, in order:

@@ -23,5 +23,5 @@ sudo python3 scripts/deploy_roles.py install
 sudo python3 scripts/deploy_roles.py activate
 ```
 
-`config.json` 被 gitignore；`router.conf.template` 和 `config.example.json` 入库。
+`config.json` 被 gitignore 且 `deploy_roles.py` 不会在缺失时静默回退 example；`router.conf.template` 和 `config.example.json` 入库。
 `scripts/provision_control_db.py` 读取 config 里的 `control_db` 段创建/迁移控制面库。

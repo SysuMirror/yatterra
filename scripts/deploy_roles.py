@@ -55,10 +55,11 @@ def load_config(repo, explicit=None):
     if env_cfg:
         candidates.append(Path(env_cfg))
     candidates.append(repo / "deploy" / "distributed" / "config.json")
-    candidates.append(repo / "deploy" / "distributed" / "config.example.json")
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
-        raise RuntimeError("missing deploy config; copy deploy/distributed/config.example.json")
+        raise RuntimeError(
+            "missing deploy config: copy deploy/distributed/config.example.json to "
+            "deploy/distributed/config.json and edit host paths/ports")
     cfg = json.loads(path.read_text())
     cfg["_path"] = str(path)
     return cfg
@@ -178,14 +179,35 @@ def wait_health(url, timeout=20):
 def activate(repo, unit_dir, cfg):
     install(repo, unit_dir, cfg)
     ensure_shared_secret(repo, cfg)
-    run(["systemctl", "stop", LEGACY_UNIT], check=False)
+    legacy_was_active = (
+        run(["systemctl", "is-active", LEGACY_UNIT], check=False).stdout.strip()
+        == "active")
+    if legacy_was_active:
+        run(["systemctl", "stop", LEGACY_UNIT], check=False)
+        state = run(["systemctl", "is-active", LEGACY_UNIT], check=False).stdout.strip()
+        if state == "active" or state == "activating":
+            raise RuntimeError(
+                "legacy %s did not stop (state=%s); refusing to start new scheduler "
+                "alongside it" % (LEGACY_UNIT, state))
     run(["systemctl", "disable", LEGACY_UNIT], check=False)
-    for unit in ROLE_UNITS:
-        run(["systemctl", "enable", unit])
-        run(["systemctl", "start", unit])
-    run(["systemctl", "enable", "--now", "yatterra-state-backup.timer"])
-    listen = render_context(cfg)["ROUTER_LISTEN"]
-    wait_health(_health_url(listen, "/healthz"))
+    started = []
+    try:
+        for unit in ROLE_UNITS:
+            started.append(unit)
+            run(["systemctl", "enable", unit])
+            run(["systemctl", "start", unit])
+        run(["systemctl", "enable", "--now", "yatterra-state-backup.timer"])
+        listen = render_context(cfg)["ROUTER_LISTEN"]
+        wait_health(_health_url(listen, "/healthz"))
+    except Exception as exc:
+        for unit in reversed(started):
+            run(["systemctl", "stop", unit], check=False)
+            run(["systemctl", "disable", unit], check=False)
+        if legacy_was_active:
+            run(["systemctl", "enable", "--now", LEGACY_UNIT], check=False)
+        raise RuntimeError(
+            "activation failed and was rolled back (%s): %s" % (
+                "restored legacy" if legacy_was_active else "new roles stopped", exc))
     print("activated role topology")
 
 

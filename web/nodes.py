@@ -20,9 +20,11 @@ host fleet_monitor inventories. A new machine is a profile here (arch,
 ssh_host, disk_mounts) plus a remote_hosts.json entry of the same name.
 Do not add a collector branch for that machine.
 """
+import fcntl
 import json
 import os
 import re
+import tempfile
 
 import siteconf
 
@@ -134,25 +136,50 @@ def update_profiles(updates):
     if not isinstance(updates, dict) or not updates:
         return False, "no updates"
     path = _data_path()
-    try:
-        with open(path) as stream:
-            on_disk = json.load(stream)
-    except (OSError, ValueError):
-        on_disk = {}
-    if not isinstance(on_disk, dict):
-        on_disk = {}
     for key, patch in updates.items():
         if not _NAME_OK(key) or not isinstance(patch, dict):
             return False, "invalid update"
-        merged = dict(on_disk.get(key) or {})
-        merged.update(patch)
-        on_disk[key] = merged
-    tmp = path + ".tmp"
-    with open(tmp, "w") as stream:
-        json.dump(on_disk, stream, indent=2, sort_keys=True)
-        stream.write("\n")
-    os.replace(tmp, path)
-    return True, path
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    lock_path = path + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    on_disk = json.load(stream)
+            except (OSError, ValueError):
+                on_disk = {}
+            if not isinstance(on_disk, dict):
+                on_disk = {}
+            for key, patch in updates.items():
+                merged = dict(on_disk.get(key) or {})
+                merged.update(patch)
+                on_disk[key] = merged
+            st = os.stat(path) if os.path.exists(path) else None
+            mode = (st.st_mode & 0o777) if st else 0o600
+            fd, tmp = tempfile.mkstemp(prefix=".nodes-", suffix=".tmp",
+                                       dir=os.path.dirname(path) or ".")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump(on_disk, stream, indent=2, sort_keys=True)
+                    stream.write("\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(tmp, mode)
+                if st:
+                    try:
+                        os.chown(tmp, st.st_uid, st.st_gid)
+                    except OSError:
+                        pass
+                os.replace(tmp, path)
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            return True, path
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def names():

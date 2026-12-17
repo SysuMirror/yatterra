@@ -8,10 +8,10 @@ The design goal: **GPU inventory is discovered, never hand-maintained.**
 
 ```bash
 # dry-run: probes the machine, prints the full plan, changes nothing
-sudo python3 web/node_join.py add-node NAME --host 10.0.0.7 --user admin --password '…' --check
+sudo python3 web/node_join.py add-node NAME --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 --check
 
 # join
-sudo python3 web/node_join.py add-node NAME --host 10.0.0.7 --user admin --password '…' \
+sudo python3 web/node_join.py add-node NAME --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 \
     [--port 22] [--kind auto|cpu|gpu|unified] [--arch auto|amd64|arm64] \
     [--mounts /,/data] [--no-taint] [--server https://CONTROL_PLANE:6443]
 ```

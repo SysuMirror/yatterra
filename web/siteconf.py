@@ -129,7 +129,7 @@ GROUP_DATA_ROOT = _env("YATTERRA_GROUP_DATA_ROOT", "/srv/data/groups")
 # Cross-node read-write sync disk. Same path on every node: local dir on the
 # platform node, NFS mount (from the platform node) on remote nodes. Mounted
 # into every group pod at /interop.
-INTEROP_ROOT = _env("YATTERRA_INTEROP_ROOT", "/mnt/sdb/interop")
+INTEROP_ROOT = _env("YATTERRA_INTEROP_ROOT", os.path.join(ROOT, "interop"))
 SHARED_ROOT = _env("YATTERRA_SHARED_ROOT", "/srv/data/shared")
 DB_DATA_ROOT = _env("YATTERRA_DB_DATA_ROOT", "/srv/data/db")
 MINIO_DATA_ROOT = _env("YATTERRA_MINIO_DATA_ROOT", "/srv/data/minio")
@@ -141,6 +141,8 @@ DISK_MOUNTS = _list("YATTERRA_DISK_MOUNTS", ["/", "/srv/data"])
 # --------------------------------------------------------------------------- #
 # frp — frpc admin API (used to reload tunnels)
 # --------------------------------------------------------------------------- #
+FRPC_FILE = _env("YATTERRA_FRPC_FILE", "/etc/frp/frpc.toml")
+PLATFORM_LOCAL_PORT = _int("YATTERRA_PLATFORM_LOCAL_PORT", 8090)
 FRPC_ADMIN_URL = _env("FRPC_ADMIN_URL", "http://127.0.0.1:7500")
 FRPC_ADMIN_USER = _env("FRPC_ADMIN_USER", "admin")
 FRPC_ADMIN_PASS = _env("FRPC_ADMIN_PASS", "")   # required; set in .env

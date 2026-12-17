@@ -90,8 +90,8 @@ sudo systemctl enable --now yatterra-web yatterra-fleet-sampler
 sudo python3 web/node_join.py add-group my-first-group --node auto
 
 # add another machine later — one command:
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…' --check
-sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --password '…'
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519 --check
+sudo python3 web/node_join.py add-node gpu-box-2 --host 10.0.0.7 --user admin --identity-file ~/.ssh/id_ed25519
 ```
 
 `add-node` probes the machine over SSH (arch + GPU count), registers it in the fleet inventory

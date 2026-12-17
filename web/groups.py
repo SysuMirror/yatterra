@@ -10,7 +10,7 @@ import quarantine
 
 # --- constants ---
 STATE_FILE = siteconf.path("groups.json")
-FRPC_FILE = os.environ.get("YATTERRA_FRPC_FILE", "/opt/frp/frpc.toml")
+FRPC_FILE = siteconf.FRPC_FILE
 MANIFEST_DIR = siteconf.path("manifests")
 NS = siteconf.GROUP_NS
 IMAGE = os.environ.get("YATTERRA_GROUP_IMAGE",
@@ -1250,7 +1250,7 @@ remotePort = {remote_port}
 def build_managed_block(state):
     lines = [FRPC_MARK_BEGIN]
     # platform gui
-    lines.append(frpc_segment("platform-gui", 8090, PLATFORM_GUI_PORT - 10000))  # HTTPS: frps internal; nginx TLS on PLATFORM_GUI_PORT
+    lines.append(frpc_segment("platform-gui", siteconf.PLATFORM_LOCAL_PORT, PLATFORM_GUI_PORT - 10000))  # HTTPS: frps internal; nginx TLS on PLATFORM_GUI_PORT
     for g in state["groups"].values():
         lines.append(frpc_segment(f"grp-{g['name']}-ssh", g["ssh_nodeport"], g["ssh_public"]))
         lines.append(frpc_segment(f"grp-{g['name']}-web", g["web_nodeport"], g["web_public"] - 10000))  # HTTPS: frps internal port; nginx TLS on web_public
@@ -1259,22 +1259,48 @@ def build_managed_block(state):
 
 
 def rewrite_frpc(state):
-    with open(FRPC_FILE) as f:
-        content = f.read()
-    # strip existing managed block
-    if FRPC_MARK_BEGIN in content:
-        pre = content.split(FRPC_MARK_BEGIN)[0]
-        content = pre.rstrip() + "\n\n"
-    else:
-        content = content.rstrip() + "\n\n"
-    content += build_managed_block(state) + "\n"
-    with open(FRPC_FILE, "w") as f:
-        f.write(content)
+    import tempfile
+    lock_path = FRPC_FILE + ".lock"
+    with open(lock_path, "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            with open(FRPC_FILE) as f:
+                content = f.read()
+            # strip existing managed block
+            if FRPC_MARK_BEGIN in content:
+                pre = content.split(FRPC_MARK_BEGIN)[0]
+                content = pre.rstrip() + "\n\n"
+            else:
+                content = content.rstrip() + "\n\n"
+            content += build_managed_block(state) + "\n"
+            st = os.stat(FRPC_FILE)
+            fd, tmp = tempfile.mkstemp(prefix=".frpc-", suffix=".tmp",
+                                       dir=os.path.dirname(FRPC_FILE) or ".")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, st.st_mode & 0o777)
+                try:
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                except OSError:
+                    pass
+                os.replace(tmp, FRPC_FILE)
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def reload_frpc():
     import urllib.request, base64
-    url = "http://127.0.0.1:7500/api/reload"
+    if not FRPC_ADMIN[1]:
+        raise RuntimeError("FRPC_ADMIN_PASS is not configured")
+    url = siteconf.FRPC_ADMIN_URL.rstrip("/") + "/api/reload"
     req = urllib.request.Request(url)  # GET
     token = base64.b64encode(f"{FRPC_ADMIN[0]}:{FRPC_ADMIN[1]}".encode()).decode()
     req.add_header("Authorization", f"Basic {token}")

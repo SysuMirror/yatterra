@@ -41,3 +41,28 @@
 - 新增/移动文件时同步更新该目录 README；根目录 `README.md` 的目录表同步更新。
 - 操作步骤优先写成 `scripts/` 下可 `--help` 的脚本或 `Makefile` target，再在本文登记；仅不可自动化的危险步骤保留人工 workflow。
 - 主机相关值放 `.env`（示例 `.env.example`）或 `deploy/distributed/config.json`（模板 `config.example.json`），源码不写死节点名、个人路径、固定 IP。
+
+## 新节点加入标准流程
+
+1. 在目标机准备 SSH key、passwordless sudo（`sudo -n true`）、k3s 所需端口与存储挂载。
+2. 设置部署环境：
+   - `YATTERRA_K3S_SERVER=https://<control-plane>:6443`（或传 `--server`；禁止回落到 kubeconfig 的 `127.0.0.1`）
+   - `YATTERRA_K3S_TOKEN_FILE`（默认 `/var/lib/rancher/k3s/server/node-token`）
+   - `YATTERRA_INTEROP_ROOT` / `YATTERRA_SHARED_ROOT` / `YATTERRA_GROUP_DATA_ROOT`
+3. 先只读计划：
+
+```bash
+python3 web/node_join.py add-node NODE --host NODE.example --user deploy \
+  --identity-file ~/.ssh/id_ed25519 --server https://CONTROL:6443 --check
+```
+
+4. 去掉 `--check` 执行；脚本会先探测 SSH/arch/GPU/`sudo -n`，再经 stdin 投递 join token（不进 argv），等待 Ready、写入/校验 label/taint、准备配置的 hostPath 根目录，最后才原子更新 `remote_hosts.json`/`nodes.json`。失败不会污染本地状态文件。
+5. `remote_hosts.json` 默认存 `identity_file`，不落密码；旧密码模式可用 `--password-stdin`（绝不放命令行），确需持久化才显式 `--store-password`。
+6. 节点互联（frpc/frpc admin URL、平台本地端口、interop/shared 根）通过 `.env` / `deploy/distributed/config.json` 配置，源码不写死。
+
+### 仍需人工/维护窗口的节点/互联步骤
+
+- SSH key 分发、关闭密码登录、sudoers 收口、现有明文 `remote_hosts.json` 密码轮换与迁移。
+- frpc admin 仅绑定 `127.0.0.1`、关闭公网管理端口、relay nginx/CoreDNS/证书同步，需要窗口 + `nginx -t` + 备份回滚（当前仓库还没有等价于旧主机 `/opt/ssemarket-internal/gen.py` 的通用脚本）。
+- NFS/fstab 挂载、firewall、k3s agent 卸载/节点摘除、GPU 驱动/CDI/MPS 安装与 Xid 掉卡恢复。
+- 现有节点迁移前的双状态根审计（`YATTERRA_ROOT` 应明确指向一个根；不要同时写 `/srv/yatterra` 与 `/opt/yatterra`）。

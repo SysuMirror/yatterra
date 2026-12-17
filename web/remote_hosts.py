@@ -261,7 +261,8 @@ def collect(cfg, timeout=20):
             f'" {script_b64} {sudo_b64} {vllm_b64} {mounts_b64}'
         )
         cmd = _ssh_argv(cfg, remote_cmd)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           env=_ssh_env(cfg))
         if r.returncode != 0:
             return {"error": (r.stderr or "ssh failed").strip()[:500]}
         return json.loads(r.stdout)
@@ -289,15 +290,30 @@ def _find(name):
     return None
 
 
+def _ssh_env(cfg):
+    env = os.environ.copy()
+    if not cfg.get("identity_file") and cfg.get("password"):
+        env["SSHPASS"] = str(cfg.get("password", ""))
+    return env
+
+
+def _sudo_remote(cfg, command):
+    import shlex
+    if cfg.get("sudo_nopasswd") or not cfg.get("sudo_password"):
+        return "sudo -n bash -lc %s" % shlex.quote(command)
+    return "echo %s | sudo -S -p '' bash -lc %s" % (
+        shlex.quote(cfg.get("sudo_password", "")), shlex.quote(command))
+
+
 def _ssh_argv(cfg, remote_cmd):
-    # 密钥优先(2026-12-08 relay 收紧认证后 stored password 失效,导致建组的
-    # nginx/frpc 同步全部 Permission denied)。cfg 里有 "identity_file" 就用
-    # IdentitiesOnly 密钥认证;否则退回 sshpass 密码。
+    # Prefer identity_file; otherwise sshpass -e reads SSHPASS from env so the
+    # password never appears in local argv/process listings.
     ident = cfg.get("identity_file")
     if ident and os.path.exists(ident):
         return [
             "ssh", "-i", ident,
             "-o", "IdentitiesOnly=yes",
+            "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=8",
             "-o", "StrictHostKeyChecking=accept-new",
             "-p", str(cfg.get("port", 22)),
@@ -305,8 +321,7 @@ def _ssh_argv(cfg, remote_cmd):
             remote_cmd,
         ]
     return [
-        "sshpass", "-p", cfg.get("password", ""),
-        "ssh", "-o", "ConnectTimeout=8",
+        "sshpass", "-e", "ssh", "-o", "ConnectTimeout=8",
         "-o", "StrictHostKeyChecking=accept-new",
         "-p", str(cfg.get("port", 22)),
         f"{cfg.get('user','')}@{cfg.get('host','')}",
@@ -365,9 +380,8 @@ def _popen_root(host, command, **kwargs):
     cfg = _find(host)
     if cfg is None:
         raise RuntimeError(f"未知远程主机: {host}")
-    import shlex
-    remote = "echo %s | sudo -S -p '' bash -lc %s" % (
-        shlex.quote(cfg.get("sudo_password", "")), shlex.quote(command))
+    remote = _sudo_remote(cfg, command)
+    kwargs.setdefault("env", _ssh_env(cfg))
     return subprocess.Popen(_ssh_argv(cfg, remote), **kwargs)
 
 
@@ -381,8 +395,15 @@ def _popen_root_stdin(host, command):
     if cfg is None:
         raise RuntimeError(f"未知远程主机: {host}")
     import shlex
+    if cfg.get("sudo_nopasswd") or not cfg.get("sudo_password"):
+        remote = "sudo -n bash -lc %s" % shlex.quote(command)
+        return subprocess.Popen(_ssh_argv(cfg, remote), stdin=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                env=_ssh_env(cfg)), ""
     remote = "sudo -S -p '' bash -lc %s" % shlex.quote(command)
-    return subprocess.Popen(_ssh_argv(cfg, remote), stdin=subprocess.PIPE, stderr=subprocess.PIPE), cfg.get("sudo_password", "")
+    return subprocess.Popen(_ssh_argv(cfg, remote), stdin=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            env=_ssh_env(cfg)), cfg.get("sudo_password", "")
 
 
 def run_remote(name, command, sudo=False, timeout=30, stdin_data=None):
@@ -410,21 +431,17 @@ def run_remote(name, command, sudo=False, timeout=30, stdin_data=None):
     cfg = _find(name)
     if cfg is None:
         return False, f"【未知远程主机: {name}。可用: {', '.join(c.get('name','?') for c in load())}】"
-    if sudo and stdin_data is not None:
-        return False, "【run_remote: stdin_data 不能与 sudo 同时使用(密码占用了 stdin),请用 write_remote_file】"
+    if sudo and stdin_data is not None and cfg.get("sudo_password") and not cfg.get("sudo_nopasswd"):
+        return False, "【run_remote: stdin_data 不能与 sudo 密码同时使用,请用 write_remote_file】"
     try:
         if sudo:
-            spw = cfg.get("sudo_password", "")
-            if not spw:
-                return False, "【该主机未配置 sudo_password,无法提权】"
-            remote_cmd = "echo %s | sudo -S -p '' bash -lc %s" % (
-                shlex.quote(spw), shlex.quote(command))
+            remote_cmd = _sudo_remote(cfg, command)
         else:
             remote_cmd = "bash -lc %s" % shlex.quote(command)
         cmd = _ssh_argv(cfg, remote_cmd)
         kwargs = {} if stdin_data is None else {"input": stdin_data}
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           **kwargs)
+                           env=_ssh_env(cfg), **kwargs)
         out = (r.stdout or "") + (r.stderr or "")
         if r.returncode != 0:
             # 远端命令失败 = 整体失败。附上退出码方便排错,但 ok 必须是 False,

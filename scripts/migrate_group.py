@@ -6,11 +6,25 @@ Generic replacement for one-off personal migration snippets:
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "web"))
+
+
+def _load_env():
+    env_path = os.environ.get("YATTERRA_ENV_FILE") or str(ROOT / ".env")
+    try:
+        lines = Path(env_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip())
 
 
 def main(argv=None):
@@ -20,8 +34,22 @@ def main(argv=None):
     ap.add_argument("--include-weights", action="store_true",
                     help="copy model weights instead of excluding them")
     ap.add_argument("--json", action="store_true", help="print final JSON only")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="print current placement and target without migrating")
     args = ap.parse_args(argv)
+    _load_env()
     import groups
+    if args.dry_run:
+        state = groups.load_state()
+        g = (state.get("groups") or {}).get(args.group)
+        if not g:
+            print("group not found: %s" % args.group, file=sys.stderr)
+            return 2
+        print(json.dumps({"group": args.group, "from": g.get("node"),
+                          "to": args.node,
+                          "exclude_weights": not args.include_weights},
+                         ensure_ascii=False))
+        return 0
 
     def progress(event):
         if args.json:

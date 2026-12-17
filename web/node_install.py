@@ -6,6 +6,7 @@ for every host; this module does not add a collector named after the node.
 """
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -17,7 +18,7 @@ KINDS = {
     'unified_memory': 'unified',
 }
 
-_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,62}')
+_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 _SSH = re.compile(r'[A-Za-z0-9][A-Za-z0-9.:%_-]*')
 _USER = re.compile(r'[A-Za-z_][A-Za-z0-9_.-]*')
 _ARCH = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}
@@ -80,12 +81,15 @@ def registry_profile(plan):
     }
 
 
-def plan_node(name, kind, mounts, ssh_target, arch=None, user='sse', port=22):
+def plan_node(name, kind, mounts, ssh_target, arch=None, user=None, port=22):
     """Return the registration plan for one new node. Does not touch the cluster."""
     name = _check_name(name)
     kind = normalize_kind(kind)
     mounts = _check_mounts(mounts)
     ssh_target = _check_ssh(ssh_target)
+    if user is None:
+        import getpass
+        user = os.environ.get('YATTERRA_NODE_SSH_USER') or getpass.getuser()
     arch = _check_arch(kind, arch)
     if not isinstance(user, str) or not _USER.fullmatch(user):
         raise PlanError('invalid ssh user')
@@ -203,7 +207,7 @@ def main(argv=None):
     parser.add_argument('--name', required=True)
     parser.add_argument('--ssh', required=True)
     parser.add_argument('--mount', action='append', required=True)
-    parser.add_argument('--user', default='sse')
+    parser.add_argument('--user', default=os.environ.get('YATTERRA_NODE_SSH_USER') or None)
     parser.add_argument('--port', default=22)
     parser.add_argument('--arch', default=None)
     args = parser.parse_args(argv)

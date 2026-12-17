@@ -176,7 +176,11 @@ def collect_host(cfg):
                        '-o', 'ControlPath=~/.ssh/ctl-fleet-%C',
                        '-p', str(int(cfg.get('port', 22)))]
             env = os.environ.copy()
-            if cfg.get('password'):
+            identity_file = cfg.get('identity_file')
+            if identity_file:
+                command += ['-i', str(identity_file), '-o', 'IdentitiesOnly=yes',
+                            '-o', 'BatchMode=yes']
+            elif cfg.get('password'):
                 env['SSHPASS'] = cfg['password']
                 command = ['sshpass', '-e'] + command
             else:
