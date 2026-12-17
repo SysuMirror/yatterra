@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Loader2, RotateCw } from 'lucide-react'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
-import { terminalClient, type BusyInfo, type TerminalSocket } from './terminalClient'
+import { terminalClient, type TerminalSocket } from './terminalClient'
 import { useEditorPrefsStore } from '@/stores/editorPrefs'
 import { useThemeStore } from '@/stores/theme'
 import { terminalThemes } from './terminalTheme'
@@ -10,7 +10,8 @@ import { parseRestoreEvent, restoreRetryDelay, restoreStateLabel, RETRYABLE_REST
 import type { TerminalRestoreState } from './terminalClient'
 import {
   ATTACH_WATCHDOG_MS, STABLE_RESET_MS, attachReconnectDelay, isPermanentTerminalError,
-  isRetryableDetach, outputSeq, resetSnapshotWrite, snapshotLastSeq, socketReconnectDelay,
+  isRetryableDetach, outputSeq, resetSnapshotWrite, shouldAttachOnResume,
+  snapshotLastSeq, socketReconnectDelay,
 } from './terminalReconnect'
 
 export interface PersistentTerminalHandle {
@@ -24,15 +25,13 @@ export interface PersistentTerminalProps {
   active: boolean
   visible: boolean
   canWrite: boolean
-  takeOver: boolean
-  onBusy: (busy: BusyInfo | null, terminalId: string) => void
   onStatus: (state: string, writer: string | null, terminalId: string) => void
   onRestoreStatus?: (state: TerminalRestoreState, snapshotAt: string | null, reason: string, terminalId: string) => void
 }
 
 /** One active view only: switching tabs disposes both xterm and its socket. */
 export const PersistentTerminal = forwardRef<PersistentTerminalHandle, PersistentTerminalProps>(
-  function PersistentTerminal({ pod, terminalId, active, visible, takeOver, onBusy, onStatus, onRestoreStatus }, ref) {
+  function PersistentTerminal({ pod, terminalId, active, visible, onStatus, onRestoreStatus }, ref) {
     const hostRef = useRef<HTMLDivElement>(null)
     const termRef = useRef<any>(null)
     const fitRef = useRef<() => void>(() => {})
@@ -44,16 +43,16 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const [status, setStatus] = useState<'connecting' | 'open' | 'readonly' | 'closed' | 'error' | TerminalRestoreState>('connecting')
     const [restoreInfo, setRestoreInfo] = useState<{ state: TerminalRestoreState; snapshotAt: string | null; restoreReason: string } | null>(null)
     const [retrying, setRetrying] = useState(false)
+    const [takingOver, setTakingOver] = useState(false)
     const [error, setError] = useState('')
     const [hasSelection, setHasSelection] = useState(false)
     const [clipboardRetry, setClipboardRetry] = useState<string | null>(null)
     const [clipboardMessage, setClipboardMessage] = useState('')
     const clipboardWritable = useRef(false)
-    const callbacks = useRef({ onBusy, onStatus, onRestoreStatus })
-    callbacks.current = { onBusy, onStatus, onRestoreStatus }
+    const callbacks = useRef({ onStatus, onRestoreStatus })
+    callbacks.current = { onStatus, onRestoreStatus }
     const attachedOnce = useRef(false)
-    const takeOverRef = useRef(takeOver)
-    takeOverRef.current = takeOver
+    const takeOverActionRef = useRef<() => void>(() => {})
 
     const copyText = async (text: string, fromApp: boolean) => {
       if (!text) return
@@ -95,7 +94,9 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let attachAttempts = 0
       let restoreAttempts = 0
       let hidden = typeof document !== 'undefined' && document.hidden
-      let sendAttach = () => {}
+      let attachedClean = false
+      let attachPending = false
+      let sendAttach: (takeOver?: boolean) => void = () => {}
       const clearWatchdog = () => {
         if (watchdogTimer) clearTimeout(watchdogTimer)
         watchdogTimer = null
@@ -112,23 +113,22 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       }
       const onVisibility = () => {
         hidden = document.hidden
-        clearAttachRetry(); clearWatchdog(); setRetrying(false)
-        if (hidden || disposed) return
+        if (hidden || disposed) { clearAttachRetry(); setRetrying(false); return }
         // Resume immediately; backoff restarts only if this attach fails.
         if (!socket?.connected) (socket as any)?.open?.()
-        else sendAttach()
+        else if (shouldAttachOnResume(attachedClean)) sendAttach()
       }
       const onOnline = () => {
         if (hidden || disposed) return
         clearAttachRetry()
         if (!socket?.connected) (socket as any)?.open?.()
-        else sendAttach()
+        else if (shouldAttachOnResume(attachedClean)) sendAttach()
       }
       document.addEventListener('visibilitychange', onVisibility)
       window.addEventListener('online', onOnline)
       let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-      setStatus('connecting'); setError(''); setRetrying(false); setReconnecting(false); callbacks.current.onBusy(null, terminalId)
+      setStatus('connecting'); setError(''); setRetrying(false); setReconnecting(false); setTakingOver(false)
 
       ;(async () => {
         try {
@@ -214,6 +214,9 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           const attached = (msg: any) => {
             if (disposed || msg?.connection_id !== connectionId) return
             clearWatchdog(); clearAttachRetry(); restoreAttempts = 0
+            attachPending = false
+            attachedClean = true
+            setTakingOver(false)
             applySnapshot(msg)
             // The server decides whether this connection owns the writer lease.
             // Observers keep live output and scrolling but never send input.
@@ -225,7 +228,6 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setRetrying(false)
             setError('')
             setStatus(readOnly ? 'readonly' : 'open')
-            callbacks.current.onBusy(null, terminalId)
             callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null, terminalId)
             attachedOnce.current = true
             setReconnecting(false)
@@ -241,19 +243,28 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               focusTimers.push(setTimeout(() => { if (!disposed) term?.focus() }, 100))
             }
           }
-          sendAttach = () => {
+          sendAttach = (takeOver = false) => {
             if (disposed || hidden || !socket?.connected) return
+            if (attachPending && !takeOver) return
             clearAttachRetry(); clearWatchdog()
-            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOverRef.current && !attachedOnce.current })
+            attachPending = true
+            terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver })
             watchdogTimer = setTimeout(() => {
               watchdogTimer = null
+              attachPending = false
               if (disposed || hidden) return
               // A late response can still attach us; a fresh same-CID attach is idempotent.
               scheduleAttach(attachReconnectDelay(attachAttempts++))
             }, ATTACH_WATCHDOG_MS)
           }
+          takeOverActionRef.current = () => {
+            if (disposed || !socket?.connected) return
+            setTakingOver(true)
+            sendAttach(true)
+          }
           socket.on('connect', () => {
             if (disposed) return
+            attachedClean = false; attachPending = false; setTakingOver(false)
             setStatus('connecting'); setError('')
             sendAttach()
           })
@@ -290,6 +301,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (disposed || msg?.terminal_id !== terminalId) return
             const state = String(msg.status || '')
             if (state === 'reconnecting') {
+              attachedClean = false; attachPending = false; clearWatchdog()
               term.options.disableStdin = true
               clipboardWritable.current = false
               setReconnecting(true)
@@ -297,15 +309,27 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             }
             if (state === 'readonly') {
               // A takeover evicted this attachment: restore display but never input.
+              attachedClean = false; attachPending = false
               term.options.disableStdin = true
               clipboardWritable.current = false
+              setTakingOver(false)
               setStatus('readonly')
             }
             if (state === 'detached') {
               term.options.disableStdin = true
               clipboardWritable.current = false
+              attachedClean = false; attachPending = false
               clearWatchdog(); clearAttachRetry()
-              if (isRetryableDetach(msg.reason)) {
+              setTakingOver(false)
+              if (msg.reason === 'takeover') {
+                // Lost the writer lease: re-attach as a read-only observer so
+                // live output continues and the takeover control stays usable.
+                awaitingSnapshot = true
+                pendingOutput = []
+                setReconnecting(false)
+                setStatus('readonly')
+                scheduleAttach(attachReconnectDelay(0))
+              } else if (isRetryableDetach(msg.reason)) {
                 awaitingSnapshot = true
                 pendingOutput = []
                 setReconnecting(true)
@@ -320,17 +344,23 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           socket.on('terminal_busy', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
-            callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null, connectedAt: msg.connected_at }, terminalId)
+            attachPending = false; clearWatchdog(); setTakingOver(false)
+            term.options.disableStdin = true
+            clipboardWritable.current = false
             setStatus('readonly')
           })
           socket.on('terminal_error', (msg: any) => {
             if (disposed || msg?.connection_id !== connectionId) return
             if (msg.code === 'BUSY' || msg.code === 'TAKEOVER_REQUIRED') {
-              callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null }, terminalId)
+              attachPending = false; clearWatchdog(); setTakingOver(false)
+              term.options.disableStdin = true
+              clipboardWritable.current = false
+              setStatus('readonly')
               return
             }
+            attachPending = false; setTakingOver(false)
             if (isPermanentTerminalError(msg.code)) {
-              clearWatchdog(); clearAttachRetry()
+              attachedClean = false; clearWatchdog(); clearAttachRetry()
               if (stableTimer) clearTimeout(stableTimer)
               term.options.disableStdin = true
               clipboardWritable.current = false
@@ -340,6 +370,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               return
             }
             if (RETRYABLE_RESTORE_CODES.has(msg.code)) {
+              attachedClean = false; clearWatchdog()
               const state: TerminalRestoreState = msg.code === 'POD_NOT_RUNNING' ? 'waiting_pod' : 'restoring'
               restoreAttempts += 1
               attachAttempts += 1
@@ -351,7 +382,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             }
             // Unknown protocol failures are treated as transient until a permanent code arrives.
             if (socket?.connected) {
-              clearWatchdog()
+              attachedClean = false; clearWatchdog()
               term.options.disableStdin = true
               clipboardWritable.current = false
               awaitingSnapshot = true
@@ -366,7 +397,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           socket.on('disconnect', () => {
             if (disposed) return
-            clearWatchdog(); clearAttachRetry()
+            attachedClean = false; attachPending = false
+            clearWatchdog(); clearAttachRetry(); setTakingOver(false)
             term.options.disableStdin = true
             clipboardWritable.current = false
             awaitingSnapshot = true
@@ -375,7 +407,10 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setStatus('connecting'); setError('')
           })
           socket.on('connect_error', (e: any) => {
-            if (!disposed) { setError(''); setReconnecting(true); setStatus('connecting') }
+            if (!disposed) {
+              attachedClean = false; attachPending = false
+              setError(''); setReconnecting(true); setStatus('connecting')
+            }
           })
           term.onData((data: string) => {
             if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, terminalId, connectionId, data)
@@ -418,7 +453,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         try { term?.dispose() } catch { /* ignore */ }
         termRef.current = null; socket = null; term = null
         fitRef.current = () => {}
-        callbacks.current.onBusy(null, terminalId)
+        takeOverActionRef.current = () => {}
       }
     }, [pod, terminalId, active, nonce]) // fontSize is applied live below
 
@@ -447,6 +482,14 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     return <div className="relative h-full min-h-0 w-full bg-surface-4">
       <div ref={hostRef} className="absolute inset-0 p-2" onPointerDown={() => termRef.current?.focus()} />
       <div className="absolute right-3 top-2 z-10 flex items-center gap-2">
+        {status === 'readonly' && <div className="pointer-events-none flex items-center gap-1.5 rounded bg-surface-1/90 px-2 py-1 text-[11px] text-warn-fg" role="status">
+          <span>只读</span>
+          <button onClick={() => takeOverActionRef.current()} disabled={takingOver}
+            title="接管写入权，原连接将转为只读"
+            className="pointer-events-auto rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-medium text-black hover:bg-amber-400 disabled:opacity-50">
+            {takingOver ? '接管中…' : '接管'}
+          </button>
+        </div>}
         {clipboardMessage && <span className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft">{clipboardMessage}</span>}
         {hasSelection && <button onClick={copySelection} className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft hover:bg-surface-2 hover:text-ink">复制选中内容</button>}
         {clipboardRetry && <button onClick={() => void copyText(clipboardRetry, false)} className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400">点击复制到浏览器</button>}
@@ -468,7 +511,6 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       {restoreInfo?.state === 'restored' && <div className="pointer-events-none absolute bottom-3 left-3 right-3 rounded bg-surface-1/90 px-3 py-2 text-xs text-accent-link" role="status">
         {restoreStateLabel('restored', restoreInfo.snapshotAt)}
       </div>}
-      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-10 rounded bg-surface-1/90 px-2 py-1 text-[11px] text-warn-fg">只读</div>}
       {attachedOnce.current && reconnecting && status === 'connecting' && <div className="pointer-events-none absolute right-3 top-2 z-10 flex items-center gap-2 rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft" role="status">
         <Loader2 size={12} className="animate-spin" />正在重新连接{retrying ? '…' : ''}
       </div>}

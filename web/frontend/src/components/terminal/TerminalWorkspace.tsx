@@ -1,8 +1,8 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { Loader2, RefreshCw, ShieldCheck, TerminalSquare, UserRound, Users } from 'lucide-react'
+import { Loader2, RefreshCw, TerminalSquare, UserRound, Users } from 'lucide-react'
 import { PersistentTerminal, type PersistentTerminalHandle } from './PersistentTerminal'
 import { TerminalTabs } from './TerminalTabs'
-import type { BusyInfo, TerminalRestoreState } from './terminalClient'
+import type { TerminalRestoreState } from './terminalClient'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useToastStore } from '@/stores/toast'
 import { cn } from '@/lib/cn'
@@ -24,8 +24,6 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const termRefs = useRef(new Map<string, PersistentTerminalHandle>())
     const activeIdRef = useRef<string | null>(null)
     activeIdRef.current = store.activeId
-    const [takeOver, setTakeOver] = useState(false)
-    const [busy, setBusy] = useState<BusyInfo | null>(null)
     const [creating, setCreating] = useState(false)
     const [loadError, setLoadError] = useState('')
     const toast = useToastStore((s) => s.add)
@@ -68,7 +66,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
         let number = 1
         while (used.has(String(number))) number++
         const s = await store.create(pod, scope, `${prefix} ${number}`, claudeRecovery)
-        store.select(pod, s.id); setTakeOver(false); setBusy(null)
+        store.select(pod, s.id)
       } catch (e: any) { toast({ type: 'error', message: e?.message || '创建失败' }) }
       finally { setCreating(false) }
     }
@@ -104,15 +102,11 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const onRestoreStatus = useCallback((state: TerminalRestoreState, snapshotAt: string | null, reason: string, terminalId: string) => {
       store.applyRestoreStatus(terminalId, state, snapshotAt, reason)
     }, [store.applyRestoreStatus])
-    const onBusy = useCallback((info: BusyInfo | null, terminalId: string) => {
-      if (terminalId !== activeIdRef.current) return
-      setBusy(info); setTakeOver(false)
-    }, [])
 
     return <div className={cn('flex h-full min-h-0 flex-col bg-surface-4 text-ink', className)}>
       <QuarantineNotice pod={pod} compact />
       {!headerless && <TerminalTabs sessions={sessions} openIds={openIds} activeId={store.activeId}
-        onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
+        onSelect={(id) => { store.select(pod, id) }}
         onClose={(id) => store.closeView(id)} onCreate={create}
         onRename={rename}
         onFlags={flags}
@@ -126,8 +120,8 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             <PersistentTerminal ref={(handle) => {
               if (handle) termRefs.current.set(id, handle)
               else termRefs.current.delete(id)
-            }} pod={pod} terminalId={id} active canWrite={session.canWrite} takeOver={takeOver}
-              visible={id === active?.id} onBusy={onBusy} onStatus={status} onRestoreStatus={onRestoreStatus} />
+            }} pod={pod} terminalId={id} active canWrite={session.canWrite}
+              visible={id === active?.id} onStatus={status} onRestoreStatus={onRestoreStatus} />
           </div>
         })}
         {!active ?
@@ -152,10 +146,6 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             </div>
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
           </div> : null}
-        {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-warn-bg px-4 py-3 text-xs text-warn-fg">
-          <span className="flex items-center gap-1.5"><ShieldCheck size={14} />{busy.writer ? `“${busy.writer}” 正在使用此终端` : '此终端正被另一连接占用'}</span>
-          <button onClick={() => { setBusy(null); setTakeOver(true) }} className="rounded bg-amber-500 px-3 py-1.5 font-medium text-black hover:bg-amber-400">接管并继续</button>
-        </div>}
       </div>
       {footer}
     </div>

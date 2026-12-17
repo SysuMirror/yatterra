@@ -168,7 +168,7 @@ class TransportTests(unittest.TestCase):
         args = self.backend._fixed("g", self.row(), "attach")
         joined = " ".join(args)
         for option in ("focus-events on", "extended-keys on", "history-limit 10000",
-                       "mouse off", "automatic-rename off", "visual-bell off",
+                       "mouse on", "automatic-rename off", "visual-bell off",
                        "remain-on-exit off", "status off", "set-clipboard on", "allow-passthrough on"):
             self.assertIn(option, self.backend._fixed("g", self.row(), "configure")[args.index("-c") + 1])
         self.assertIn("LANG=C.UTF-8", args)
@@ -249,8 +249,10 @@ class SocketTests(unittest.TestCase):
         os.close(slave)
         self.addCleanup(self.close_master)
         self.attach_count = 0
-        def attach(*args):
+        self.attach_calls = []
+        def attach(*args, **kwargs):
             self.attach_count += 1
+            self.attach_calls.append({"args": args, "kwargs": kwargs})
             master, slave = os.openpty()
             os.close(slave)
             return master, FakeAttachment()
@@ -598,6 +600,96 @@ class SocketTests(unittest.TestCase):
             self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa", "cols": -999, "rows": 999})
             self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["cols"], 2)
             self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["rows"], 300)
+        self.terminal._close(self.terminal.attachments[row["id"]])
+
+    def test_reader_handles_missing_master_without_typeerror(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        rec["master"] = None
+        with patch("terminal_socket.os.read") as read:
+            self.assertTrue(self.terminal._reader(rec))
+            read.assert_not_called()
+        self.terminal._close(rec)
+
+    def test_reader_rechecks_master_after_select(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        master = rec["master"]
+        def fake_select(*args, **kwargs):
+            rec["master"] = None
+            return ([master], [], [])
+        with patch("terminal_socket.select.select", side_effect=fake_select), \
+             patch("terminal_socket.os.read") as read:
+            self.assertTrue(self.terminal._reader(rec))
+            read.assert_not_called()
+        self.terminal._close(rec)
+
+    def test_disconnect_ignores_record_moved_to_another_socket(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context("sid-1"):
+            self.terminal.attach(payload)
+        with self.context("sid-2"):
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        # Simulate the race: disconnect popped the stale sid list before a
+        # same-CID reconnect moved the record to sid-2.
+        self.terminal.sid_attachments.setdefault("sid-old", []).append(rec)
+        with self.context("sid-old"):
+            self.terminal.disconnect()
+        self.assertFalse(rec["closed"])
+        self.assertIs(self.terminal.attachments[row["id"]], rec)
+        self.terminal._close(rec)
+
+    def test_attach_uses_merged_capture_and_passes_keep_tokens(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        calls = []
+        class FakeRecovery:
+            def ensure(self, r, capture=False):
+                calls.append(capture)
+                return r, None, {"snapshot": "merged-snapshot", "claude": None}
+        self.terminal.recovery = FakeRecovery()
+        self.backend.snapshot = lambda *a: (_ for _ in ()).throw(AssertionError("separate snapshot exec"))
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        self.assertEqual(calls, [True])
+        self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["snapshot"], "merged-snapshot")
+        writer = self.terminal.attachments[row["id"]]
+        self.assertEqual(self.attach_calls[-1]["kwargs"]["token"], writer["token"])
+        self.assertEqual(self.attach_calls[-1]["kwargs"]["keep_tokens"], [])
+        with self.context("sid-2"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-bbbb"})
+        observer = self.terminal.observers[row["id"]][0]
+        self.assertEqual(self.attach_calls[-1]["kwargs"]["keep_tokens"], [writer["token"]])
+        self.assertNotEqual(observer["token"], writer["token"])
+        self.assertTrue(self.events("sid-2", "terminal_attached")[-1]["read_only"])
+        self.assertEqual(self.events("sid-2", "terminal_attached")[-1]["writer"], "conn-aaaa")
+        old_token = observer["token"]
+        with self.context("sid-3"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-bbbb"})
+        self.assertEqual(self.terminal.observers[row["id"]][0]["token"], old_token)
+        self.assertEqual(set(self.attach_calls[-1]["kwargs"]["keep_tokens"]), {writer["token"]})
+        self.terminal._close(writer)
+        self.terminal._close(self.terminal.observers[row["id"]][0])
+
+    def test_attach_adopts_stale_db_lease_without_live_writer(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        self.reg.claim(row["id"], "conn-old1")
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-old1"))
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-new1"})
+        attached = self.events("sid-1", "terminal_attached")[-1]
+        self.assertFalse(attached["read_only"])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-new1"))
         self.terminal._close(self.terminal.attachments[row["id"]])
 
 

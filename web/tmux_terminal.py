@@ -228,11 +228,53 @@ class TmuxBackend:
             "set-option -t \"$2\" set-clipboard on \\; "
             "set-option -t \"$2\" allow-passthrough on")
         capture_body = (
-            "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\\t#{cursor_y}\\t#{alternate_on}\\t#{pane_height}\") || exit $?; "
+            "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{pane_height}\") || exit $?; "
             "printf \"%s\\n\" \"$geometry\"; "
-            "case \"$geometry\" in *\"\\t1\\t\"*) flag=-a;; *) flag=;; esac; "
+            "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
             "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
             "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -10000 -t \"$2\"")
+        # One PTY answers session liveness, optional Claude metadata and the
+        # screen capture together: attachment must not pay for three execs.
+        inspect_body = (
+            "state=/home/cloud/.local/share/yatterra/claude-runtime/claude-state/\"$2\".json; "
+            "enc=; "
+            "if [ \"$3\" = 1 ] && [ -r \"$state\" ]; then enc=$(base64 \"$state\" 2>/dev/null | tr -d \"\\n\"); fi; "
+            "if ! tmux -S \"$1\" has-session -t \"$2\" 2>/dev/null; then printf \"MISSING\\nC:%s\\n\" \"$enc\"; exit 0; fi; "
+            "printf \"OK\\nC:%s\\n\" \"$enc\"; " + configure_body + "; " + capture_body)
+        # Every attachment carries a marker with its tmux client PID.  Before
+        # attaching, prune any client of this session whose marker token is not
+        # in the live keep list (or has no marker at all: legacy zombies).  The
+        # prune runs inside the same PTY as attach, so it costs no extra exec.
+        attach_body = (
+            "S=\"$1\"; T=\"$2\"; TOK=\"$3\"; KEEP=\",$4,\"; "
+            "D=\"" + TMUX_DIR + "/clients\"; "
+            "mkdir -p \"$D\" 2>/dev/null; chmod 700 \"$D\" 2>/dev/null; "
+            "C=\"/tmp/yt-clients.$$\"; "
+            "tmux -S \"$S\" list-clients -t \"$T\" -F \"#{client_pid}\t#{client_name}\" > \"$C\" 2>/dev/null || : > \"$C\"; "
+            "PIDS=\" $(cut -f1 \"$C\" 2>/dev/null | tr \"\\n\" \" \") \"; "
+            "while IFS=\"$(printf \"\\t\")\" read -r pid tty; do "
+            "if [ -n \"$pid\" ]; then "
+            "tok=\"\"; "
+            "for f in \"$D\"/*.mark; do "
+            "[ -f \"$f\" ] || continue; "
+            "if [ \"$(cat \"$f\" 2>/dev/null)\" = \"$pid\" ]; then tok=${f##*/}; tok=${tok%.mark}; break; fi; "
+            "done; "
+            "keep=0; "
+            "if [ -n \"$tok\" ]; then case \"$KEEP\" in *\",$tok,\"*) keep=1;; esac; fi; "
+            "if [ \"$keep\" = 0 ]; then tmux -S \"$S\" detach-client -t \"$tty\" 2>/dev/null || true; fi; "
+            "fi; "
+            "done < \"$C\"; "
+            "for f in \"$D\"/*.mark; do "
+            "[ -f \"$f\" ] || continue; "
+            "tok=${f##*/}; tok=${tok%.mark}; "
+            "pid=$(cat \"$f\" 2>/dev/null); "
+            "keep=0; "
+            "case \"$KEEP\" in *\",$tok,\"*) if [ -n \"$pid\" ]; then case \"$PIDS\" in *\" $pid \"*) keep=1;; esac; fi;; esac; "
+            "if [ \"$keep\" = 0 ]; then rm -f \"$f\"; fi; "
+            "done; "
+            "rm -f \"$C\"; "
+            "printf \"%s\" \"$$\" > \"$D/$TOK.mark\"; "
+            "tmux -S \"$S\" set-option -t \"$T\" status off && exec tmux -S \"$S\" attach-session -t \"$T\"")
         scripts = {
             "ensure": "exec runuser -u cloud -- mkdir -p " + TMUX_DIR + " && exec runuser -u cloud -- chmod 700 " + TMUX_DIR,
             "cap": "exec runuser -u cloud -- tmux -V",
@@ -254,9 +296,8 @@ class TmuxBackend:
             # cursor positioning and the alternate screen, not sequential text.
             "capture": "exec runuser -u cloud -- sh -c '" + capture_body + "' yt-screen \"$1\" \"$2\"",
             "restore": "exec runuser -u cloud -- sh -c '" + configure_body + "; " + capture_body + "' yt-restore \"$1\" \"$2\"",
-            "attach": "exec runuser -u cloud -- sh -c '"
-                "tmux -S \"$1\" set-option -t \"$2\" status off && "
-                "exec tmux -S \"$1\" attach-session -t \"$2\"' yt-attach \"$1\" \"$2\"",
+            "inspect": "exec runuser -u cloud -- sh -c '" + inspect_body + "' yt-inspect \"$1\" \"$2\" \"$3\"",
+            "attach": "exec runuser -u cloud -- sh -c '" + attach_body + "' yt-attach \"$1\" \"$2\" \"$3\" \"$4\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
             "install_claude": "exec runuser -u cloud -- python3 -c '"
                 "import base64,os,sys; d=\"/home/cloud/.local/share/yatterra/claude-runtime\"; "
@@ -281,12 +322,16 @@ class TmuxBackend:
                    for key, value in scripts.items()}
         # Nested sh -c scripts have their own $1/$2.  Expand the path only
         # in the outer positional arguments, never inside the inner script.
-        nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen",
-                  "attach": "yt-attach", "prepare": "yt-prepare", "restore": "yt-restore",
-                  "copy_scroll": "yt-scroll"}
+        nested = {"new": ("yt-new", 2), "configure": ("yt-configure", 2),
+                  "capture": ("yt-screen", 2), "attach": ("yt-attach", 4),
+                  "prepare": ("yt-prepare", 2), "restore": ("yt-restore", 2),
+                  "copy_scroll": ("yt-scroll", 4), "inspect": ("yt-inspect", 3)}
         if command in nested:
-            marker = nested[command] + ' "$1" "$2"'
-            scripts[command] = scripts[command].replace(marker, nested[command] + ' "' + TMUX_DIR + '/$1" "$2"')
+            marker, arg_count = nested[command]
+            tail = " ".join('"$%d"' % i for i in range(2, arg_count + 1))
+            scripts[command] = scripts[command].replace(
+                marker + ' "$1" ' + tail,
+                marker + ' "' + TMUX_DIR + '/$1" ' + tail)
         elif command != "ensure" and command != "cap":
             scripts[command] = scripts[command].replace('"$1"', '"' + TMUX_DIR + '/$1"')
         return self._argv(pod, row, scripts[command], *params, tty=tty)
@@ -298,7 +343,7 @@ class TmuxBackend:
         try:
             # Read-only probes tolerate one transient kubectl/API hiccup. Never
             # retry mutations: a lost response does not prove they did not run.
-            attempts = 2 if command in {"cap", "list", "has", "capture", "restore"} else 1
+            attempts = 2 if command in {"cap", "list", "has", "capture", "restore", "inspect"} else 1
             for attempt in range(attempts):
                 result = self.runner(*self._exec_args(self._fixed(pod, row, command, *params)), check=False, timeout=timeout)
                 if result.returncode == 0 or attempt + 1 == attempts:
@@ -405,13 +450,7 @@ class TmuxBackend:
         if result.returncode and "can't find session" not in (result.stderr or ""):
             raise TerminalError("KILL_FAILED", "结束 tmux 会话失败", 502)
 
-    def snapshot(self, pod, row):
-        # Apply policy and capture in the same PTY: restore must not pay for a
-        # separate kubectl configuration round-trip before every attachment.
-        r = self._remote(pod, row, "restore", timeout=10)
-        if r.returncode:
-            raise TerminalError("SESSION_GONE", "tmux 会话已结束", 409)
-        text = r.stdout
+    def _decode_capture(self, text):
         # Hard cap even if a malicious/broken pane emits unbounded output.
         raw = text.encode("utf-8", "replace")[-256 * 1024:]
         # Drop an incomplete character at either truncation boundary instead
@@ -454,6 +493,40 @@ class TmuxBackend:
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         return decoder.decode(capped, final=False)
 
+    def snapshot(self, pod, row):
+        # Apply policy and capture in the same PTY: restore must not pay for a
+        # separate kubectl configuration round-trip before every attachment.
+        r = self._remote(pod, row, "restore", timeout=10)
+        if r.returncode:
+            raise TerminalError("SESSION_GONE", "tmux 会话已结束", 409)
+        return self._decode_capture(r.stdout)
+
+    def inspect(self, pod, row, include_claude=False):
+        """Session liveness + optional Claude state + screen capture in one PTY."""
+        _check_row(row)
+        r = self._remote(pod, row, "inspect", "1" if include_claude else "0", timeout=10)
+        if r.returncode:
+            raise TerminalError("ATTACH_FAILED", "tmux 检查失败", 502)
+        lines = (r.stdout or "").split("\n", 2)
+        status = lines[0] if lines else ""
+        claude = None
+        if len(lines) > 1 and lines[1].startswith("C:"):
+            raw = lines[1][2:].strip()
+            if raw:
+                import base64
+                import json
+                try:
+                    meta = json.loads(base64.b64decode(raw).decode("utf-8"))
+                    if isinstance(meta, dict):
+                        claude = meta
+                except Exception:
+                    claude = None
+        if status == "MISSING":
+            return {"exists": False, "snapshot": "", "claude": claude}
+        if status != "OK" or len(lines) < 3:
+            raise TerminalError("ATTACH_FAILED", "tmux 检查响应异常", 502)
+        return {"exists": True, "snapshot": self._decode_capture(lines[2]), "claude": claude}
+
     def resize(self, pod, row, cols, rows):
         self._remote(pod, row, "resize", str(cols), str(rows), timeout=5)
 
@@ -462,15 +535,24 @@ class TmuxBackend:
         to its application. Safe for both writers and read-only observers."""
         self._remote(pod, row, "copy_scroll", str(lines), direction, timeout=5)
 
-    def attach(self, pod, row, cols, rows, child_setup):
+    def _attach_params(self, token, keep_tokens):
+        token = str(token) if token else ""
+        if not re.fullmatch(r"[0-9a-f]{16,32}", token):
+            token = os.urandom(8).hex()
+        keep = [t for t in (keep_tokens or ())
+                if isinstance(t, str) and re.fullmatch(r"[0-9a-f]{8,32}", t) and t != token]
+        return token, ",".join(keep[:64])
+
+    def attach(self, pod, row, cols, rows, child_setup, token=None, keep_tokens=()):
         """Return (master_fd, Popen).  The caller owns both and must close/kill
         only the attachment process, never the tmux server/session."""
         _check_row(row)
+        token, keep_param = self._attach_params(token, keep_tokens)
         master, slave = pty.openpty()
         try:
             import fcntl, struct, termios
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            args = self._fixed(pod, row, "attach", tty=True)
+            args = self._fixed(pod, row, "attach", token, keep_param, tty=True)
             proc = self.popen(args,
                               stdin=slave, stdout=slave, stderr=slave,
                               close_fds=True, preexec_fn=lambda: child_setup(slave))
@@ -536,12 +618,13 @@ class RemoteTmuxBackend(TmuxBackend):
     def _exec_args(self, args):
         return args
 
-    def attach(self, pod, row, cols, rows, child_setup):
+    def attach(self, pod, row, cols, rows, child_setup, token=None, keep_tokens=()):
+        token, keep_param = self._attach_params(token, keep_tokens)
         master, slave = pty.openpty()
         try:
             import fcntl, struct, termios
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            proc = self.popen(self._fixed(pod, row, "attach", tty=True),
+            proc = self.popen(self._fixed(pod, row, "attach", token, keep_param, tty=True),
                               stdin=slave, stdout=slave, stderr=slave,
                               close_fds=True, preexec_fn=lambda: child_setup(slave))
         finally:

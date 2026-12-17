@@ -52,18 +52,64 @@ class TmuxKillTests(unittest.TestCase):
         self.backend._pod = Mock(return_value="pod-name")
         for command, marker in (("new", "yt-new"), ("configure", "yt-configure"),
                                 ("capture", "yt-screen"), ("attach", "yt-attach"),
-                                ("prepare", "yt-prepare"), ("restore", "yt-restore")):
+                                ("prepare", "yt-prepare"), ("restore", "yt-restore"),
+                                ("inspect", "yt-inspect")):
             with self.subTest(command=command):
-                script = self.backend._fixed("pod", self.row, command)[-4]
+                args = self.backend._fixed("pod", self.row, command)
+                script = args[args.index("-c") + 1]
                 self.assertGreaterEqual(script.count(TMUX_DIR), 1)
-                self.assertIn(marker + ' "' + TMUX_DIR + '/$1" "$2"', script)
-                self.assertIn('tmux -S "$1"', script)
+                self.assertIn(marker + ' "' + TMUX_DIR + '/$1"', script)
+                self.assertIn("tmux -S", script)
 
     def test_normal_capture_does_not_request_alternate_buffer(self):
         self.backend._pod = Mock(return_value="pod-name")
         script = self.backend._fixed("pod", self.row, "capture")[-4]
         self.assertIn('flag=-a', script)
         self.assertIn('capture-pane -p -e $flag', script)
+
+    def test_inspect_merges_liveness_claude_and_snapshot(self):
+        import base64
+        from unittest.mock import patch
+        self.backend._pod = Mock(return_value="pod-name")
+        payload = base64.b64encode(b'{"pod_uid":"uid1","session_id":"s"}').decode()
+        output = "OK\nC:%s\n0\t0\t0\t24\nhello\n\x1eold\nhello\n" % payload
+        self.backend.runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=output, stderr=""))
+        result = self.backend.inspect("pod", self.row, include_claude=True)
+        self.assertTrue(result["exists"])
+        self.assertEqual(result["claude"]["pod_uid"], "uid1")
+        self.assertIn("hello", result["snapshot"])
+        self.assertEqual(self.backend.runner.call_count, 1)
+        args = self.backend.runner.call_args.args
+        script = args[args.index("-c") + 1]
+        for needle in ("has-session", "base64", "capture-pane", "set-option"):
+            self.assertIn(needle, script)
+
+    def test_inspect_reports_missing_session_without_raising(self):
+        self.backend._pod = Mock(return_value="pod-name")
+        self.backend.runner = Mock(return_value=SimpleNamespace(returncode=0, stdout="MISSING\nC:\n", stderr=""))
+        result = self.backend.inspect("pod", self.row)
+        self.assertFalse(result["exists"])
+        self.assertEqual(result["snapshot"], "")
+        self.assertIsNone(result["claude"])
+
+    def test_attach_passes_marker_and_prunes_stale_clients(self):
+        from unittest.mock import patch
+        commands = []
+        def popen(args, **kwargs):
+            commands.append(args)
+            return SimpleNamespace(kill=lambda: None)
+        backend = TmuxBackend(popen=popen, runner=lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="group-g-pod", stderr=""))
+        with patch("tmux_terminal.pty.openpty", return_value=(10, 11)), \
+             patch("tmux_terminal.os.close"), patch("fcntl.ioctl"):
+            backend.attach("g", self.row, 80, 24, lambda fd: None,
+                           token="0123456789abcdef",
+                           keep_tokens=("abcdef0123456789", "bad;token"))
+        args = commands[0]
+        self.assertEqual(args[-2:], ["0123456789abcdef", "abcdef0123456789"])
+        script = args[args.index("-c") + 1]
+        for needle in ("list-clients", "detach-client", "clients", ".mark", "attach-session"):
+            self.assertIn(needle, script)
 
     def test_kill_already_gone_is_idempotent(self):
         self.backend._remote = Mock(return_value=SimpleNamespace(returncode=1, stderr="can't find session: yt_t_aaa"))

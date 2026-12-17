@@ -64,17 +64,19 @@ class Recovery:
         # Pod UID cache shared across sweeps so a Pod is resolved once per TTL.
         self._uid_cache = {}
 
-    def ensure(self, row):
+    def ensure(self, row, capture=False):
         """Return a current row, restoring the workspace when necessary.
 
         The caller must have authorized this terminal. The browser snapshot is
         returned separately; no terminal content is written into the new shell.
+        With capture=True the live snapshot is fetched in the same exec as the
+        liveness probe and returned as a third element.
         """
         if not enabled(row["pod"]) or row["pod"] == "tencentcloud":
             identity = self.backend.pod_identity(row["pod"], fresh=True)
             if identity["uid"] != row["pod_uid"]:
                 raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
-            return row, None
+            return (row, None, None) if capture else (row, None)
         current = self.registry.get(row["id"])
         if current["archived_at"]:
             raise TerminalError("SESSION_GONE", "终端已结束", 409)
@@ -92,18 +94,40 @@ class Recovery:
                 raise TerminalError("POD_NOT_RUNNING", "Pod 正在启动，将自动恢复", 409)
             snapshot_meta = self.snapshots.registry.latest_snapshot(current["id"])
             old_claude = None
-            if claude_session_state.enabled():
+            inspected = None
+            uid_same = identity["uid"] == current["pod_uid"]
+            if uid_same and capture:
+                # One PTY: session liveness + Claude metadata + screen capture.
+                inspected = self.backend.inspect(
+                    current["pod"], current,
+                    include_claude=claude_session_state.enabled())
+                captured = inspected.get("claude") if inspected else None
+                if captured and captured.get("pod_uid") == current["pod_uid"]:
+                    old_claude = captured
+                    self.registry.put_claude_state(current["id"], captured)
+            elif claude_session_state.enabled():
                 captured = self.backend.read_claude_state(current["pod"], current)
                 if captured and captured.get("pod_uid") == current["pod_uid"]:
                     old_claude = captured
                     self.registry.put_claude_state(current["id"], captured)
-            if identity["uid"] == current["pod_uid"]:
-                exists = self.backend.probe_session(current["pod"], current)
+            if uid_same:
+                if capture:
+                    exists = bool(inspected and inspected.get("exists"))
+                else:
+                    exists = self.backend.probe_session(current["pod"], current)
                 if exists:
                     if current.get("restore_state") != "restored":
                         self.registry.set_restore_state_if(current["id"], current["revision"],
                                                             "unknown", None)
-                    return self.registry.get(current["id"]), None
+                    if not capture:
+                        return self.registry.get(current["id"]), None
+                    snapshot = (inspected or {}).get("snapshot") or ""
+                    if current.get("restore_state") == "restored" and self.snapshots and snapshot_meta:
+                        saved = self.snapshots.load(current["id"], snapshot_meta)
+                        if saved:
+                            snapshot = saved[0]
+                    return (self.registry.get(current["id"]), None,
+                            {"snapshot": snapshot, "claude": old_claude})
                 self.registry.set_restore_state_if(current["id"], current["revision"],
                                                     "restoring", "session_missing")
                 current = self.registry.get(current["id"])
@@ -129,6 +153,15 @@ class Recovery:
             restored = self.registry.get(current["id"])
             if created and old_claude and claude_session_state.should_continue(old_claude):
                 self._resume_claude(restored, old_claude)
+            if capture:
+                snapshot = ""
+                if restored.get("restore_state") == "restored" and self.snapshots and snapshot_meta:
+                    saved = self.snapshots.load(restored["id"], snapshot_meta)
+                    if saved:
+                        snapshot = saved[0]
+                if not snapshot:
+                    snapshot = self.backend.snapshot(restored["pod"], restored)
+                return restored, snapshot_meta, {"snapshot": snapshot, "claude": old_claude}
             return restored, snapshot_meta
         except TerminalError as exc:
             latest = self.registry.get(current["id"])

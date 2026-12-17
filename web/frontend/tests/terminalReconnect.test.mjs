@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   attachReconnectDelay, socketReconnectDelay, snapshotLastSeq, outputSeq,
   resetSnapshotWrite, isRetryableDetach, isPermanentTerminalError,
-  ATTACH_WATCHDOG_MS, STABLE_RESET_MS,
+  shouldAttachOnResume, ATTACH_WATCHDOG_MS, STABLE_RESET_MS,
 } from '../src/components/terminal/terminalReconnect.ts'
 
 test('socket backoff doubles from 1s and caps at 15s with +/-20% jitter', () => {
@@ -37,4 +37,9 @@ test('disconnect detaches retry while explicit closure is final', () => {
   for (const reason of ['closed', 'gone', 'lost', 'detached', undefined]) assert.ok(!isRetryableDetach(reason))
   for (const code of ['FORBIDDEN', 'NOT_FOUND', 'SESSION_GONE', 'RATE_LIMITED']) assert.ok(isPermanentTerminalError(code))
   assert.ok(!isPermanentTerminalError('TRANSPORT_ERROR'))
+})
+
+test('a clean attached tab does not duplicate attach on visibility resume', () => {
+  assert.equal(shouldAttachOnResume(true), false)
+  assert.equal(shouldAttachOnResume(false), true)
 })

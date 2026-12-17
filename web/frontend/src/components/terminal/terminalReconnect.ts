@@ -46,3 +46,8 @@ export function isPermanentTerminalError(code: unknown): boolean {
     'BAD_TERMINAL', 'BAD_CONNECTION', 'RATE_LIMITED', 'GONE', 'LOST', 'CLOSED',
   ].includes(code)
 }
+
+/** A resumed tab only re-attaches when its current attachment is not clean. */
+export function shouldAttachOnResume(attachedClean: boolean): boolean {
+  return !attachedClean
+}

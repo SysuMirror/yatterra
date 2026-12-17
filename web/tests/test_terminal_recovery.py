@@ -145,6 +145,39 @@ class RecoveryTests(unittest.TestCase):
             self.recovery.ensure(self.row)
         self.backend.ensure_session.assert_not_called()
 
+    def test_capture_true_uses_one_merged_inspect_exec(self):
+        self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
+        self.backend.inspect.return_value = {"exists": True, "snapshot": "live-screen", "claude": None}
+        row, meta, capture = self.recovery.ensure(self.row, capture=True)
+        self.assertEqual(row["id"], self.row["id"])
+        self.assertIsNone(meta)
+        self.assertEqual(capture["snapshot"], "live-screen")
+        self.backend.inspect.assert_called_once()
+        self.backend.probe_session.assert_not_called()
+        self.backend.snapshot.assert_not_called()
+        self.backend.read_claude_state.assert_not_called()
+
+    def test_capture_true_persists_claude_metadata_from_inspect(self):
+        self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
+        captured = {"pod_uid": "old", "session_id": "12345678-1234-1234-1234-123456789abc",
+                    "state": "working", "event_at": 1.0}
+        self.backend.inspect.return_value = {"exists": True, "snapshot": "s", "claude": captured}
+        with patch.dict(os.environ, {"YATTERRA_TERMINAL_CLAUDE_RECOVERY_ENABLED": "1"}):
+            _, _, capture = self.recovery.ensure(self.row, capture=True)
+        self.assertIsNotNone(self.recovery.registry.get_claude_state(self.row["id"]))
+        self.assertEqual(capture["claude"], captured)
+        self.assertTrue(self.backend.inspect.call_args.kwargs["include_claude"])
+
+    def test_capture_true_restores_missing_session_and_captures_live_screen(self):
+        self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
+        self.backend.inspect.return_value = {"exists": False, "snapshot": "", "claude": None}
+        self.backend.ensure_session.return_value = True
+        self.backend.snapshot.return_value = "fresh-screen"
+        row, _, capture = self.recovery.ensure(self.row, capture=True)
+        self.backend.ensure_session.assert_called_once()
+        self.assertEqual(capture["snapshot"], "fresh-screen")
+        self.assertEqual(row["restore_state"], "restored")
+
 
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
