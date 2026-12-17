@@ -75,10 +75,12 @@ class Persistence(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        p = mock.patch.object(deploys, "STATE_FILE",
-                              os.path.join(tmp.name, "deploys.json"))
-        p.start()
-        self.addCleanup(p.stop)
+        patchers = (mock.patch.object(deploys, "LOCK_DIR", tmp.name),
+             mock.patch.object(deploys, "STATE_FILE",
+                              os.path.join(tmp.name, "deploys.json")))
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_add_persists_env(self):
         d = deploys.add("g", {"name": "x", "repo": "", "kind": "train",

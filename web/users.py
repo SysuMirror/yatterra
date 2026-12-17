@@ -369,8 +369,13 @@ _WRITE_IMPLIES_READ = {
 }
 
 
+def is_active(user):
+    """Only explicitly active accounts may authenticate or authorize."""
+    return isinstance(user, dict) and (user.get("status") or "active") == "active"
+
+
 def has_perm(user, perm):
-    if not user:
+    if not is_active(user):
         return False
     perms = expanded_perms(user)
     return perm in perms or "*" in perms
@@ -383,7 +388,7 @@ def pod_role(user, pod):
     pod is a group dict from groups.json with optional owners/members lists.
     super/admin roles get owner-level access to all pods.
     """
-    if not user or not pod:
+    if not is_active(user) or not pod:
         return None
     role = user.get("role", "user")
     if role in ("super", "admin"):
@@ -504,10 +509,10 @@ def authenticate(username, password):
     _ensure_init()
     with _conn() as cn:
         with cn.cursor() as cur:
-            cur.execute("SELECT user_id, username, password, role, display_name, avatar_url, display_source FROM users WHERE username=%s",
+            cur.execute("SELECT user_id, username, password, role, display_name, avatar_url, display_source, status FROM users WHERE username=%s",
                         (username,))
             r = cur.fetchone()
-    if r and _verify_pw(password, r["password"]):
+    if r and (r.get("status") or "active") == "active" and _verify_pw(password, r["password"]):
         display_name = r.get("display_name") or r["username"]
         return {"user_id": r["user_id"], "username": r["username"], "role": r["role"],
                 "display_name": display_name,
@@ -654,9 +659,9 @@ def verify_token(token):
     with _conn() as cn:
         with cn.cursor() as cur:
             cur.execute(
-                "SELECT t.user_id, t.username, u.role, u.display_name, u.avatar_url, u.display_source FROM api_tokens t "
+                "SELECT t.user_id, t.username, u.role, u.display_name, u.avatar_url, u.display_source, u.status FROM api_tokens t "
                 "JOIN users u ON u.user_id = t.user_id "
-                "WHERE t.token_hash = %s", (token_hash,))
+                "WHERE t.token_hash = %s AND COALESCE(u.status, 'active') = 'active'", (token_hash,))
             r = cur.fetchone()
             if r:
                 cur.execute(

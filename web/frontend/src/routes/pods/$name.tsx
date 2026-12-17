@@ -15,6 +15,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { MonitorTab } from '@/components/pod/MonitorTab'
+import { PodOpProgressDialog } from '@/components/pod/PodOpProgressDialog'
 import { TerminalPane } from '@/components/pod/TerminalPane'
 const FilesTab = lazy(() => import('@/components/pod/FilesTab').then(m => ({ default: m.FilesTab })))
 const SettingsTab = lazy(() => import('@/components/pod/SettingsTab').then(m => ({ default: m.SettingsTab })))
@@ -60,11 +61,17 @@ export default function PodDetail() {
   const toast = useToastStore((s) => s.add)
   const qc = useQueryClient()
   const [joinReason, setJoinReason] = useState('')
+  // 重启走后台任务+进度弹窗（要等新 Pod Ready 才算完成）
+  const [restartJob, setRestartJob] = useState<string | null>(null)
 
   const actOnPod = async (action: 'start' | 'stop' | 'restart', pendingMessage: string) => {
     try {
-      await api.post(`/pods/${name}/${action}`)
-      toast({ type: 'success', message: pendingMessage })
+      const d = await api.post<{ job_id?: string }>(`/pods/${name}/${action}`)
+      if (action === 'restart') {
+        setRestartJob(d?.job_id ?? null)
+      } else {
+        toast({ type: 'success', message: pendingMessage })
+      }
       qc.invalidateQueries({ queryKey: ['pod', name] })
     } catch (e: any) {
       toast({ type: 'error', message: e?.message || `${pendingMessage.replace('中', '')}失败` })
@@ -317,6 +324,20 @@ export default function PodDetail() {
           )}
           </>
         )}      />
+
+      <PodOpProgressDialog
+        kind="restart"
+        open={!!restartJob}
+        onClose={() => { setRestartJob(null); qc.invalidateQueries({ queryKey: ['pod', name] }) }}
+        jobId={restartJob}
+        podName={name ?? ''}
+        onDone={() => {
+          setRestartJob(null)
+          toast({ type: 'success', message: `${name} 已重启` })
+          qc.invalidateQueries({ queryKey: ['pod', name] })
+          qc.invalidateQueries({ queryKey: ['pods'] })
+        }}
+      />
     </>
   )
 }

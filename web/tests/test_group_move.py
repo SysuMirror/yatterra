@@ -277,7 +277,7 @@ class DeleteDisk(unittest.TestCase):
             patch.object(g.nodes, "run_on", run_on),
             patch.object(g.nodes, "names", lambda: ["npu", "spark", "wz8", "xfusion"]),
             patch.object(g.nodes, "profile", lambda node: {"k8s_node": "wz8"} if node == "npu" else {}),
-            patch.object(g, "delete_group_k8s", lambda name: None),
+            patch.object(g, "delete_group_k8s", lambda name, tick=None, **k: None),
             patch.object(g, "rewrite_frpc", lambda state: None),
             patch.object(g, "reload_frpc", lambda: None),
             patch.object(g, "rewrite_nginx_web", lambda state: None),
@@ -306,7 +306,10 @@ class DeleteDisk(unittest.TestCase):
             self.assertIn("rm -rf", command)
             self.assertIn("/alpha", command)
 
-    def test_leftover_disk_keeps_the_record(self):
+    def test_leftover_disk_still_drops_the_record(self):
+        # Record-first: even when a node's disk cleanup fails, the group record
+        # is dropped (no zombie group) and the failure is surfaced as an error
+        # step, not an exception that aborts the whole delete.
         g = self.inner.groups
         self.inner._write({"alpha": self.inner._group()})
 
@@ -316,9 +319,13 @@ class DeleteDisk(unittest.TestCase):
             return True, ""
 
         self._patch_nodes(run_on)
-        with self.assertRaises(RuntimeError):
-            g.remove_group("alpha")
-        self.assertIn("alpha", self.inner._state())
+        events = []
+        g.remove_group("alpha", progress=events.append)
+        self.assertNotIn("alpha", self.inner._state())
+        self.assertTrue(
+            any(e.get("status") == "error" and e.get("node") == "spark" for e in events),
+            f"expected an error step for spark, got {events}",
+        )
 
 
 class StorageProbe(unittest.TestCase):

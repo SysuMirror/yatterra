@@ -55,8 +55,61 @@ def start_group(name):
         return {"ok": False, "msg": "", "error": str(e)}
 
 
+def _snapshot_terminals(name):
+    """Capture best-effort screens and bounded Claude metadata before stop."""
+    import threading
+    import time
+    try:
+        import app
+        rows = [row for row in app.terminal_registry_store.active() if row["pod"] == name]
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("terminal pre-stop lookup failed for %s", name, exc_info=True)
+        return
+
+    def screens():
+        try:
+            for row in rows:
+                app.terminal_snapshot_store.save(row, force=True)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("terminal pre-stop snapshot failed for %s", name, exc_info=True)
+
+    threading.Thread(target=screens, name="terminal-prestop-" + name, daemon=True).start()
+
+    # State is tiny and must be durable before the Pod disappears. Never hold a
+    # restore lock; stop after the whole-group budget even on a stuck transport.
+    try:
+        import claude_session_state
+        if not claude_session_state.enabled():
+            return
+        import os
+        import terminal_recovery as recovery
+        budget = max(0.0, min(30.0, float(os.environ.get("YATTERRA_TERMINAL_CLAUDE_PRESTART_BUDGET", "10"))))
+        deadline = time.monotonic() + budget
+        # One query decides which terminals are worth a probe, so a group full
+        # of plain shells does not burn the budget on execs.
+        states = app.terminal_registry_store.claude_states()
+        now = time.time()
+        for row in rows:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            current = app.terminal_registry_store.get(row["id"])
+            if current["archived_at"] or not recovery.should_capture_claude(current, states, now):
+                continue
+            captured = app.tmux_backend.read_claude_state(
+                current["pod"], current, timeout=min(3.0, remaining))
+            if captured and captured.get("pod_uid") == current["pod_uid"]:
+                app.terminal_registry_store.put_claude_state(current["id"], captured)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("terminal pre-stop Claude capture failed for %s", name, exc_info=True)
+
+
 def stop_group(name):
     """Scale deployment/group-{name} to 0. Returns dict {ok, msg, error}."""
+    _snapshot_terminals(name)
     try:
         rc, out, err = _run(["scale", f"deployment/{_deploy(name)}", "--replicas=0"])
         if rc != 0:
@@ -70,19 +123,67 @@ def stop_group(name):
         return {"ok": False, "msg": "", "error": str(e)}
 
 
-def restart_group(name):
-    """kubectl rollout restart deployment/group-{name}. Returns dict."""
+def _wait_ready(name, rep=None, timeout=150):
+    """Poll until the group's pod is Ready again after a restart.
+
+    Emits sub-progress via ``rep``. Returns True when Ready, False on timeout
+    (the restart itself already succeeded; a slow boot is not a failure).
+    """
+    import time
+    import groups
+    t0 = time.time()
+    while True:
+        n, phase, ready, detail = groups._group_pods(name)
+        elapsed = int(time.time() - t0)
+        if n > 0 and ready:
+            if rep:
+                rep("ready", "新 Pod 已就绪", "done", pct=88, detail=phase or "")
+            return True
+        if elapsed >= timeout:
+            if rep:
+                rep("ready", "等待新 Pod 就绪", "error", pct=85,
+                    detail="超时，Pod 仍在启动，请稍后在 Pod 页确认")
+            return False
+        if rep:
+            rep("ready", "等待新 Pod 就绪", "running", pct=min(85, 45 + elapsed),
+                detail=detail or phase or "")
+        time.sleep(2)
+
+
+def restart_group(name, progress=None):
+    """kubectl rollout restart deployment/group-{name}. Returns dict.
+
+    When ``progress`` is given, emits a step per phase (terminal snapshot →
+    rollout → wait-for-Ready) so a UI can show the whole restart.
+    """
+    def _rep(key, label, status="running", node=None, pct=None, detail=""):
+        if progress is None:
+            return
+        try:
+            progress({"key": key, "label": label, "status": status,
+                      "node": node, "pct": pct, "detail": detail})
+        except Exception:
+            pass
+
+    _rep("snapshot", "保存终端会话", "running", pct=8)
+    _snapshot_terminals(name)
+    _rep("snapshot", "终端会话已保存", "done", pct=20)
     try:
         rc, out, err = _run(["rollout", "restart", f"deployment/{_deploy(name)}"])
         if rc != 0:
+            _rep("rollout", "触发重启", "error", detail=(err.strip() or f"rollout failed rc={rc}"))
             return {"ok": False, "msg": "", "error": err.strip() or f"rollout failed rc={rc}"}
+        _rep("rollout", "已触发重启", "done", pct=40)
         kvcache.delete(f"lifecycle:{name}")
         kvcache.delete(f"events:{name}")
         kvcache.delete("pod:statuses")
         kvcache.delete("pod:names")
         _intent(name, False)
+        _wait_ready(name, _rep)
+        _rep("done", "重启完成", "done", pct=100)
         return {"ok": True, "msg": f"已重启 {name}", "error": ""}
     except Exception as e:
+        _rep("done", "重启失败", "error", detail=str(e))
         return {"ok": False, "msg": "", "error": str(e)}
 
 

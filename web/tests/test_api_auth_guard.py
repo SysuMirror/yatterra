@@ -35,6 +35,7 @@ def fake_users():
     u.get_user.side_effect = lambda name: _USERS.get(name)
     u.verify_token.return_value = None
     u.has_perm.return_value = True
+    u.is_active.side_effect = lambda user: isinstance(user, dict) and (user.get("status") or "active") == "active"
     return u
 
 
@@ -91,6 +92,15 @@ class ApiAuthGuardTests(unittest.TestCase):
         for who in ("u", "a", "s"):
             self._login(who)
             self.assertEqual(self.client.get("/guarded").status_code, 200, who)
+
+    def test_suspended_session_and_token_are_rejected(self):
+        _USERS["suspended"] = {"username": "suspended", "role": "admin", "status": "suspended"}
+        self._login("suspended")
+        self.assertEqual(self.client.get("/plain").status_code, 401)
+        self.assertEqual(self.client.get("/bp/x").status_code, 200)  # anonymous guard passes, route has no auth
+        self.auth.users.verify_token.return_value = _USERS["suspended"]
+        resp = self.client.get("/guarded", headers={"Authorization": "Bearer yt_test"})
+        self.assertEqual(resp.status_code, 401)
 
     def test_min_role_is_backward_compatible(self):
         # no min_role → guest still allowed wherever perms grant access

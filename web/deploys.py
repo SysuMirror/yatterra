@@ -67,28 +67,22 @@ files = /home/cloud/deploy/programs/*.conf
 
 # --- state ---
 def _state_lock(wait_max=10):
-    """状态文件(deploys.json)读改写互斥: 跨进程 flock, best-effort。
-
-    为什么: _mutate/add/remove_record 都是 load -> 改 -> save 的读改写, 而写者不止
-    部署流程(priority_kill 改 gpu、podwatch 改 report/画像…)。并发时是整个文件
-    last-writer-wins, 会丢掉别人的字段(report 里就出现过记录被“改写回去”)。
-    最多等 wait_max 秒, 超时就**降级照写**(宁可偶发丢字段, 也不让调用方无限卡住)。
-    返回 fd(即使降级也返回, 供 close); 调用方务必走 _state_unlock。
-    """
+    """状态文件读改写互斥；获取失败必须中止，绝不能无锁写入。"""
     try:
         os.makedirs(LOCK_DIR, exist_ok=True)
         fd = os.open(os.path.join(LOCK_DIR, "deploys-state.lock"),
                      os.O_CREAT | os.O_RDWR, 0o600)
-    except OSError:
-        return None
-    deadline = time.time() + max(0, wait_max)
+    except OSError as e:
+        raise RuntimeError("无法打开部署状态锁") from e
+    deadline = time.monotonic() + max(0, wait_max)
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
-        except OSError:
-            if time.time() >= deadline:
-                return fd          # 降级: 未持锁, 照常写
+        except OSError as e:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise TimeoutError("部署状态锁获取超时，请重试") from e
             time.sleep(0.05)
 
 
@@ -114,8 +108,8 @@ def load():
         if "deploys" not in d:
             d = {"deploys": {}}
         return d
-    except Exception:
-        return {"deploys": {}}
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"部署状态文件不可读: {STATE_FILE}") from e
 
 
 def save(state):
@@ -161,43 +155,44 @@ def add(group, spec):
     import quarantine
     quarantine.assert_mutable(group)
     _fd = _state_lock()
-    state = load()
-    deps = state.setdefault("deploys", {}).setdefault(group, [])
-    dep = {
-        "id": secrets.token_hex(8),
-        "name": spec["name"],
-        "source": spec.get("source", "repo"),  # repo | local
-        "script": spec.get("script", ""),      # local: pod 内脚本绝对路径
-        "repo": spec["repo"],
-        "branch": spec.get("branch", ""),
-        "subdir": spec.get("subdir", ""),
-        "token": spec.get("token", ""),
-        "mode": spec.get("mode", "service"),   # service | oneshot (autorestart)
-        "kind": spec.get("kind", "serve"),      # serve | train (scheduling class)
-        "gpu": spec.get("gpu", ""),             # serve: pinned GPU id; train: ""
-        "vram": spec.get("vram", ""),           # train: VRAM need in MiB (int)
-        "auto_deploy": spec.get("auto_deploy", False),  # webhook push 触发
-        "health": spec.get("health", ""),       # 健康检查路径,如 /health
-        "health_timeout": spec.get("health_timeout", HEALTH_DEFAULT_TIMEOUT),
-        "env": dict(spec.get("env") or {}),      # per-deploy env (incl. P1-c contract keys)
-        "report_token": secrets.token_hex(16),  # pod app 上报鉴权
-        "webhook_secret": spec.get("webhook_secret", ""),  # per-deploy push 回调密钥
-        "last_ref": "",                         # 当前部署的 git ref
-        "last_good_ref": "",                    # 最近通过健康检查的 ref
-        "report": None,                         # 最新 app 上报 {state,metrics,message,ts}
-        "created": int(time.time()),
-        "last_status": "pending",
-        "last_msg": "",
-    }
-    if dep["auto_deploy"] and not dep["webhook_secret"]:
-        dep["webhook_secret"] = secrets.token_hex(16)
-    # A CPU pod has no card: drop pin/vram/train-class before anything reads them.
-    dep.update(sanitize_gpu_fields(group, dep))
-    deps.append(dep)
-    save(state)
-    _state_unlock(_fd)
-    return dep
-
+    try:
+        state = load()
+        deps = state.setdefault("deploys", {}).setdefault(group, [])
+        dep = {
+            "id": secrets.token_hex(8),
+            "name": spec["name"],
+            "source": spec.get("source", "repo"),  # repo | local
+            "script": spec.get("script", ""),      # local: pod 内脚本绝对路径
+            "repo": spec["repo"],
+            "branch": spec.get("branch", ""),
+            "subdir": spec.get("subdir", ""),
+            "token": spec.get("token", ""),
+            "mode": spec.get("mode", "service"),   # service | oneshot (autorestart)
+            "kind": spec.get("kind", "serve"),      # serve | train (scheduling class)
+            "gpu": spec.get("gpu", ""),             # serve: pinned GPU id; train: ""
+            "vram": spec.get("vram", ""),           # train: VRAM need in MiB (int)
+            "auto_deploy": spec.get("auto_deploy", False),  # webhook push 触发
+            "health": spec.get("health", ""),       # 健康检查路径,如 /health
+            "health_timeout": spec.get("health_timeout", HEALTH_DEFAULT_TIMEOUT),
+            "env": dict(spec.get("env") or {}),      # per-deploy env (incl. P1-c contract keys)
+            "report_token": secrets.token_hex(16),  # pod app 上报鉴权
+            "webhook_secret": spec.get("webhook_secret", ""),  # per-deploy push 回调密钥
+            "last_ref": "",                         # 当前部署的 git ref
+            "last_good_ref": "",                    # 最近通过健康检查的 ref
+            "report": None,                         # 最新 app 上报 {state,metrics,message,ts}
+            "created": int(time.time()),
+            "last_status": "pending",
+            "last_msg": "",
+        }
+        if dep["auto_deploy"] and not dep["webhook_secret"]:
+            dep["webhook_secret"] = secrets.token_hex(16)
+        # A CPU pod has no card: drop pin/vram/train-class before anything reads them.
+        dep.update(sanitize_gpu_fields(group, dep))
+        deps.append(dep)
+        save(state)
+        return dep
+    finally:
+        _state_unlock(_fd)
 
 def update(group, did, **fields):
     return _mutate(group, did, lambda d: d.update(sanitize_gpu_fields(group, fields)))

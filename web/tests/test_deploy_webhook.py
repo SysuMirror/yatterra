@@ -36,9 +36,11 @@ class WebhookBase(unittest.TestCase):
         self.state = Path(self.tmp.name) / "deploys.json"
         self.conf = Path(self.tmp.name) / "webhook.conf"
         self.conf.write_text("[webhook]\nsecret = global-secret\n")
-        p = mock.patch.object(deploys, "STATE_FILE", str(self.state))
-        p.start()
-        self.addCleanup(p.stop)
+        patchers = (mock.patch.object(deploys, "LOCK_DIR", self.tmp.name),
+             mock.patch.object(deploys, "STATE_FILE", str(self.state)))
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
         p = mock.patch.object(deploys, "WEBHOOK_CONF", str(self.conf))
         p.start()
         self.addCleanup(p.stop)

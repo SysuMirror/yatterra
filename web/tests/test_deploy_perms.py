@@ -1,7 +1,6 @@
-"""Deploy write routes accept Pod members (not just owners).
+"""Deploy configuration and execution are owner-only.
 
-Deploy create/edit/delete/run/stop were lowered from ``owner`` to ``member``;
-Pod settings and member management stay owner-only.  Loaded with ``users`` and
+Read-only deploy status/logs remain available to Pod members.  Loaded with ``users`` and
 ``groups`` stubbed, and the deploy store redirected to a temp file — no DB, no
 app.py.
 """
@@ -44,6 +43,7 @@ class DeployPerms(unittest.TestCase):
         self.state = str(Path(self.tmp.name) / "deploys.json")
 
         for p in (
+            mock.patch.object(deploys, "LOCK_DIR", self.tmp.name),
             mock.patch.object(deploys, "STATE_FILE", self.state),
             mock.patch.object(pods_api, "users", fake_users()),
             mock.patch.object(auth_mod, "users", fake_users()),
@@ -81,42 +81,37 @@ class DeployPerms(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
 
     # ── member write parity ──────────────────────────────────────────
-    def test_member_can_edit(self):
+    def test_member_cannot_edit(self):
         r = self.req("put", f"/pods/demo/deploys/{self.dep['id']}",
                      user="member", json={"branch": "dev", "health": "/health"})
-        self.assertEqual(r.status_code, 200)
-        d = deploys.get("demo", self.dep["id"])
-        self.assertEqual(d["branch"], "dev")
-        self.assertEqual(d["repo"], "https://github.com/acme/widget.git")  # untouched
+        self.assertEqual(r.status_code, 403)
 
-    def test_member_can_run_stop_delete(self):
+    def test_member_cannot_run_stop_delete(self):
         did = self.dep["id"]
-        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/run", user="member").status_code, 200)
-        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/stop", user="member").status_code, 200)
-        self.assertEqual(self.req("delete", f"/pods/demo/deploys?id={did}", user="member").status_code, 200)
+        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/run", user="member").status_code, 403)
+        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/stop", user="member").status_code, 403)
+        self.assertEqual(self.req("delete", f"/pods/demo/deploys?id={did}", user="member").status_code, 403)
 
-    def test_member_can_create(self):
+    def test_member_cannot_create(self):
         r = self.req("post", "/pods/demo/deploys", user="member",
                      json={"name": "api2", "source": "repo", "repo": "https://gitee.com/acme/x.git",
                            "branch": "main", "auto_deploy": True})
-        self.assertIn(r.status_code, (200, 201))
-        created = [d for d in deploys.list_for("demo") if d["name"] == "api2"]
-        self.assertEqual(len(created), 1)
-        self.assertEqual(len(created[0]["webhook_secret"]), 32)  # minted per-deploy
+        self.assertEqual(r.status_code, 403)
 
     # ── webhook credential endpoints ─────────────────────────────────
-    def test_member_can_view_and_rotate_webhook(self):
+    def test_member_cannot_view_or_rotate_webhook(self):
         did = self.dep["id"]
         r = self.req("get", f"/pods/demo/deploys/{did}/webhook", user="member")
-        self.assertEqual(r.status_code, 200)
-        body = r.get_json()
-        self.assertTrue(body["secret"])
-        self.assertIn("/deploy/webhook?source=github", body["url"])
-        old = body["secret"]
+        self.assertEqual(r.status_code, 403)
         r = self.req("post", f"/pods/demo/deploys/{did}/webhook/rotate", user="member")
-        self.assertEqual(r.status_code, 200)
-        self.assertNotEqual(r.get_json()["secret"], old)
-        self.assertNotIn("report_token", r.get_json())
+        self.assertEqual(r.status_code, 403)
+
+    def test_owner_can_edit_run_stop_delete(self):
+        did = self.dep["id"]
+        self.assertEqual(self.req("put", f"/pods/demo/deploys/{did}", user="owner", json={"branch": "dev"}).status_code, 200)
+        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/run", user="owner").status_code, 200)
+        self.assertEqual(self.req("post", f"/pods/demo/deploys/{did}/stop", user="owner").status_code, 200)
+        self.assertEqual(self.req("delete", f"/pods/demo/deploys?id={did}", user="owner").status_code, 200)
 
     def test_pod_lifecycle_stays_owner_only(self):
         # Pod 设置/生命周期仍限负责人：member 无权启停整个 Pod

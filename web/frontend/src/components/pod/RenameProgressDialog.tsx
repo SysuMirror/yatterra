@@ -30,6 +30,7 @@ export function RenameProgressDialog({
   failPrefix = '改名失败',
   runningHint = '改名在后台进行，请勿关闭页面',
   autoAdvance = true,
+  submittingText = '正在提交改名请求…',
 }: {
   open: boolean
   onClose: () => void
@@ -44,6 +45,7 @@ export function RenameProgressDialog({
   failPrefix?: string
   runningHint?: string
   autoAdvance?: boolean
+  submittingText?: string
 }) {
   const [steps, setSteps] = useState<RenameStep[]>([])
   const [pct, setPct] = useState(0)
@@ -150,7 +152,7 @@ export function RenameProgressDialog({
           {!steps.length && (
             <li className="flex items-center gap-2 text-sm text-muted">
               <Loader2 size={15} className="animate-spin" />
-              正在提交改名请求…
+              {submittingText}
             </li>
           )}
         </ol>

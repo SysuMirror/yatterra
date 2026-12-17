@@ -15,6 +15,7 @@ import groups, lifecycle, audit, deploys
 import nodes
 import rename_jobs
 import migrate_jobs
+import op_jobs
 import group_guard
 import contract
 import quota
@@ -666,9 +667,67 @@ def stop_pod(name):
 @pods_bp.route("/<name>/restart", methods=["POST"])
 @api_pod("owner")
 def restart_pod(name):
-    res = lifecycle.restart_group(name)
+    """Start a background restart. Follow ``/op-jobs/<id>/stream`` for steps."""
+    try:
+        job = op_jobs.start_restart(name, username=_actor_fn())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
     audit.record("api_restart_pod", detail=name, actor=_actor())
-    return jsonify(res)
+    return jsonify({"ok": True, "job_id": job.id, "name": job.name})
+
+
+# ═══════════════════════════════════════════════════════════════
+#  POST /api/pods/<name>/delete  — start a background delete
+#  The synchronous DELETE /<name> stays for token/script callers; the SPA
+#  uses this one so it can follow progress on the SSE stream below.
+# ═══════════════════════════════════════════════════════════════
+@pods_bp.route("/<name>/delete", methods=["POST"])
+@api_pod("owner")
+def delete_pod_job(name):
+    try:
+        job = op_jobs.start_delete(name, username=_actor_fn())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    audit.record("api_delete_pod", detail=name, actor=_actor())
+    return jsonify({"ok": True, "job_id": job.id, "name": job.name})
+
+
+def _op_job_or_404(jid):
+    """Fetch an op job, enforcing that the caller started it (or is staff)."""
+    job = op_jobs.get(jid)
+    if not job:
+        return None, (jsonify({"error": {"code": "NOT_FOUND",
+                                         "message": "任务不存在或已过期"}}), 404)
+    u = current_user_obj() or {}
+    if u.get("role") not in ("admin", "super") and job.username != u.get("username"):
+        return None, (jsonify({"error": {"code": "FORBIDDEN",
+                                         "message": "无权查看该任务"}}), 403)
+    return job, None
+
+
+@pods_bp.route("/op-jobs/<jid>", methods=["GET"])
+@require_auth()
+def op_job_status(jid):
+    job, err = _op_job_or_404(jid)
+    if err:
+        return err
+    return jsonify({"ok": True, **op_jobs.snapshot(jid)})
+
+
+@pods_bp.route("/op-jobs/<jid>/stream", methods=["GET"])
+@require_auth()
+def op_job_stream(jid):
+    job, err = _op_job_or_404(jid)
+    if err:
+        return err
+    try:
+        after = int(request.headers.get("Last-Event-ID") or 0)
+    except ValueError:
+        after = 0
+    resp = Response(op_jobs.sse(jid, after=after), mimetype="text/event-stream")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1911,7 +1970,7 @@ def list_deploys(name):
 
 
 @pods_bp.route("/<name>/deploys/<did>", methods=["PATCH", "PUT"])
-@api_pod("member")
+@api_pod("owner")
 def update_deploy(name, did):
     """Edit an existing deploy.  Editable: repo, branch, subdir, token, mode,
     kind, gpu, vram, health, health_timeout, auto_deploy, plus the train
@@ -1960,7 +2019,7 @@ def defer_queue_view(name):
 
 
 @pods_bp.route("/<name>/deploys/probe", methods=["POST"])
-@api_pod("member")
+@api_pod("owner")
 def probe_deploy_repo(name):
     """Pre-flight check for the deploy form: is the repo reachable, is the
     token valid, does the branch exist.  Returns the remote branch list so
@@ -1973,7 +2032,7 @@ def probe_deploy_repo(name):
 
 
 @pods_bp.route("/<name>/deploys", methods=["POST"])
-@api_pod("member")
+@api_pod("owner")
 def add_deploy(name):
     b = _body()
     source = (b.get("source") or "repo").strip()
@@ -2023,7 +2082,7 @@ def add_deploy(name):
 
 
 @pods_bp.route("/<name>/deploys", methods=["DELETE"])
-@api_pod("member")
+@api_pod("owner")
 def delete_deploy(name):
     """Delete a deploy. ?id=<deploy_id>"""
     did = request.args.get("id", "")
@@ -2038,7 +2097,7 @@ def delete_deploy(name):
 
 
 @pods_bp.route("/<name>/deploys/<did>/run", methods=["POST"])
-@api_pod("member")
+@api_pod("owner")
 def run_deploy(name, did):
     d = deploys.get(name, did)
     if not d:
@@ -2050,7 +2109,7 @@ def run_deploy(name, did):
 
 
 @pods_bp.route("/<name>/deploys/<did>/stop", methods=["POST"])
-@api_pod("member")
+@api_pod("owner")
 def stop_deploy(name, did):
     d = deploys.get(name, did)
     if not d:
@@ -2061,7 +2120,7 @@ def stop_deploy(name, did):
 
 
 @pods_bp.route("/<name>/deploys/<did>/webhook", methods=["GET"])
-@api_pod("member")
+@api_pod("owner")
 def get_deploy_webhook(name, did):
     """Per-deploy webhook config: callback URL + this deploy's own secret.
 
@@ -2082,7 +2141,7 @@ def get_deploy_webhook(name, did):
 
 
 @pods_bp.route("/<name>/deploys/<did>/webhook/rotate", methods=["POST"])
-@api_pod("member")
+@api_pod("owner")
 def rotate_deploy_webhook(name, did):
     d = deploys.get(name, did)
     if not d:

@@ -141,10 +141,12 @@ class Store(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        p = mock.patch.object(deploys, "STATE_FILE",
-                              os.path.join(tmp.name, "deploys.json"))
-        p.start()
-        self.addCleanup(p.stop)
+        patchers = (mock.patch.object(deploys, "LOCK_DIR", tmp.name),
+             mock.patch.object(deploys, "STATE_FILE",
+                              os.path.join(tmp.name, "deploys.json")))
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
         patch_state(self, {"g": GPU_POD, "c": CPU_POD})
 
     def test_add_on_cpu_pod_drops_gpu_settings(self):

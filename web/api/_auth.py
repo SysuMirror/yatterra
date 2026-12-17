@@ -68,7 +68,7 @@ def _resolve_user():
             info = users.verify_token(token)
         except Exception:
             info = None
-        if info:
+        if info and users.is_active(info):
             g._api_user_cache = info
             return info
     # Fall back to session
@@ -84,7 +84,7 @@ def _resolve_user():
                 u = users.get_user(username)
             except Exception:
                 u = None
-            if u:
+            if u and users.is_active(u):
                 g._api_user_cache = u
                 return u
     g._api_user_cache = None

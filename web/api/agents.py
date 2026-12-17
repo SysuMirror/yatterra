@@ -123,9 +123,13 @@ def agents_run():
         history = agent_runs.load_session_history(session_id, _cu)
     else:
         history = agent_runs.load_history(mode, name, _cu)
-    agent_runs.start(mode, name, message, history, run_id, session_id,
-                     user=_uo, username=_cu)
-    return jsonify({"run_id": run_id})
+    try:
+        run = agent_runs.start(mode, name, message, history, run_id, session_id,
+                               user=_uo, username=_cu)
+    except agent_runs.RunCapacityError as e:
+        return jsonify({"error": {"code": "CAPACITY_EXHAUSTED", "message": str(e)},
+                        "retry_after": 5}), 503, {"Retry-After": "5"}
+    return jsonify({"run_id": run.id})
 
 
 @agents_bp.route("/stream", methods=["GET"])

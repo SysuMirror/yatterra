@@ -8,6 +8,7 @@ import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
 import FilterBar from '@/components/layout/FilterBar'
 import { PodCard } from '@/components/domain/PodCard'
+import { PodOpProgressDialog } from '@/components/pod/PodOpProgressDialog'
 import { NodeTag } from '@/components/domain/NodeTag'
 import { PageAiAssistant } from '@/components/domain/PageAiAssistant'
 import { AiInsightPanel } from '@/components/domain/AiInsightPanel'
@@ -74,6 +75,8 @@ export default function PodList() {
   const [createOpen, setCreateOpen] = useState(false)
   const [podsExpanded, setPodsExpanded] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Pod | null>(null)
+  // 后台删除/重启任务(带进度弹窗)。start/stop 仍是瞬时同步接口。
+  const [opJob, setOpJob] = useState<{ jobId: string | null; kind: 'delete' | 'restart'; name: string } | null>(null)
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.add)
   const qc = useQueryClient()
@@ -124,18 +127,25 @@ export default function PodList() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['pods'] })
 
-  const act = (pod: Pod, action: 'start' | 'stop' | 'restart', label: string) =>
-    api.post(`/pods/${pod.name}/${action}`)
+  const act = (pod: Pod, action: 'start' | 'stop' | 'restart', label: string) => {
+    // 重启要等新 Pod Ready，“完成”比“已触发”更有意义 → 走后台任务+进度弹窗
+    if (action === 'restart') {
+      return api.post<{ job_id?: string }>(`/pods/${pod.name}/restart`)
+        .then((d) => setOpJob({ jobId: d?.job_id ?? null, kind: 'restart', name: pod.name }))
+        .catch((e: any) => toast({ type: 'error', message: e?.message || `${label}失败` }))
+    }
+    return api.post(`/pods/${pod.name}/${action}`)
       .then(() => { toast({ type: 'success', message: `${pod.name} ${label}` }); refresh() })
       .catch((e: any) => toast({ type: 'error', message: e?.message || `${label}失败` }))
+  }
 
   const confirmDelete = async () => {
     if (!deleteTarget) return
+    const name = deleteTarget.name
     try {
-      await api.del(`/pods/${deleteTarget.name}`)
-      toast({ type: 'success', message: `${deleteTarget.name} 已删除` })
+      const d = await api.post<{ job_id?: string }>(`/pods/${name}/delete`)
       setDeleteTarget(null)
-      refresh()
+      setOpJob({ jobId: d?.job_id ?? null, kind: 'delete', name })
     } catch (e: any) {
       toast({ type: 'error', message: e?.message || '删除失败' })
     }
@@ -428,6 +438,16 @@ export default function PodList() {
       />
 
       <CreatePodDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      {opJob && (
+        <PodOpProgressDialog
+          kind={opJob.kind}
+          open={!!opJob.jobId}
+          onClose={() => { setOpJob(null); refresh() }}
+          jobId={opJob.jobId}
+          podName={opJob.name}
+          onDone={() => { setOpJob(null); refresh() }}
+        />
+      )}
       <Dialog
         open={!!deleteTarget}
         onClose={() => setDeleteTarget(null)}

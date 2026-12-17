@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Core logic for the platform groups: state, manifests, frpc, kubectl."""
 import users
-import json, os, re, secrets, string, subprocess, textwrap, shutil, time, threading
+import fcntl, hashlib, json, os, re, secrets, string, subprocess, textwrap, shutil, time, threading
 import audit
 import req_estimate
 import siteconf
@@ -61,7 +61,7 @@ DEFAULT_STORAGE = "10Gi"
 # privileged) -> kept as a distinct group type.
 WINDOWS_IMAGE = os.environ.get("YATTERRA_WINDOWS_IMAGE",
                                "docker.io/dockurr/windows:latest")
-WINVM_ROOT = os.environ.get("YATTERRA_WINVM_ROOT", "/mnt/sdb/yatterra-win")
+WINVM_ROOT = os.environ.get("YATTERRA_WINVM_ROOT", siteconf.path("winvm"))
 WINDOWS_DEFAULT_CPU = "4"
 WINDOWS_DEFAULT_MEM = "10Gi"
 # Windows account dockurr creates (must NOT be a built-in name: Administrator,
@@ -72,7 +72,7 @@ WINDOWS_DEFAULT_USER = os.environ.get("YATTERRA_WINDOWS_USER", "winadmin")
 # noVNC web UI + ADB + Appium). Needs /dev/kvm (privileged) -> distinct type.
 ANDROID_IMAGE = os.environ.get("YATTERRA_ANDROID_IMAGE",
                                "docker.io/budtmo/docker-android:emulator_14.0")
-ANDROID_ROOT = os.environ.get("YATTERRA_ANDROID_ROOT", "/mnt/sdb/yatterra-android")
+ANDROID_ROOT = os.environ.get("YATTERRA_ANDROID_ROOT", siteconf.path("android"))
 ANDROID_DEFAULT_CPU = "4"
 ANDROID_DEFAULT_MEM = "8Gi"
 # Internal ports exposed via ClusterIP Service for automation tooling.
@@ -1598,21 +1598,34 @@ def _disk_nodes():
     return found
 
 
-def _erase_group_disks(name):
+def _erase_group_disks(name, rep=None):
     """Remove one group's files on every machine. Returns error strings.
 
     Unmount the loop image everywhere before deleting, so a node that still
     has ``data.img`` open cannot leave the directory behind. Shared NFS is
     the same tree; a copy on another machine is a different tree.
+
+    ``rep(key, label, status, node=, pct=, detail=)`` is an optional progress
+    callback invoked once per node so a UI can show each machine being cleaned.
     """
     import hdd_quota
     script = hdd_quota.erase_script(name)
     errors = []
-    for node in _disk_nodes():
+    machines = _disk_nodes()
+    for i, node in enumerate(machines):
+        start = 42 + int(40 * i / max(1, len(machines)))
+        end = 42 + int(40 * (i + 1) / max(1, len(machines)))
+        if rep:
+            rep(f"disk-{node}", f"删除 {node} 上的磁盘", "running", node=node, pct=start)
         ok, out = nodes.run_on(node, script, timeout=180)
         if ok:
+            if rep:
+                rep(f"disk-{node}", f"{node} 磁盘已删除", "done", node=node, pct=end)
             continue
         detail = (out or "").strip().replace("\n", " ")[:200]
+        if rep:
+            rep(f"disk-{node}", f"{node} 磁盘删除失败", "error", node=node, pct=end,
+                detail=detail or "删除失败")
         errors.append(f"{node}: {detail or '删除失败'}")
     for root in (WINVM_ROOT, ANDROID_ROOT):
         path = os.path.join(root, name)
@@ -1622,19 +1635,40 @@ def _erase_group_disks(name):
     return errors
 
 
-def remove_group(name):
+def remove_group(name, progress=None):
+    def _rep(key, label, status="running", node=None, pct=None, detail=""):
+        if progress is None:
+            return
+        try:
+            progress({"key": key, "label": label, "status": status,
+                      "node": node, "pct": pct, "detail": detail})
+        except Exception:
+            pass
+
     state = load_state()
     if name not in state["groups"]:
         raise ValueError(f"组 {name} 不存在")
-    delete_group_k8s(name)
-    errors = _erase_group_disks(name)
-    if errors:
-        audit.record("delete_group_leftover", detail=f"{name} " + "; ".join(errors)[:500])
-        raise RuntimeError("Pod 数据没删干净: " + "; ".join(errors))
+
+    _rep("k8s", "删除 K8s 对象（Pod / Service）", "running", pct=8)
+    delete_group_k8s(name, tick=lambda elapsed, detail: _rep(
+        "k8s", "等待 Pod 退出", "running", pct=min(30, 8 + int(elapsed)),
+        detail=detail or ""))
+    _rep("k8s", "K8s 对象已删除", "done", pct=30)
+
+    # Record first, disks later. The old order deleted the k8s objects, then
+    # erased the disks, then removed the record — so a disk failure raised
+    # *before* the record was dropped, leaving a zombie group (k8s objects gone,
+    # record kept, dangling loop). Drop the record first so a delete can never
+    # leave one behind; leftover disks are reported and reaped later.
     del state["groups"][name]
     save_state(state)
+    _rep("state", "更新平台状态", "done", pct=38)
+
+    errors = _erase_group_disks(name, rep=_rep)
+
     rewrite_frpc(state)
     reload_frpc()
+    _rep("route", "刷新端口与路由", "running", pct=90)
     nok, nmsg = nginx_sync(state)
     if not nok:
         audit.record("nginx_web_sync_error", detail=f"delete {name}: {nmsg}"[:500])
@@ -1643,6 +1677,13 @@ def remove_group(name):
         os.remove(mp)
     _purge_group_artifacts(name)
     audit.record("delete_group", detail=name)
+
+    _rep("route", "端口与路由已刷新", "done", pct=95)
+    note = ""
+    if errors:
+        audit.record("delete_group_leftover", detail=f"{name} " + "; ".join(errors)[:500])
+        note = "组已删除；残留磁盘已记录，稍后由清理任务回收"
+    _rep("done", "删除完成", "done", pct=100, detail=note)
 
 
 def _purge_group_artifacts(name):
@@ -1731,22 +1772,70 @@ _inflight = {}
 _inflight_lock = threading.Lock()
 
 
+def _op_lock_path(name):
+    # Keep runtime flock files under <state-dir>/locks so they never pollute
+    # the source checkout or the state directory itself.
+    key = hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(os.path.dirname(STATE_FILE), "locks", "group-op-" + key)
+
+
+def _read_op_label(fd):
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        return os.read(fd, 256).decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
 def operation(name):
     """Label of the resize/migrate/repair currently running for this group, or None."""
     with _inflight_lock:
-        return _inflight.get(name)
+        current = _inflight.get(name)
+    if current:
+        return current
+    path = _op_lock_path(name)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _read_op_label(fd) or "操作中"
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return None
+    finally:
+        os.close(fd)
 
 
 class _Op:
     def __init__(self, name, label):
         self.name = name
         self.label = label
+        self.fd = None
 
     def __enter__(self):
         with _inflight_lock:
             current = _inflight.get(self.name)
             if current:
                 raise RuntimeError(f"{self.name} 正在{current}，请等它结束再操作")
+            path = _op_lock_path(self.name)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            except OSError as e:
+                raise RuntimeError(f"{self.name} 无法获取操作锁") from e
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as e:
+                current = _read_op_label(fd) or "操作中"
+                os.close(fd)
+                raise RuntimeError(f"{self.name} 正在{current}，请等它结束再操作") from e
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, self.label.encode("utf-8"))
+            self.fd = fd
             _inflight[self.name] = self.label
         return self
 
@@ -1754,6 +1843,12 @@ class _Op:
         with _inflight_lock:
             if _inflight.get(self.name) == self.label:
                 _inflight.pop(self.name, None)
+            if self.fd is not None:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(self.fd)
+                    self.fd = None
 
 
 def group_operation(name, label):

@@ -9,6 +9,7 @@ import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 import { useNavigate } from 'react-router'
 import { RenameProgressDialog } from '@/components/pod/RenameProgressDialog'
+import { PodOpProgressDialog } from '@/components/pod/PodOpProgressDialog'
 import { sizeUnit } from '@/lib/format'
 
 function plainQty(value: unknown, fallback: string) {
@@ -24,6 +25,8 @@ export function SettingsTab({ podName, pod, canManage }: { podName: string; pod:
   const [mem, setMem] = useState(plainQty(pod?.mem, '4'))
   const [storage, setStorage] = useState(plainQty(pod?.storage, '10'))
   const [resizing, setResizing] = useState(false)
+  // 删除走后台任务+进度弹窗（逐节点删磁盘可能要几分钟）
+  const [deleteJob, setDeleteJob] = useState<string | null>(null)
 
   useEffect(() => {
     setCpu(plainQty(pod?.cpu, '2'))
@@ -116,9 +119,8 @@ export function SettingsTab({ podName, pod, canManage }: { podName: string; pod:
             <Button variant="danger" size="sm" onClick={async () => {
               if (!confirm('确定删除此 Pod？环境内数据将丢失。')) return
               try {
-                await api.del(`/pods/${podName}`)
-                toast({ type: 'success', message: '已删除' })
-                navigate('/pods')
+                const d = await api.post<{ job_id?: string }>(`/pods/${podName}/delete`)
+                setDeleteJob(d?.job_id ?? null)
               } catch (e: any) {
                 toast({ type: 'error', message: e?.message || '删除 Pod 失败' })
               }
@@ -126,6 +128,19 @@ export function SettingsTab({ podName, pod, canManage }: { podName: string; pod:
           )}
         </div>
       </Card>
+
+      <PodOpProgressDialog
+        kind="delete"
+        open={!!deleteJob}
+        onClose={() => { setDeleteJob(null); qc.invalidateQueries({ queryKey: ['pods'] }) }}
+        jobId={deleteJob}
+        podName={podName}
+        onDone={() => {
+          toast({ type: 'success', message: '已删除' })
+          qc.invalidateQueries({ queryKey: ['pods'] })
+          navigate('/pods')
+        }}
+      />
     </div>
   )
 }

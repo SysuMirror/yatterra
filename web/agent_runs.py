@@ -49,27 +49,28 @@ _LOCK = threading.Lock()
 MAX_RUNS = 30
 
 
+class RunCapacityError(RuntimeError):
+    """All run slots are occupied; no existing run may be displaced."""
+
+
 def _evict():
-    while len(RUNS) > MAX_RUNS:
-        victim = None
-        for k, r in RUNS.items():
-            if r.done:
-                victim = k
-                break
-        if victim is None:
-            # all active — evict the oldest, but signal it to stop first so
-            # its thread winds down instead of orphaning and holding LLM slots.
-            victim = next(iter(RUNS))
-            agent.stop(victim)
-        RUNS.pop(victim, None)
+    # Only completed runs are disposable. Active work must never be evicted to
+    # admit a newcomer; callers receive RunCapacityError instead.
+    for k, r in list(RUNS.items()):
+        if r.done:
+            RUNS.pop(k, None)
+    if len(RUNS) >= MAX_RUNS:
+        raise RunCapacityError(f"AI 任务已满({MAX_RUNS})，请稍后重试")
 
 
 def start(mode, name, message, history, run_id, session_id=None, user=None,
           username=None):
     run = Run(run_id, mode, name, message, username=username)
     with _LOCK:
-        RUNS[run_id] = run
+        if run_id in RUNS:
+            raise ValueError(f"Duplicate run id: {run_id}")
         _evict()
+        RUNS[run_id] = run
 
     def worker():
         assistant_text = ""

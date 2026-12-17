@@ -128,6 +128,13 @@ def erase_script(name):
     the files inside the image and then leaves the mount point behind.
     Lazy unmount is tried when a pod / kubelet namespace still holds the mount,
     so deletion no longer leaves ``target is busy`` residue behind.
+
+    Deleting the backing file while a loop device is still bound to it cannot
+    be undone: the device dangles as ``/dev/loopN (…deleted)`` with an ext4
+    superblock that no namespace or fd can reach, so it can never be detached
+    (``losetup -d`` returns 0 yet does nothing). Therefore the tree is removed
+    **only after** the loop is provably free; a loop we cannot free is reported
+    as residue and the file is kept, rather than dangling.
     """
     import shlex
     img, mnt = paths(name)
@@ -136,6 +143,32 @@ def erase_script(name):
     return f"""set -u
 if findmnt -n {qmnt} >/dev/null 2>&1; then
   umount {qmnt} 2>/dev/null || umount -l {qmnt} 2>/dev/null || umount -f {qmnt} 2>/dev/null || exit 1
+fi
+# Best effort: unmount the loop in any *other* namespace (kubelet / pod) that
+# still references it, so autoclear can fire when the last reference drops.
+for dev in $(losetup -j {qimg} -O NAME --noheadings 2>/dev/null); do
+  [ -e "$dev" ] || continue
+  for pid in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$'); do
+    if grep -q "$dev" /proc/"$pid"/mountinfo 2>/dev/null; then
+      tgt=$(awk -v d="$dev" '$0 ~ d {{for(i=1;i<=NF;i++) if($i=="-"){{print $(i+2); exit}}}}' /proc/"$pid"/mountinfo 2>/dev/null)
+      [ -n "$tgt" ] && nsenter -m -t "$pid" umount -l "$tgt" 2>/dev/null || true
+    fi
+  done
+done
+# Detach the loop device(s) bound to this image and *verify* the detach took.
+# A lazy unmount frees the mount but leaves the loop registered; autoclear then
+# defers detach until the last reference drops, so give it a moment and re-check.
+for dev in $(losetup -j {qimg} -O NAME --noheadings 2>/dev/null); do
+  for i in 1 2 3; do
+    losetup -d "$dev" 2>/dev/null || true
+    losetup -a 2>/dev/null | grep -q "^$dev:" || break
+    sleep 1
+  done
+done
+still=$(losetup -j {qimg} -O NAME --noheadings 2>/dev/null | tr '\\n' ' ')
+if [ -n "$still" ]; then
+  echo "残留 loop $still 仍绑定 {qimg},保留磁盘" >&2
+  exit 1
 fi
 if [ -f {qimg} ] && grep -qF {qimg} /etc/fstab; then
   grep -vF {qimg} /etc/fstab > /etc/fstab.yatterra-rename
