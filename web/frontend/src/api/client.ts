@@ -134,5 +134,7 @@ export const api = {
     apiFetch<T>(path, { ...options, method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined, headers: { 'Content-Type': 'application/json', ...options?.headers } }),
   put: <T = unknown>(path: string, body?: unknown, options?: ApiRequestInit) =>
     apiFetch<T>(path, { ...options, method: 'PUT', body: body !== undefined ? JSON.stringify(body) : undefined, headers: { 'Content-Type': 'application/json', ...options?.headers } }),
+  patch: <T = unknown>(path: string, body?: unknown, options?: ApiRequestInit) =>
+    apiFetch<T>(path, { ...options, method: 'PATCH', body: body !== undefined ? JSON.stringify(body) : undefined, headers: { 'Content-Type': 'application/json', ...options?.headers } }),
   del: <T = unknown>(path: string, options?: ApiRequestInit) => apiFetch<T>(path, { ...options, method: 'DELETE' }),
 }

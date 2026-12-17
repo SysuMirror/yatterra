@@ -269,3 +269,71 @@ def finding_detail(fid):
 
 def findings_stats():
     return _get("/api/exploration/findings/stats")
+
+
+# ── AI 工作台所需扩展（任务分类 / finding 更新 / 全量分页） ──────────────────
+def _patch(path, body):
+    return _request("PATCH", path, body)
+
+
+def list_task_categories():
+    d = _get("/api/task-categories")
+    return (d or {}).get("categories", []) or []
+
+
+def find_or_create_task_category(name):
+    """按名称（大小写不敏感）查找 ARTEX 任务分类，不存在则创建。"""
+    name = str(name or "").strip()
+    if not name:
+        raise ArtexError("category name 不能为空")
+    nk = name.casefold()
+    for c in list_task_categories():
+        if str(c.get("name") or "").strip().casefold() == nk:
+            return c
+    try:
+        return _post("/api/task-categories", {"name": name})
+    except ArtexError as e:
+        if "409" not in str(e):
+            raise
+        for c in list_task_categories():
+            if str(c.get("name") or "").strip().casefold() == nk:
+                return c
+        raise
+
+
+def patch_task_category(task_id, category_id):
+    """给任务设置分类（category_id=None 清空）。"""
+    return _patch(f"/api/tasks/{task_id}/category", {"category_id": category_id})
+
+
+def patch_finding(fid, **fields):
+    """更新 finding 的 status/severity/name/vulnclass 子集。"""
+    allowed = {"status", "severity", "name", "vulnclass"}
+    body = {k: v for k, v in fields.items() if k in allowed and v is not None}
+    if not body:
+        raise ValueError("patch_finding 需要至少一个字段(status/severity/name/vulnclass)")
+    return _patch(f"/api/exploration/findings/{fid}", body)
+
+
+def iter_findings(page_size=200, max_pages=500):
+    """分页拉取全部 findings（standalone findings 表模式）。
+
+    仅当所有页都成功时返回列表；中途失败抛 ArtexError（调用方不应据此把
+    老数据标成已消失）。
+    """
+    page_size = max(1, min(200, int(page_size)))
+    out, page, total = [], 1, None
+    while page <= max_pages:
+        d = _get(f"/api/exploration/findings?page={page}&limit={page_size}")
+        if isinstance(d, list):
+            out.extend(d)
+            break
+        items = (d or {}).get("items") or []
+        out.extend(items)
+        tot = (d or {}).get("total")
+        if isinstance(tot, int):
+            total = tot
+        if len(items) < page_size or (total is not None and len(out) >= total):
+            break
+        page += 1
+    return out

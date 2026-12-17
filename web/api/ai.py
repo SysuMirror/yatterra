@@ -467,6 +467,7 @@ def _build_page_agent(page, question, context, images, history):
         "ops": "你是运维概览助手。帮助分析运维事件摘要、评估安全风险、检测异常模式。关注审计日志、共享文件、安全防御等运维场景。",
         "gpu": "你是 GPU 监控助手。帮助分析 GPU 利用率、显存使用、温度状态，给出 GPU 资源优化和调度建议。了解 NVIDIA GPU、CUDA、显存管理、GPU 调度策略。",
         "host": "你是主机监控助手。帮助检查主机健康状态、分析资源使用（CPU/内存/磁盘/网络）、诊断性能瓶颈。了解 Linux 系统管理、资源监控、性能调优。",
+        "scan": "你是安全巡检与 ARTEX AI 工作台助手。帮助解读 ARTEX 自主渗透任务的 AI 分类（核心代码/凭据泄漏/配置暴露/其他）、聚合任务标签、GitHub issue 流转与静态巡检结果。回答要基于页面上下文的统计/列表，不要编造发现或密钥；不要直接执行发 issue 等外部写操作，可指导管理员在工作台确认后操作。",
     }
     system = page_systems.get(page) or page_systems.get(base_page) \
         or "你是 YatTerra 平台 AI 助手。你可以使用工具查询集群实时状态来辅助回答。"

@@ -838,7 +838,8 @@ _TOOL_MIN_ROLE = {"shell_exec": 2, "read_file": 2, "get_configmaps": 2,
 _READ_FILE_DENY = (
     "k3s.yaml", "/opt/yatterra/.env", "/opt/yatterra/web/.env", "db.conf",
     "/etc/shadow", "/etc/rancher/", "id_rsa", "id_ed25519", ".ssh/", ".pem",
-    ".key", "/opt/yatterra/llm.conf", "authorized_keys",
+    ".key", "/opt/yatterra/llm.conf", "authorized_keys", ".config/gh",
+    "hosts.yml",
 )
 
 

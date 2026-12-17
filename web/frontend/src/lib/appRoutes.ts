@@ -33,6 +33,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: '/ops', label: '运维总览', perms: ['ops.audit', 'ops.shared.read', 'ops.shared.write'] },
   { path: '/ops/audit', label: '审计', perms: ['ops.audit'] },
   { path: '/ops/billing', label: '用量', perms: ['ops.audit'] },
+  { path: '/ops/scan', label: '安全巡检', perms: ['ops.scan.read'] },
   { path: '/ops/pricing', label: '计费设置', perms: ['billing.price', 'billing.account'] },
   { path: '/ops/orders', label: '充值商品', perms: ['billing.price', 'billing.account'] },
   { path: '/billing', label: '钱包与额度', perms: ['billing.pay'] },
