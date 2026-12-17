@@ -344,7 +344,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
       className={cn(
         // `relative` and `fixed` are both Tailwind position utilities; whichever
         // lands later in the generated stylesheet wins, so never emit both.
-        fullscreen ? 'fixed z-40 bg-[#1d1d1f]' : 'relative',
+        fullscreen ? 'fixed z-40 bg-canvas' : 'relative',
         className,
       )}
     >
@@ -358,42 +358,41 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           // Fullscreen: a translucent overlay floating above the terminal so it
           // costs no layout height; it fades out after a few idle seconds.
           fullscreen &&
-            'absolute top-0 left-0 right-0 z-20 flex items-center gap-2 px-3 py-2 bg-[#1d1d1f]/85 backdrop-blur-sm transition-opacity duration-300 pointer-events-none',
+            'absolute top-0 left-0 right-0 z-20 flex items-center gap-2 px-3 py-2 bg-surface-1/90 backdrop-blur-sm transition-opacity duration-300 pointer-events-none',
           // Let terminal content/session controls under the floating chrome receive
           // clicks; only the actual toolbar buttons should be interactive.
           '[&_button]:pointer-events-auto',
           fullscreen && !chromeVisible && 'opacity-0 [&_button]:pointer-events-none',
           !fullscreen && 'flex items-center gap-2 mb-2',
-          (fullscreen || rotated) && 'text-white',
         )}
       >
         <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-        <span className={cn('text-xs truncate', (fullscreen || rotated) ? 'text-white/70' : 'text-muted')}>
+        <span className={cn('text-xs truncate', 'text-muted')}>
           持久终端 · {podName}
         </span>
         <div className="flex-1" />
         {/* Font size controls — same effect as the pinch gesture. */}
         <div className={cn('flex items-center rounded-lg overflow-hidden',
-          (fullscreen || rotated) ? 'bg-white/10' : 'bg-black/[0.04]')}>
+          'bg-ink/5')}>
           <button
             type="button"
             aria-label="缩小字号"
             onClick={() => workspaceRef.current?.setFontSize(fontSize - 1)}
             disabled={fontSize <= 10}
             className={cn('px-2 py-1.5 disabled:opacity-30 transition-colors',
-              (fullscreen || rotated) ? 'text-white/80 hover:bg-white/10' : 'text-muted hover:bg-black/[0.04]')}
+              'text-muted hover:bg-ink/5 hover:text-ink')}
           >
             <Minus size={13} />
           </button>
           <span className={cn('px-1 text-[10px] tabular-nums select-none',
-            (fullscreen || rotated) ? 'text-white/50' : 'text-muted')}>{fontSize}</span>
+            'text-muted')}>{fontSize}</span>
           <button
             type="button"
             aria-label="放大字号"
             onClick={() => workspaceRef.current?.setFontSize(fontSize + 1)}
             disabled={fontSize >= 28}
             className={cn('px-2 py-1.5 disabled:opacity-30 transition-colors',
-              (fullscreen || rotated) ? 'text-white/80 hover:bg-white/10' : 'text-muted hover:bg-black/[0.04]')}
+              'text-muted hover:bg-ink/5 hover:text-ink')}
           >
             <Plus size={13} />
           </button>
@@ -405,7 +404,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
             aria-label={aiOpen ? '关闭 AI 助手' : 'AI 助手'}
             onClick={() => setAiOpen((v) => !v)}
             className={cn('p-1.5 rounded-lg transition-colors',
-              aiOpen ? 'text-accent bg-white/10' : 'text-white/80 hover:bg-white/10')}
+              aiOpen ? 'text-accent bg-ink/10' : 'text-muted hover:bg-ink/5 hover:text-ink')}
           >
             <Sparkles size={15} />
           </button>
@@ -417,7 +416,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
             aria-label={rotated ? '退出旋转' : '旋转屏幕'}
             onClick={() => setRotated((v) => !v)}
             className={cn('p-1.5 rounded-lg transition-colors',
-              rotated ? 'text-accent bg-white/10' : 'text-white/80 hover:bg-white/10')}
+              rotated ? 'text-accent bg-ink/10' : 'text-muted hover:bg-ink/5 hover:text-ink')}
           >
             <Rotate3d size={15} />
           </button>
@@ -427,19 +426,19 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
           aria-label={fullscreen ? '退出全屏' : '全屏'}
           onClick={toggleFullscreen}
           className={cn('p-1.5 rounded-lg transition-colors',
-            (fullscreen || rotated) ? 'text-white/80 hover:bg-white/10' : 'text-muted hover:bg-black/[0.04]')}
+            'text-muted hover:bg-ink/5 hover:text-ink')}
         >
           {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
       </div>
-      <div ref={containerRef} className={cn('overflow-hidden rounded-xl bg-[#1d1d1f]',
+      <div ref={containerRef} className={cn('overflow-hidden rounded-xl bg-surface-4',
         fullscreen ? 'absolute inset-0 p-2' : 'p-2 h-[min(480px,70vh)]', rotated && 'min-h-0 flex-1')}>
         <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" />
       </div>
       {/* AI command help bar. Fullscreen: a floating panel opened from the
           header, so it never steals height from the terminal. */}
       <div className={cn(
-        fullscreen && 'absolute left-3 right-3 bottom-3 z-20 rounded-xl bg-[#1d1d1f]/95 backdrop-blur-sm p-2 shadow-lg',
+        fullscreen && 'absolute left-3 right-3 bottom-3 z-20 rounded-xl bg-surface-1/95 backdrop-blur-sm p-2 shadow-lg',
         fullscreen && !aiOpen && 'hidden',
         !fullscreen && 'mt-2',
       )}>
@@ -451,7 +450,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
             onKeyDown={(e) => { if (e.key === 'Enter' && !aiLoading) handleAiAsk() }}
             placeholder="问 AI: 解释命令、排查错误、生成脚本..."
             className={cn('flex-1 px-2.5 py-1.5 rounded-lg text-xs border-0 focus:outline-none focus:ring-2 focus:ring-accent/20',
-              (fullscreen || rotated) ? 'bg-white/10 text-white placeholder:text-white/40' : 'bg-black/[0.03]')}
+              'bg-surface-2 text-ink placeholder:text-muted')}
           />
           <button
             onClick={handleAiAsk}

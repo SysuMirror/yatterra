@@ -21,6 +21,15 @@ _NAME_RE = re.compile(r"^yt_t_[0-9a-f]{32}$")
 _SOCK_RE = re.compile(r"^(shared\.sock|u-[0-9a-f]{24}\.sock)$")
 
 
+def recovery_enabled(pod=None):
+    """Delegate to the recovery service so the Pod allowlist is honoured."""
+    try:
+        import terminal_recovery
+        return terminal_recovery.enabled(pod)
+    except Exception:
+        return os.environ.get("YATTERRA_TERMINAL_RECOVERY_ENABLED", "0").lower() in {"1", "true", "yes", "on"}
+
+
 def validate_tmux_name(name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise TerminalError("BAD_TERMINAL", "非法 tmux 会话名")
@@ -95,6 +104,96 @@ class TmuxBackend:
             self._pod_names[pod] = (now, name)
         return value
 
+    def pod_identity(self, pod, fresh=False):
+        """Resolve name, UID and phase from one API response."""
+        if isinstance(self, RemoteTmuxBackend):
+            return {"name": self._pod(pod), "uid": self._host_uid(pod), "phase": "Running"}
+        now = time.monotonic()
+        with self._lock:
+            hit = self._pod_cache.get(pod)
+            if not fresh and hit and now - hit[0] < 5 and len(hit) == 4:
+                return {"name": hit[2], "uid": hit[1], "phase": hit[3]}
+        r = self.runner("get", "pod", "-l", f"app=group-{pod}",
+                        '-o', 'jsonpath={.items[0].metadata.name}{"\\t"}{.items[0].metadata.uid}{"\\t"}{.items[0].status.phase}',
+                        check=False)
+        value = r.stdout.strip() if r.returncode == 0 else ""
+        parts = value.split("\t")
+        if len(parts) != 3 or not all(parts):
+            raise TerminalError("POD_NOT_RUNNING", "Pod 未运行或暂时不可用", 409)
+        name, uid, phase = parts
+        with self._lock:
+            self._pod_cache[pod] = (now, uid, name, phase)
+            self._pod_names[pod] = (now, name)
+        return {"name": name, "uid": uid, "phase": phase}
+
+    def ensure_session(self, pod, row):
+        """Idempotently create a named session without replacing a live one."""
+        _check_row(row)
+        r = self._remote(pod, row, "has")
+        if r.returncode == 0:
+            self._remote(pod, row, "configure")
+            return False
+        r = self._remote(pod, row, "new", timeout=15)
+        if r.returncode:
+            raise TerminalError("RESTORE_FAILED", "无法创建恢复终端", 502)
+        return True
+
+    def probe_session(self, pod, row):
+        _check_row(row)
+        return self._remote(pod, row, "has").returncode == 0
+
+    def launch_claude(self, pod, row, session_id, generation, pod_uid):
+        """Install private hooks/launcher, then start Claude through the PTY."""
+        return self._launch_claude(pod, row, session_id, generation, pod_uid)
+
+    def _launch_claude(self, pod, row, session_id, generation, pod_uid):
+        import base64
+        from pathlib import Path
+        if session_id:
+            try:
+                if str(uuid.UUID(session_id)) != session_id:
+                    raise ValueError
+            except (ValueError, TypeError, AttributeError):
+                raise TerminalError("BAD_TERMINAL", "非法 Claude 恢复参数")
+        elif not re.fullmatch(r"[0-9a-f]{32}", generation) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", pod_uid):
+            raise TerminalError("BAD_TERMINAL", "非法 Claude 恢复参数")
+        if session_id and (not re.fullmatch(r"[0-9a-f]{32}", generation) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", pod_uid)):
+            raise TerminalError("BAD_TERMINAL", "非法 Claude 恢复参数")
+        base = Path(__file__).resolve().parent
+        payload = base64.b64encode((base / "claude_session_state.py").read_bytes()).decode()
+        launcher = base64.b64encode((base / "scripts" / "claude_resume_launcher.py").read_bytes()).decode()
+        r = self._remote(pod, row, "install_claude", payload, launcher, timeout=15)
+        if r.returncode:
+            raise TerminalError("RESTORE_FAILED", "无法安装 Claude 恢复组件", 502)
+        cmd = "python3 /home/cloud/.local/share/yatterra/claude-runtime/launcher.py launch %s %s %s %s\n" % (
+            row["tmux_name"], session_id, generation, pod_uid)
+        self.send_terminal_text(pod, row, cmd)
+
+    def send_terminal_text(self, pod, row, text):
+        if not isinstance(text, str) or len(text.encode("utf-8")) > 4096 or "\x00" in text:
+            raise TerminalError("BAD_INPUT", "非法恢复输入")
+        r = self._remote(pod, row, "send_literal", text, timeout=10)
+        if r.returncode:
+            raise TerminalError("RESTORE_FAILED", "无法发送 Claude 恢复命令", 502)
+        r = self._remote(pod, row, "send_enter", timeout=10)
+        if r.returncode:
+            raise TerminalError("RESTORE_FAILED", "无法提交 Claude 恢复命令", 502)
+
+    def claude_ready(self, pod, row, session_id, generation):
+        r = self._remote(pod, row, "claude_probe", session_id, generation, timeout=10)
+        return r.returncode == 0 and r.stdout.strip() == "ready"
+
+    def read_claude_state(self, pod, row, timeout=10):
+        r = self._remote(pod, row, "read_claude_state", timeout=timeout)
+        if r.returncode or len(r.stdout) > 65536:
+            return None
+        try:
+            import json
+            meta = json.loads(r.stdout)
+            return meta if isinstance(meta, dict) else None
+        except ValueError:
+            return None
+
     def pod_uid(self, pod):
         # The UID lookup itself proves the Pod exists; a separate batch status
         # query adds a full kubectl round-trip without improving that check.
@@ -159,13 +258,32 @@ class TmuxBackend:
                 "tmux -S \"$1\" set-option -t \"$2\" status off && "
                 "exec tmux -S \"$1\" attach-session -t \"$2\"' yt-attach \"$1\" \"$2\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
+            "install_claude": "exec runuser -u cloud -- python3 -c '"
+                "import base64,os,sys; d=\"/home/cloud/.local/share/yatterra/claude-runtime\"; "
+                "os.makedirs(d,mode=0o700,exist_ok=True); os.chmod(d,0o700); "
+                "open(d+\"/claude_session_state.py\",\"wb\").write(base64.b64decode(sys.argv[1])); "
+                "open(d+\"/launcher.py\",\"wb\").write(base64.b64decode(sys.argv[2])); "
+                "os.chmod(d+\"/claude_session_state.py\",0o600); os.chmod(d+\"/launcher.py\",0o600)' yt-install \"$3\" \"$4\"",
+            "send_literal": "exec runuser -u cloud -- tmux -S \"$1\" send-keys -l -t \"$2\" -- \"$3\"",
+            "send_enter": "exec runuser -u cloud -- tmux -S \"$1\" send-keys -t \"$2\" Enter",
+            "copy_scroll": "exec runuser -u cloud -- sh -c '"
+                "mode=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{pane_in_mode}\") || exit $?; "
+                "[ \"$mode\" = 1 ] || tmux -S \"$1\" copy-mode -t \"$2\" || exit $?; "
+                "exec tmux -S \"$1\" send-keys -X -t \"$2\" -N \"$3\" scroll-\"$4\"' yt-scroll \"$1\" \"$2\" \"$3\" \"$4\"",
+            "read_claude_state": "exec runuser -u cloud -- cat /home/cloud/.local/share/yatterra/claude-runtime/claude-state/\"$2\".json",
+            "claude_probe": "exec runuser -u cloud -- sh -c '"
+                "pid=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{pane_pid}\") || exit $?; "
+                "exec python3 -c 'import os,sys; pid=int(sys.argv[1]); want=sys.argv[2]; gen=sys.argv[3]; seen=set(); stack=[pid]; ok=False\n"
+                "while stack:\n p=stack.pop()\n if p in seen: continue\n seen.add(p)\n try:\n  env=open(f\"/proc/{p}/environ\",\"rb\").read().split(b\"\\0\")\n  argv=open(f\"/proc/{p}/cmdline\",\"rb\").read().split(b\"\\0\")\n  if want.encode() in argv and (\"YATTERRA_CLAUDE_GENERATION=\"+gen).encode() in env: ok=True\n  kids=open(f\"/proc/{p}/task/{p}/children\").read().split(); stack.extend(map(int,kids))\n except (OSError,ValueError): pass\n"
+                "print(\"ready\" if ok else \"waiting\"); sys.exit(0 if ok else 1)' yt-probe \"$pid\" \"$3\" \"$4\"' yt-claude \"$1\" \"$2\" \"$3\" \"$4\"",
         }
         scripts = {key: value.replace("runuser -u cloud -- ", self.run_as).replace("/home/cloud", self.home)
                    for key, value in scripts.items()}
         # Nested sh -c scripts have their own $1/$2.  Expand the path only
         # in the outer positional arguments, never inside the inner script.
         nested = {"new": "yt-new", "configure": "yt-configure", "capture": "yt-screen",
-                  "attach": "yt-attach", "prepare": "yt-prepare", "restore": "yt-restore"}
+                  "attach": "yt-attach", "prepare": "yt-prepare", "restore": "yt-restore",
+                  "copy_scroll": "yt-scroll"}
         if command in nested:
             marker = nested[command] + ' "$1" "$2"'
             scripts[command] = scripts[command].replace(marker, nested[command] + ' "' + TMUX_DIR + '/$1" "$2"')
@@ -228,6 +346,9 @@ class TmuxBackend:
 
     def describe(self, pod, row):
         _check_row(row)
+        recovery = getattr(self, "recovery", None)
+        if recovery and recovery_enabled(row["pod"]):
+            return recovery.probe(row)
         uid = self.pod_uid(pod)
         if uid != row["pod_uid"]:
             return {"state": "lost", "tmuxInstalled": False}
@@ -244,6 +365,9 @@ class TmuxBackend:
         """One UID lookup + one list-sessions for the entire list."""
         if not rows:
             return {}
+        recovery = getattr(self, "recovery", None)
+        if recovery and recovery_enabled(rows[0]["pod"]):
+            return {r["id"]: recovery.probe(r) for r in rows}
         uid = self.pod_uid(pod)
         if any(uid != r["pod_uid"] for r in rows):
             return {r["id"]: {"state": "lost", "tmuxInstalled": False} for r in rows}
@@ -333,6 +457,11 @@ class TmuxBackend:
     def resize(self, pod, row, cols, rows):
         self._remote(pod, row, "resize", str(cols), str(rows), timeout=5)
 
+    def scroll(self, pod, row, lines, direction):
+        """Scroll a fullscreen pane through tmux copy-mode without sending keys
+        to its application. Safe for both writers and read-only observers."""
+        self._remote(pod, row, "copy_scroll", str(lines), direction, timeout=5)
+
     def attach(self, pod, row, cols, rows, child_setup):
         """Return (master_fd, Popen).  The caller owns both and must close/kill
         only the attachment process, never the tmux server/session."""
@@ -360,9 +489,20 @@ class RemoteTmuxBackend(TmuxBackend):
     run_as = ""
     home = "/root"
 
-    def __init__(self, host="ssemarket.cn", user="root", port=22, key=None):
+    def __init__(self, host=None, user="root", port=22, key=None):
         if not key:
             raise ValueError("remote tmux requires an SSH identity")
+        if not host:
+            host = (os.environ.get("YATTERRA_TENCENT_HOST", "").strip()
+                    or os.environ.get("YATTERRA_PUBLIC_HOST", "").strip())
+        if not host:
+            try:
+                import siteconf
+                host = siteconf.PUBLIC_HOST or siteconf.DOMAIN
+            except Exception:
+                host = ""
+        if not host:
+            raise ValueError("remote tmux requires YATTERRA_TENCENT_HOST or host")
         self.host, self.user, self.port, self.key = host, user, port, key
         super().__init__(runner=self._run, uid_getter=self._host_uid,
                          status_getter=lambda pod: "Running")
@@ -455,8 +595,12 @@ class KubeApiTmuxBackend(TmuxBackend):
                 items = json.load(response).get("items", [])
             if not items:
                 return subprocess.CompletedProcess([], 1, "", "pod not found")
+            if len(items) > 1:
+                return subprocess.CompletedProcess([], 1, "", "multiple pods matched")
             meta = items[0]["metadata"]
-            if "metadata.uid" in output:
+            if "status.phase" in output:
+                value = meta["name"] + "\t" + meta["uid"] + "\t" + items[0].get("status", {}).get("phase", "")
+            elif "metadata.uid" in output:
                 value = meta["name"] + "\t" + meta["uid"]
             else:
                 value = meta["name"]

@@ -8,9 +8,10 @@ import codecs
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
+import random
 import re
 import select
-from threading import RLock, Thread
+from threading import Event, RLock, Thread
 import time
 
 import audit
@@ -22,6 +23,13 @@ INPUT_MAX = 64 * 1024
 CONNECTION_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
+def transport_retry_delay(attempt, rng=None):
+    """Jittered exponential delay for PTY/SSH transport replacement."""
+    delay = min(1.0 * 2 ** min(12, max(0, attempt)), 10.0)
+    return delay * (rng or random).uniform(0.8, 1.2)
+
+
+
 def dimension(value, low, high, default):
     try:
         return max(low, min(high, int(value)))
@@ -31,13 +39,15 @@ def dimension(value, low, high, default):
 
 class TerminalSocket:
     def __init__(self, socketio, registry, backend, winsize, child_setup,
-                 rate_limit=200):
+                 rate_limit=200, recovery=None, snapshots=None):
         self.socketio = socketio
         self.registry = registry
         self.backend = backend
         self.winsize = winsize
         self.child_setup = child_setup
         self.rate_limit = rate_limit
+        self.recovery = recovery
+        self.snapshots = snapshots
         self.attachments = {}  # terminal id -> writer attachment
         self.observers = {}  # terminal id -> read-only attachments
         self.sid_attachments = {}  # sid -> set(attachment records)
@@ -48,6 +58,7 @@ class TerminalSocket:
     def register(self):
         self.socketio.on_event("terminal_attach", self.attach)
         self.socketio.on_event("terminal_input", self.input)
+        self.socketio.on_event("terminal_scroll", self.scroll)
         self.socketio.on_event("terminal_resize", self.resize)
         self.socketio.on_event("terminal_detach", self.detach)
         self.socketio.on_event("disconnect", self.disconnect)
@@ -106,6 +117,7 @@ class TerminalSocket:
         started = time.monotonic()
         tid = cid = ""
         rec = None
+        preserved_record = False
         try:
             if not self._throttle("attach"):
                 raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
@@ -117,53 +129,119 @@ class TerminalSocket:
             cols = dimension(data.get("cols"), 2, 500, 80)
             rows = dimension(data.get("rows"), 2, 300, 24)
             take_over = data.get("take_over") is True
+            snapshot_meta = None
+            if self.recovery:
+                try:
+                    row, snapshot_meta = self.recovery.ensure(row)
+                except TerminalError as exc:
+                    if exc.code in {"POD_NOT_RUNNING", "RESTORING"}:
+                        self._safe_send(request.sid, "terminal_restore_status",
+                                        {"terminal_id": tid, "state": exc.code.lower(),
+                                         "retryable": True, "error": exc.message})
+                    raise
             with self.lock:
                 live = self.attachments.get(tid)
+                existing = next((r for r in [live, *self.observers.get(tid, [])]
+                                 if r and r["cid"] == cid), None)
+                preserve = existing is not None
+                preserved_seq = existing["seq"] if preserve else 0
                 # A second browser becomes a read-only observer. Only an
                 # explicit takeover may evict the current writer.
-                read_only = bool(live and live["cid"] != cid and not take_over)
+                read_only = (bool(existing and existing["read_only"]) if preserve and not take_over
+                             else bool(live and live["cid"] != cid and not take_over))
+                if existing is not None and take_over and existing is not live:
+                    existing = None
+                    preserve = False
                 for old in [live, *self.observers.get(tid, [])]:
-                    if old and (old["cid"] == cid or (not read_only and old is live)):
+                    if old and old is not existing and (old["cid"] == cid or (not read_only and old is live)):
                         self._close_locked(old, notify=not read_only and old is live and old["cid"] != cid)
-                if not read_only:
+                if preserve:
+                    preserved_record = True
+                    rec = existing
+                    # Browser reconnect replaces only the transport; retain the
+                    # logical record, lease, and output sequence watermark.
+                    existing["closed"] = False
+                    existing["alive"] = True
+                    old_sid = existing["sid"]
+                    existing["sid"] = request.sid
+                    if old_sid != request.sid:
+                        old_recs = self.sid_attachments.get(old_sid, [])
+                        if existing in old_recs:
+                            old_recs.remove(existing)
+                        self.sid_attachments.setdefault(request.sid, []).append(existing)
+                        old_ids = self.sid_terminals.get(old_sid)
+                        if old_ids:
+                            old_ids.discard(tid)
+                            if not old_ids:
+                                self.sid_terminals.pop(old_sid, None)
+                        self.sid_terminals.setdefault(request.sid, set()).add(tid)
+                    existing["generation"] = existing.get("generation", 0) + 1
+                    existing["cancel"].set()
+                    existing["retry_attempt"] = 0
+                    existing["retry_pending"] = False
+                    self._close_transport(existing)
+                elif not read_only:
                     self.registry.claim(tid, cid, take_over=take_over)
-                # UID validation and screen capture are independent reads. Run
-                # them together so a remote Pod costs one network latency, not
-                # two sequential ones. The UID is still checked before attach.
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    uid_future = pool.submit(self.backend.pod_uid, row["pod"])
-                    snapshot_future = pool.submit(self.backend.snapshot, row["pod"], row)
-                    uid = uid_future.result()
-                    snapshot = snapshot_future.result()
-                if uid != row["pod_uid"]:
-                    self.registry.update(tid, lost=1)
-                    raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
-                master, proc = self.backend.attach(row["pod"], row, cols, rows, self.child_setup)
-                rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
-                       "master": master, "proc": proc, "seq": 0, "closed": False,
-                       "thread": None, "alive": True, "read_only": read_only,
-                       "decoder": codecs.getincrementaldecoder("utf-8")("replace")}
-                if read_only:
-                    self.observers.setdefault(tid, []).append(rec)
+                if self.recovery:
+                    uid = row["pod_uid"]
+                    snapshot = self.backend.snapshot(row["pod"], row)
+                    if row.get("restore_state") == "restored" and self.snapshots:
+                        saved = self.snapshots.load(row["id"], snapshot_meta)
+                        if saved:
+                            snapshot = saved[0]
                 else:
-                    self.attachments[tid] = rec
-                self.sid_attachments.setdefault(request.sid, []).append(rec)
-                self.sid_terminals.setdefault(request.sid, set()).add(tid)
+                    # Legacy path: UID validation and screen capture are independent reads.
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        uid_future = pool.submit(self.backend.pod_uid, row["pod"])
+                        snapshot_future = pool.submit(self.backend.snapshot, row["pod"], row)
+                        uid = uid_future.result()
+                        snapshot = snapshot_future.result()
+                    if uid != row["pod_uid"]:
+                        self.registry.update(tid, lost=1)
+                        raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
+                master, proc = self.backend.attach(row["pod"], row, cols, rows, self.child_setup)
+                if preserve:
+                    rec = existing
+                    rec.update(master=master, proc=proc, row=row, closed=False, alive=True,
+                               decoder=codecs.getincrementaldecoder("utf-8")("replace"))
+                else:
+                    rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
+                           "master": master, "proc": proc, "seq": 0, "closed": False,
+                           "thread": None, "alive": True, "read_only": read_only,
+                           "decoder": codecs.getincrementaldecoder("utf-8")("replace")}
+                rec.update(generation=rec.get("generation", 0) + 1,
+                           cancel=Event(), retry_attempt=0, stable_since=time.monotonic(),
+                           connected_at=0.0, cols=cols, rows=rows)
+                rec["seq"] = preserved_seq
+                if not preserve:
+                    if read_only:
+                        self.observers.setdefault(tid, []).append(rec)
+                    else:
+                        self.attachments[tid] = rec
+                    self.sid_attachments.setdefault(request.sid, []).append(rec)
+                    self.sid_terminals.setdefault(request.sid, set()).add(tid)
                 if not read_only:
                     self.registry.update(tid, last_attached_at=time.time())
-                thread = Thread(target=self._reader, args=(rec,), daemon=True)
+                thread = Thread(target=self._read_and_supervise, args=(rec, rec["generation"]), daemon=True)
                 rec["thread"] = thread
             try:
                 import quarantine
                 quarantine_info = quarantine.member_status(row["pod"])
             except Exception:
                 quarantine_info = {"quarantined": False, "status": "none"}
-            self._safe_send(request.sid, "terminal_attached",
+            attached_ok = self._safe_send(request.sid, "terminal_attached",
                             {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,
-                             "snapshot": snapshot, "snapshot_seq": 0, "read_only": read_only,
-                             "writer": live["cid"] if read_only else None,
+                             "snapshot": snapshot, "snapshot_seq": rec["seq"], "read_only": read_only,
+                             "writer": live["cid"] if read_only and live else None,
                              "quarantine": quarantine_info,
-                             "history_may_be_incomplete": True})
+                             "history_may_be_incomplete": True,
+                             "restored": row.get("restore_state") == "restored",
+                             "restore_state": row.get("restore_state", "unknown"),
+                             "snapshot_at": (snapshot_meta or {}).get("captured_at"),
+                             "processes_preserved": False})
+            if not attached_ok:
+                self._close(rec)
+                return
             # Start the reader only after the snapshot event: clients can rely
             # on seq=0 snapshot preceding every incremental output packet.
             thread.start()
@@ -172,7 +250,10 @@ class TerminalSocket:
             log.info("terminal_attach_complete tid=%s elapsed_ms=%d", tid,
                      int((time.monotonic() - started) * 1000))
         except TerminalError as exc:
-            if rec:
+            if preserved_record and rec and exc.code not in {"FORBIDDEN", "SESSION_GONE", "NOT_FOUND"}:
+                self._close_transport(rec)
+                self._retry_transport(rec, rec.get("generation", 0))
+            elif rec:
                 self._close(rec)
             else:
                 if not rec or not rec["read_only"]:
@@ -182,7 +263,10 @@ class TerminalSocket:
             self._error(exc, tid, cid)
         except Exception as exc:
             log.exception("terminal attach failed")
-            if rec:
+            if preserved_record and rec:
+                self._close_transport(rec)
+                self._retry_transport(rec, rec.get("generation", 0))
+            elif rec:
                 self._close(rec)
             else:
                 if not rec or not rec["read_only"]:
@@ -204,6 +288,40 @@ class TerminalSocket:
                          dimension(data.get("rows"), 2, 300, 24))
         return rec
 
+    def scroll(self, data):
+        """Scroll tmux history for an authorized writer or observer.
+
+        Unlike terminal_input this deliberately does not require the writer
+        lease: a read-only viewer must be able to navigate copy-mode without
+        taking over the shared terminal or typing into its application.
+        """
+        tid = cid = ""
+        try:
+            if not self._throttle("terminal_scroll"):
+                raise TerminalError("RATE_LIMITED", "滚动过于频繁", 429)
+            tid, cid = self._validate(data)
+            row = self.registry.get(tid)
+            self._authorize_terminal(row)
+            with self.lock:
+                candidates = [self.attachments.get(tid), *self.observers.get(tid, [])]
+                rec = next((item for item in candidates if item and not item["closed"]
+                            and item["sid"] == request.sid and item["cid"] == cid), None)
+                if rec is None:
+                    raise TerminalError("SESSION_GONE", "附件已断开", 409)
+                row = rec["row"]
+            try:
+                lines = int(data.get("lines", 1))
+            except (TypeError, ValueError):
+                lines = 1
+            if data.get("direction") not in {"up", "down"}:
+                raise TerminalError("BAD_SCROLL", "滚动方向无效", 400)
+            self.backend.scroll(row["pod"], row, max(1, min(50, lines)), data["direction"])
+        except TerminalError as exc:
+            self._error(exc, tid, cid)
+        except Exception:
+            log.exception("terminal scroll failed")
+            self._error(TerminalError("SCROLL_FAILED", "滚动失败", 502), tid, cid)
+
     def input(self, data):
         tid = cid = ""
         try:
@@ -223,10 +341,15 @@ class TerminalSocket:
                 if rec["closed"]:
                     raise TerminalError("SESSION_GONE", "附件已断开", 409)
                 fd = rec["master"]
+                generation = rec.get("generation", 0)
+                if fd is None:
+                    raise OSError("transport reconnecting")
             # Nonblocking-ish bounded write; do not hold the registry lock on I/O.
             view = memoryview(raw)
             total = 0
             while total < len(view) and self.registry.is_writer(tid, cid):
+                if rec["closed"] or rec.get("generation") != generation:
+                    raise TerminalError("SESSION_GONE", "附件已断开", 409)
                 total += os.write(fd, view[total:])
             log.info("terminal_input tid=%s bytes=%d", tid, total)
         except TerminalError as exc:
@@ -234,8 +357,14 @@ class TerminalSocket:
         except (OSError, ValueError):
             with self.lock:
                 rec = self.attachments.get(tid)
-            if rec:
-                self._close(rec)
+                if rec and rec["cid"] == cid and not rec["closed"]:
+                    generation = rec["generation"]
+            if rec and not rec["closed"]:
+                with self.lock:
+                    active = self._current(rec, generation)
+                if active:
+                    self._close_transport(rec)
+                    self._retry_transport(rec, generation)
 
     def resize(self, data):
         tid = cid = ""
@@ -254,9 +383,14 @@ class TerminalSocket:
             if not rec:
                 raise TerminalError("SESSION_GONE", "附件已断开", 409)
             cols, rows = dimension(data.get("cols"), 2, 500, 80), dimension(data.get("rows"), 2, 300, 24)
+            with self.lock:
+                generation = rec.get("generation", 0)
+                master = rec["master"]
+            if master is None or generation != rec.get("generation") or rec["closed"]:
+                raise TerminalError("SESSION_GONE", "附件重连中", 409)
             if not read_only:
                 self.backend.resize(rec["row"]["pod"], rec["row"], cols, rows)
-            self.winsize(rec["master"], cols, rows)
+            self.winsize(master, cols, rows)
         except TerminalError as exc:
             self._error(exc, tid, cid)
         except Exception:
@@ -288,18 +422,24 @@ class TerminalSocket:
             self._close(rec)
             audit.record("terminal_detach", detail=self._detail("disconnect", rec["tid"], rec["cid"], row=rec["row"]))
 
-    def _reader(self, rec):
-        # Socket emit does not need Flask context when to=sid is supplied.
+    def _current(self, rec, generation):
+        if rec["closed"] or rec.get("generation") != generation:
+            return False
+        if rec["read_only"]:
+            return any(r is rec for r in self.observers.get(rec["tid"], []))
+        return (self.attachments.get(rec["tid"]) is rec
+                and self.registry.is_writer(rec["tid"], rec["cid"]))
+
+    def _reader(self, rec, generation=None):
+        """Return True only when a transport failure is retryable."""
+        if generation is None:
+            generation = rec.get("generation", 0)
         renewed_at = time.monotonic()
         try:
-            while not rec["closed"]:
+            while self._current(rec, generation):
                 now = time.monotonic()
                 if now - renewed_at >= 10 and not rec["read_only"]:
-                    # Keep the writer lease alive even while the pane is idle.
-                    # Without this, input starts failing after the 30s lease.
                     self.registry.renew(rec["tid"], rec["cid"], lease=30)
-                    if not self.registry.is_writer(rec["tid"], rec["cid"]):
-                        break
                     renewed_at = now
                 if not select.select([rec["master"]], [], [], 1)[0]:
                     continue
@@ -307,27 +447,165 @@ class TerminalSocket:
                 if not data:
                     tail = rec["decoder"].decode(b"", final=True)
                     if tail and not rec["closed"]:
-                        rec["seq"] += 1
-                        self._safe_send(rec["sid"], "terminal_output",
-                                        {"terminal_id": rec["tid"], "seq": rec["seq"], "data": tail})
-                    break
-                # PTY reads may split a multibyte character.  Keep decoder
-                # state per attachment so CJK/emoji never become U+FFFD just
-                # because a socket packet boundary fell inside the character.
+                        with self.lock:
+                            if not self._current(rec, generation):
+                                return True
+                            rec["seq"] += 1
+                            ok = self._safe_send(rec["sid"], "terminal_output",
+                                                 {"terminal_id": rec["tid"], "seq": rec["seq"], "data": tail})
+                        if not ok:
+                            return False
+                    return True
                 text = rec["decoder"].decode(data, final=False)
                 if not text:
                     continue
-                rec["seq"] += 1
-                if not self._safe_send(rec["sid"], "terminal_output",
-                                       {"terminal_id": rec["tid"], "seq": rec["seq"],
-                                        "data": text}):
-                    break
+                with self.lock:
+                    if not self._current(rec, generation):
+                        return True
+                    seq = rec["seq"] + 1
+                    if not self._safe_send(rec["sid"], "terminal_output",
+                                           {"terminal_id": rec["tid"], "seq": seq, "data": text}):
+                        return False
+                    rec["seq"] = seq
         except OSError:
-            if not rec["closed"]:
-                log.debug("attachment reader OSError", exc_info=True)
+            log.debug("attachment reader OSError", exc_info=True)
         except Exception:
             log.warning("attachment reader failed", exc_info=True)
-        self._close(rec)
+        return not rec["closed"] and generation == rec.get("generation")
+
+    def _read_and_supervise(self, rec, generation):
+        retryable = self._reader(rec, generation)
+        with self.lock:
+            active = self._current(rec, generation)
+        if active and retryable:
+            self._close_transport(rec)
+            self._retry_transport(rec, generation)
+        elif active:
+            self._close(rec)
+
+    def _close_transport(self, rec):
+        with self.lock:
+            try:
+                os.close(rec["master"])
+            except (OSError, KeyError, TypeError):
+                pass
+            rec["master"] = None
+            try:
+                rec["proc"].kill()  # kubectl/SSH attachment only; never tmux
+            except Exception:
+                pass
+
+    def _retry_transport(self, rec, generation):
+        with self.lock:
+            if rec["closed"] or not self._current(rec, generation) or rec.get("retry_pending"):
+                return
+            rec["retry_pending"] = True
+        delay = transport_retry_delay(rec.get("retry_attempt", 0))
+        self._safe_send(rec["sid"], "terminal_status",
+                        {"terminal_id": rec["tid"], "status": "reconnecting",
+                         "attempt": rec.get("retry_attempt", 0), "retry_ms": int(delay * 1000),
+                         "reason": "transport"})
+        rec["retry_attempt"] = rec.get("retry_attempt", 0) + 1
+        cancel = rec["cancel"]
+        if cancel.wait(delay):
+            return
+        rec["retry_pending"] = False
+        Thread(target=self._transport_loop, args=(rec, generation), daemon=True).start()
+
+    def _transport_loop(self, rec, generation):
+        """Replace only SSH/kubectl transport; tmux and logical identity stay."""
+        with self.lock:
+            rec["retry_pending"] = False
+        while self._current(rec, generation):
+            if not rec["read_only"]:
+                self.registry.renew(rec["tid"], rec["cid"], lease=30)
+                if not self.registry.is_writer(rec["tid"], rec["cid"]):
+                    self._close(rec)
+                    return
+            if rec.get("stable_since") and time.monotonic() - rec["stable_since"] >= 30:
+                rec["retry_attempt"] = 0
+            master = proc = None
+            try:
+                row = self.registry.get(rec["tid"])
+                self._authorize_terminal(row)
+                if row["archived_at"] or row.get("lost"):
+                    raise TerminalError("SESSION_GONE", "终端已结束", 409)
+                if not rec["read_only"] and not self.registry.is_writer(rec["tid"], rec["cid"]):
+                    self._close(rec)
+                    return
+                if self.backend.pod_uid(row["pod"]) != row["pod_uid"]:
+                    self.registry.update(rec["tid"], lost=1)
+                    raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
+                snapshot = self.backend.snapshot(row["pod"], row)
+                if row.get("restore_state") == "restored" and self.snapshots:
+                    saved = self.snapshots.load(row["id"], None)
+                    if saved:
+                        snapshot = saved[0]
+                master, proc = self.backend.attach(row["pod"], row, rec["cols"], rec["rows"], self.child_setup)
+                if not rec["read_only"]:
+                    self.registry.renew(rec["tid"], rec["cid"], lease=30)
+                with self.lock:
+                    if not self._current(rec, generation):
+                        try:
+                            os.close(master)
+                        except OSError:
+                            pass
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        return
+                    rec.update(master=master, proc=proc, row=row,
+                               decoder=codecs.getincrementaldecoder("utf-8")("replace"),
+                               generation=generation + 1, connected_at=time.monotonic())
+                    generation += 1
+                    rec["thread"] = Thread(target=self._read_and_supervise, args=(rec, generation), daemon=True)
+                with self.lock:
+                    if not self._current(rec, generation):
+                        if rec.get("generation") == generation:
+                            self._close_transport(rec)
+                        return
+                    if not self._safe_send(rec["sid"], "terminal_attached",
+                                           {"terminal_id": rec["tid"], "connection_id": rec["cid"],
+                                            "cols": rec["cols"], "rows": rec["rows"], "snapshot": snapshot,
+                                            "snapshot_seq": rec["seq"], "read_only": rec["read_only"],
+                                            "history_may_be_incomplete": True, "resynced": True,
+                                            "restored": row.get("restore_state") == "restored",
+                                            "restore_state": row.get("restore_state", "unknown"),
+                                            "processes_preserved": False}):
+                        self._close(rec)
+                        return
+                    rec["stable_since"] = time.monotonic()
+                    rec["thread"].start()
+                    return
+            except TerminalError as exc:
+                self._safe_send(rec["sid"], "terminal_error",
+                                {"code": exc.code, "error": exc.message,
+                                 "terminal_id": rec["tid"], "connection_id": rec["cid"]})
+                self._close(rec)
+                return
+            except Exception:
+                log.warning("terminal transport replacement failed", exc_info=True)
+                if master is not None:
+                    try:
+                        os.close(master)
+                    except OSError:
+                        pass
+                if proc:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                with self.lock:
+                    if not self._current(rec, generation):
+                        return
+                    cancel = rec["cancel"]
+                if cancel.wait(transport_retry_delay(rec.get("retry_attempt", 0))):
+                    return
+                rec["retry_attempt"] = rec.get("retry_attempt", 0) + 1
+                self._safe_send(rec["sid"], "terminal_status",
+                                {"terminal_id": rec["tid"], "status": "reconnecting",
+                                 "attempt": rec["retry_attempt"], "reason": "transport"})
 
     def _close(self, rec):
         with self.lock:
@@ -338,6 +616,9 @@ class TerminalSocket:
     def _close_locked(self, rec, notify):
         rec["closed"] = True
         rec["alive"] = False
+        if rec.get("cancel"):
+            rec["cancel"].set()
+        self._close_transport(rec)
         if not rec["read_only"]:
             try:
                 self.registry.release(rec["tid"], rec["cid"])
@@ -359,14 +640,6 @@ class TerminalSocket:
             ids.discard(rec["tid"])
             if not ids:
                 self.sid_terminals.pop(rec["sid"], None)
-        try:
-            os.close(rec["master"])
-        except OSError:
-            pass
-        try:
-            rec["proc"].kill()  # kubectl attachment only; never kill tmux server
-        except Exception:
-            pass
         if notify:
             self._safe_send(rec["sid"], "terminal_status",
                             {"terminal_id": rec["tid"], "status": "readonly",
@@ -374,3 +647,7 @@ class TerminalSocket:
         self._safe_send(rec["sid"], "terminal_status",
                         {"terminal_id": rec["tid"], "status": "detached",
                          "reason": "takeover" if notify else "disconnect"})
+        if self.snapshots and not self.attachments.get(rec["tid"]) and not self.observers.get(rec["tid"]):
+            row = self.registry.get(rec["tid"])
+            if not row.get("archived_at"):
+                Thread(target=self.snapshots.save, args=(row, True), daemon=True).start()

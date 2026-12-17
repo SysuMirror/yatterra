@@ -32,12 +32,12 @@ function levelOf(line: string): Level {
 }
 
 const LEVEL_COLOR: Record<Level, string> = {
-  error: 'text-[#ff6b6b]',
-  warn: 'text-[#f0c674]',
-  info: 'text-[#9cc4ff]',
-  debug: 'text-[#8b8b90]',
-  end: 'text-white/30',
-  default: 'text-[#f5f5f7]',
+  error: 'text-bad-fg',
+  warn: 'text-warn-fg',
+  info: 'text-accent-link',
+  debug: 'text-muted',
+  end: 'text-muted',
+  default: 'text-ink',
 }
 
 export function LogsPanel({ podName, surface }: PanelProps) {
@@ -204,8 +204,8 @@ export function LogsPanel({ podName, surface }: PanelProps) {
       <div
         ref={containerRef}
         onScroll={onScroll}
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-auto rounded-xl p-3 font-mono text-xs leading-5 bg-[#0b0f14]"
-        style={{ fontSize: 'var(--ide-tfs, 13px)', scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,0.15) transparent' }}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-auto rounded-xl p-3 font-mono text-xs leading-5 bg-surface-4"
+        style={{ fontSize: 'var(--ide-tfs, 13px)', scrollbarWidth: 'thin', scrollbarColor: 'var(--line-strong) transparent' }}
       >
         {lines.length === 0 && (
           <div className="h-full min-h-[140px] flex flex-col items-center justify-center gap-2 px-6 text-center select-none">
@@ -223,8 +223,8 @@ export function LogsPanel({ podName, surface }: PanelProps) {
           </div>
         )}
         {lines.map((line, i) => (
-          <div key={i} className="hover:bg-white/5 px-1 -mx-1 rounded whitespace-pre-wrap break-all">
-            <span className="text-white/25 select-none mr-3">{String(i + 1).padStart(4, ' ')}</span>
+          <div key={i} className="hover:bg-ink/5 px-1 -mx-1 rounded whitespace-pre-wrap break-all">
+            <span className="text-muted select-none mr-3">{String(i + 1).padStart(4, ' ')}</span>
             <span className={LEVEL_COLOR[levelOf(line)]}>{line}</span>
           </div>
         ))}
@@ -235,7 +235,7 @@ export function LogsPanel({ podName, surface }: PanelProps) {
         <button
           type="button"
           onClick={backToBottom}
-          className="absolute bottom-3 right-3 h-11 px-4 rounded-xl text-xs font-medium text-white bg-accent/85 glass-blur shadow-2 flex items-center gap-1.5"
+          className="absolute bottom-3 right-3 h-11 px-4 rounded-xl text-xs font-medium text-white bg-accent-solid glass-blur shadow-2 flex items-center gap-1.5"
         >
           <ArrowDown size={13} />
           回到底部

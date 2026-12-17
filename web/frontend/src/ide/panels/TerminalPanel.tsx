@@ -112,11 +112,11 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
   if (!statusKnown) return <div className="flex h-full w-full flex-col items-center justify-center gap-2"><Loader2 size={16} className="animate-spin" /><p className="text-xs text-muted">检查 Pod 状态…</p></div>
   if (!running) return <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-muted"><p className="text-[13px]">Pod 未运行</p><p className="text-xs">启动 Pod 后即可打开持久终端。</p></div>
   const fullscreenStyle: React.CSSProperties | undefined = fullscreen ? { position: 'fixed', top: vv?.top ?? 0, left: vv?.left ?? 0, right: vv ? 'auto' : 0, bottom: vv ? 'auto' : 0, ...(vv ? { width: vv.width, height: vv.height } : {}), padding: '0.5rem', paddingTop: 'max(0.5rem, env(safe-area-inset-top))', paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' } : undefined
-  return <div ref={paneRef} className={cn(fullscreen ? 'fixed inset-0 z-[100] bg-[#0b0f14]' : 'relative h-full w-full')}>
+  return <div ref={paneRef} className={cn(fullscreen ? 'fixed inset-0 z-[100] bg-surface-4' : 'relative h-full w-full')}>
     <div className="flex h-full flex-col" style={fullscreenStyle}>
       <div className={cn('mb-1.5 flex shrink-0 items-center gap-1.5', fullscreen ? 'text-white' : 'text-muted', !fullscreen && mobile && 'ide-m-panelhead')}>
         <div className="flex-1" />
-        <div className={cn('flex shrink-0 items-center overflow-hidden rounded-lg', fullscreen ? 'bg-white/10' : 'bg-ink/5')}>
+        <div className={cn('flex shrink-0 items-center overflow-hidden rounded-lg', fullscreen ? 'bg-ink/10' : 'bg-ink/5')}>
           <button aria-label="缩小字号" onClick={() => setTerminalFontSize(terminalFontSize - 1)} disabled={terminalFontSize <= FONT_MIN} className={cn('flex items-center justify-center disabled:opacity-30', iconBtn)}><Minus size={13} /></button>
           <span className="px-1 text-[10px] tabular-nums">{terminalFontSize}</span>
           <button aria-label="放大字号" onClick={() => setTerminalFontSize(terminalFontSize + 1)} disabled={terminalFontSize >= FONT_MAX} className={cn('flex items-center justify-center disabled:opacity-30', iconBtn)}><Plus size={13} /></button>
@@ -125,7 +125,7 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
         {!mobile && <button aria-label={maximized ? '还原面板大小' : '最大化面板'} onClick={toggleMaximize} className={cn('flex items-center justify-center rounded-lg', iconBtn)}>{maximized ? <Shrink size={14} /> : <Expand size={14} />}</button>}
         <button aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFullscreen} className={cn('flex items-center justify-center rounded-lg', iconBtn)}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
       </div>
-      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden rounded-xl bg-[#1d1d1f]">
+      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden rounded-xl bg-surface-4">
         <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" />
       </div>
     </div>

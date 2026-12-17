@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flask import Flask
 from terminal_registry import Registry, TerminalError, socket_key, valid_name, terminal_bp
 from tmux_terminal import TMUX_DIR, TmuxBackend, validate_socket, validate_tmux_name
-from terminal_socket import TerminalSocket
+from terminal_socket import TerminalSocket, transport_retry_delay
 
 
 class RegistryTests(unittest.TestCase):
@@ -111,6 +111,16 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn(self.row()["socket_key"], script)
         self.assertIn(self.row()["tmux_name"], args)
         self.assertIn("runuser -u cloud", script)
+
+    def test_copy_scroll_uses_tmux_copy_mode_not_application_keys(self):
+        self.backend.scroll("g", self.row(), 4, "down")
+        args, _ = self.calls[-1]
+        script = args[args.index("-c") + 1]
+        self.assertIn("copy-mode", script)
+        self.assertIn("send-keys -X", script)
+        self.assertIn('scroll-"$4"', script)
+        self.assertNotIn("send-keys -l", script)
+        self.assertEqual(args[-2:], ("4", "down"))
 
     def test_attach_uses_script_and_requests_pty(self):
         commands = []
@@ -334,6 +344,29 @@ class SocketTests(unittest.TestCase):
         self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
         self.terminal._close(self.terminal.attachments[row["id"]])
 
+    def test_observer_can_scroll_without_writer_lease_or_input(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        payload = {"terminal_id": row["id"]}
+        for sid, cid in (("sid-1", "conn-aaaa"), ("sid-2", "conn-bbbb")):
+            with self.context(sid):
+                self.terminal.attach(dict(payload, connection_id=cid))
+        self.assertEqual([(r["sid"], r["cid"], r["closed"]) for r in self.terminal.observers[row["id"]]], [("sid-2", "conn-bbbb", False)])
+        scrolled = []
+        self.backend.scroll = lambda pod, rec, lines, direction: scrolled.append((pod, rec["id"], lines, direction))
+        with self.context("sid-2"):
+            self.terminal.scroll(dict(payload, connection_id="conn-bbbb", lines=5, direction="up"))
+        self.assertFalse([p for _, e, p in self.sio.events if e == "terminal_error"])
+        self.assertEqual(scrolled, [("g", row["id"], 5, "up")])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.assertFalse(any(e == "terminal_error" for _, e, _ in self.sio.events))
+        # A connection that owns neither attachment cannot scroll by guessing a cid.
+        with self.context("sid-3"):
+            self.terminal.scroll(dict(payload, connection_id="conn-bbbb", lines=5, direction="up"))
+        self.assertEqual(self.events("sid-3", "terminal_error")[-1]["code"], "SESSION_GONE")
+        self.terminal._close(self.terminal.attachments[row["id"]])
+        self.terminal._close(self.terminal.observers[row["id"]][0])
+
     def test_reader_preserves_utf8_across_packet_boundaries(self):
         self.create()
         row = self.reg.visible("g", "alice")[0]
@@ -349,7 +382,7 @@ class SocketTests(unittest.TestCase):
         output = [p["data"] for _, event, p in self.sio.events if event == "terminal_output"]
         self.assertEqual("".join(output), "a中😀")
         self.assertNotIn("�", "".join(output))
-        self.assertTrue(rec["closed"])
+        self.assertFalse(rec["closed"])
 
     def test_reader_flushes_incomplete_utf8_at_eof(self):
         self.create()
@@ -387,12 +420,118 @@ class SocketTests(unittest.TestCase):
             request.sid = "sid-1"
             self.terminal.attach(payload)
             old = self.terminal.attachments[row["id"]]
-            self.terminal.attach(payload)
+            old["seq"] = 4
+            with self.context("sid-2"):
+                self.terminal.attach(payload)
             new = self.terminal.attachments[row["id"]]
-            self.assertIsNot(old, new)
-            self.assertTrue(old["closed"])
+            self.assertIs(old, new)
+            self.assertEqual(new["sid"], "sid-2")
+            self.assertEqual(self.events("sid-2", "terminal_attached")[-1]["snapshot_seq"], 4)
+            self.assertFalse(old["closed"])
             self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
             self.terminal._close(new)
+
+    def test_transport_eof_reattaches_with_monotonic_snapshot(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context():
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        old_master, old_proc = rec["master"], rec["proc"]
+        rec["seq"] = 7
+        with patch("terminal_socket.os.read", return_value=b""), \
+                patch("terminal_socket.select.select", return_value=([old_master], [], [])), \
+                patch("terminal_socket.Thread", FakeThread), \
+                patch.object(rec["cancel"], "wait", return_value=True):
+            self.terminal._read_and_supervise(rec, rec["generation"])
+        self.assertFalse(rec["closed"])
+        self.assertEqual(rec["seq"], 7)
+        self.assertTrue(old_proc.killed)
+        self.assertEqual(self.events("sid-1", "terminal_status")[-1]["status"], "reconnecting")
+        # Exercise the actual replacement without the retry delay.
+        with patch.object(rec["cancel"], "wait", return_value=False):
+            self.terminal._transport_loop(rec, rec["generation"])
+        self.assertFalse(rec["closed"])
+        self.assertEqual(self.events("sid-1", "terminal_attached")[-1]["snapshot_seq"], 7)
+        self.assertTrue(self.events("sid-1", "terminal_attached")[-1]["resynced"])
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.terminal._close(rec)
+
+    def test_same_cid_setup_failure_keeps_logical_record_and_schedules_retry(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context():
+            self.terminal.attach(payload)
+        rec = self.terminal.attachments[row["id"]]
+        self.backend.snapshot = lambda *a: (_ for _ in ()).throw(OSError("ssh down"))
+        with self.context("sid-2"), patch.object(self.terminal, "_retry_transport") as retry:
+            self.terminal.attach(payload)
+        self.assertIs(self.terminal.attachments[row["id"]], rec)
+        self.assertTrue(self.reg.is_writer(row["id"], "conn-aaaa"))
+        self.assertTrue(retry.called)
+        self.terminal._close(rec)
+
+    def test_duplicate_input_failures_schedule_one_retry(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        payload = {"terminal_id": row["id"], "connection_id": "conn-aaaa"}
+        with self.context():
+            self.terminal.attach(payload)
+            rec = self.terminal.attachments[row["id"]]
+            with patch("terminal_socket.os.write", side_effect=OSError("eio")), \
+                    patch.object(rec["cancel"], "wait", return_value=True), \
+                    patch.object(self.terminal, "_retry_transport", wraps=self.terminal._retry_transport) as retry:
+                self.terminal.input(dict(payload, data="x"))
+                self.terminal.input(dict(payload, data="x"))
+                self.assertEqual(sum(e == "terminal_status" and p.get("status") == "reconnecting"
+                                     for _, e, p in self.sio.events), 1)
+        self.terminal._close(rec)
+
+    def test_observer_can_reconnect_after_writer_leaves(self):
+        self.create(scope="shared")
+        row = self.reg.visible("g", "alice", "shared")[0]
+        payload = {"terminal_id": row["id"]}
+        with self.context("sid-1"):
+            self.terminal.attach(dict(payload, connection_id="conn-aaaa"))
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb"))
+        self.terminal._close(self.terminal.attachments[row["id"]])
+        observer = self.terminal.observers[row["id"]][0]
+        with self.context("sid-2"):
+            self.terminal.attach(dict(payload, connection_id="conn-bbbb"))
+        self.assertIs(self.terminal.observers[row["id"]][0], observer)
+        self.assertTrue(self.events("sid-2", "terminal_attached")[-1]["read_only"])
+        self.terminal._close(observer)
+
+    def test_initial_snapshot_emit_failure_closes_attachment(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        def broken(*args, **kwargs):
+            raise OSError("browser gone")
+        self.sio.emit = broken
+        with self.context():
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        self.assertNotIn(row["id"], self.terminal.attachments)
+        self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))
+
+    def test_stale_transport_cannot_replace_current_generation(self):
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context():
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        master = rec["master"]
+        with patch("terminal_socket.os.read", return_value=b""), \
+                patch("terminal_socket.select.select", return_value=([master], [], [])):
+            self.assertFalse(self.terminal._read_and_supervise(rec, rec["generation"] - 1))
+        self.assertEqual(self.terminal.attachments[row["id"]]["master"], master)
+        self.terminal._close(rec)
+
+    def test_backoff_bounds(self):
+        from unittest.mock import Mock
+        self.assertAlmostEqual(transport_retry_delay(0, Mock(uniform=lambda a, b: 0.8)), 0.8)
+        self.assertAlmostEqual(transport_retry_delay(20, Mock(uniform=lambda a, b: 1.2)), 12.0)
 
     def test_disconnect_does_not_kill_tmux(self):
         self.create()
@@ -430,7 +569,9 @@ class SocketTests(unittest.TestCase):
         def broken(*args, **kwargs):
             raise OSError("browser gone")
         self.sio.emit = broken
-        self.terminal._reader(rec)
+        with patch("terminal_socket.os.read", return_value=b"output"), \
+                patch("terminal_socket.select.select", return_value=([rec["master"]], [], [])):
+            self.terminal._read_and_supervise(rec, rec["generation"])
         self.assertTrue(rec["closed"])
         self.assertFalse(rec["proc"].killed is False)  # only fake kubectl attachment was killed
         self.assertFalse(self.reg.is_writer(row["id"], "conn-aaaa"))

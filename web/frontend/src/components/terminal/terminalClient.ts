@@ -2,7 +2,11 @@
 import { api } from '@/api/client'
 
 export type TerminalScope = 'personal' | 'shared'
+export type TerminalRestoreState = 'waiting_pod' | 'restoring' | 'restored' | 'restore_failed'
 export interface TerminalSession {
+  restoreState?: TerminalRestoreState
+  snapshotAt?: string | null
+  restoreReason?: string
   id: string
   name: string
   scope: TerminalScope
@@ -31,8 +35,8 @@ export const terminalClient = {
     api.get<TerminalSession[]>(`${base(pod)}?scope=${scope}`, { signal }),
   capabilities: (pod: string, signal?: AbortSignal) =>
     api.get<TerminalCapabilities>(`/pods/${encodeURIComponent(pod)}/terminal-capabilities`, { signal }),
-  create: (pod: string, scope: TerminalScope, name: string) =>
-    api.post<TerminalSession>(base(pod), { scope, name }),
+  create: (pod: string, scope: TerminalScope, name: string, claudeRecovery = false) =>
+    api.post<TerminalSession>(base(pod), { scope, name, claudeRecovery }),
   rename: (pod: string, id: string, name: string) =>
     api.post(`${base(pod)}/${encodeURIComponent(id)}/rename`, { name }),
   transfer: (pod: string, id: string, scope: TerminalScope) =>
@@ -46,6 +50,8 @@ export const terminalClient = {
       cols: options.cols, rows: options.rows, take_over: options.takeOver ?? false }),
   input: (socket: TerminalSocket, terminalId: string, connectionId: string, data: string) =>
     socket.emit('terminal_input', { terminal_id: terminalId, connection_id: connectionId, data }),
+  scroll: (socket: TerminalSocket, terminalId: string, connectionId: string, lines: number, direction: 'up' | 'down') =>
+    socket.emit('terminal_scroll', { terminal_id: terminalId, connection_id: connectionId, lines, direction }),
   resize: (socket: TerminalSocket, terminalId: string, connectionId: string, cols: number, rows: number) =>
     socket.emit('terminal_resize', { terminal_id: terminalId, connection_id: connectionId, cols, rows }),
   detach: (socket: TerminalSocket, terminalId: string, connectionId: string) =>

@@ -11,7 +11,7 @@ interface TerminalSessionsState {
   error: string
   busy: BusyInfo | null
   load: (pod: string, force?: boolean) => Promise<void>
-  create: (pod: string, scope: TerminalScope, name: string) => Promise<TerminalSession>
+  create: (pod: string, scope: TerminalScope, name: string, claudeRecovery?: boolean) => Promise<TerminalSession>
   transfer: (pod: string, id: string, scope: TerminalScope) => Promise<void>
   rename: (pod: string, id: string, name: string) => Promise<void>
   flags: (pod: string, id: string, flags: { pinned?: boolean; locked?: boolean }) => Promise<void>
@@ -21,6 +21,8 @@ interface TerminalSessionsState {
   setCapabilities: (caps: TerminalCapabilities | null) => void
   setBusy: (busy: BusyInfo | null) => void
   applyStatus: (id: string, state: string, writer: string | null) => void
+  applyRestoreStatus: (id: string, state: import('@/components/terminal/terminalClient').TerminalRestoreState,
+    snapshotAt: string | null, restoreReason: string) => void
 }
 
 export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get) => ({
@@ -42,14 +44,22 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
         ? previousIds.filter((id) => sessions.some((s) => s.id === id))
         : sessions.map((s) => s.id)
       const activeId = openIds.includes(previousActive || '') ? previousActive : openIds[0] || null
-      set({ sessions, capabilities, openIds, activeId, loading: false })
+      const previousSessions = previousPod === pod ? get().sessions : []
+      const merged = sessions.map((session) => {
+        const previous = previousSessions.find((x) => x.id === session.id)
+        return previous ? { ...previous, ...session,
+          restoreState: session.restoreState ?? previous.restoreState,
+          snapshotAt: session.snapshotAt === undefined ? previous.snapshotAt : session.snapshotAt,
+          restoreReason: session.restoreReason ?? previous.restoreReason } : session
+      })
+      set({ sessions: merged, capabilities, openIds, activeId, loading: false })
     } catch (e: any) {
       set({ loading: false, error: e?.message || '终端列表加载失败' })
       throw e
     }
   },
-  create: async (pod, scope, name) => {
-    const session = await terminalClient.create(pod, scope, name)
+  create: async (pod, scope, name, claudeRecovery) => {
+    const session = await terminalClient.create(pod, scope, name, claudeRecovery)
     set((s) => ({ pod, sessions: [...s.sessions.filter((x) => x.id !== session.id), session],
       activeId: session.id, openIds: [...s.openIds.filter((id) => id !== session.id), session.id], error: '' }))
     return session
@@ -85,5 +95,8 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
   applyStatus: (id, state, writer) => set((s) => ({
     sessions: s.sessions.map((x) => x.id === id ? { ...x, writer, attached: state === 'attached' || state === 'running' } : x),
     busy: state === 'gone' || state === 'lost' ? null : s.busy,
+  })),
+  applyRestoreStatus: (id, restoreState, snapshotAt, restoreReason) => set((s) => ({
+    sessions: s.sessions.map((x) => x.id === id ? { ...x, restoreState, snapshotAt, restoreReason } : x),
   })),
 }))

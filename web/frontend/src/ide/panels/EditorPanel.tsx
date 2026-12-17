@@ -466,7 +466,7 @@ function CodeMirrorHost({ doc, isMobile, viewRef, onChange, onSave, onFocusChang
       {/* 选中即问 chip 条(暗色,贴合 oneDark 编辑器) */}
       {sel && (
         <div
-          className="absolute z-20 flex items-center gap-0.5 p-1 rounded-xl border border-white/10 bg-[#21252b]/95 backdrop-blur shadow-lg"
+          className="absolute z-20 flex items-center gap-0.5 p-1 rounded-xl border border-line bg-surface-1/95 backdrop-blur shadow-lg"
           style={{
             top: Math.max(2, Math.min(sel.top - 48, Math.max(2, containerH - 48))),
             left: Math.max(2, Math.min(sel.left, Math.max(2, containerW - 264))),
@@ -482,7 +482,7 @@ function CodeMirrorHost({ doc, isMobile, viewRef, onChange, onSave, onFocusChang
                 setSel(null)
               }}
               className={cn(
-                'inline-flex items-center gap-1 rounded-lg text-[11px] font-medium text-white/85 hover:bg-white/10 active:bg-white/20 transition-colors',
+                'inline-flex items-center gap-1 rounded-lg text-[11px] font-medium text-ink-soft hover:bg-ink/10 active:bg-ink/20 transition-colors',
                 isMobile ? 'h-11 px-3' : 'h-7 px-2',
               )}
             >

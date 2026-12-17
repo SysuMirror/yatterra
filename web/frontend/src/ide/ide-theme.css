@@ -1,53 +1,30 @@
 /**
- * IDE 专属设计语言 —— 永远暗色,全部规则 scoped 在 .ide-root 下。
- *
- * 核心机制:在 .ide-root 上把平台设计变量(--surface-x / --ink / --line / --canvas
- * 等)整体重映射到 IDE 调色板,面板组件里残留的平台工具类(bg-surface-1 /
- * text-ink / border-line / bg-ink/5 …)在 IDE 内自动渲染为暗色,无需逐个改类名。
- * IDE 不再跟随平台 light/dark 主题(强制 color-scheme: dark)。
+ * IDE follows the platform theme. Editor content owns its syntax palette;
+ * all surrounding chrome uses the same semantic tokens as the rest of the app.
  */
-
-/* ── 调色板 + 平台变量映射 ─────────────────────────────────────────── */
-
 .ide-root {
-  color-scheme: dark;
-
-  /* IDE 调色板(GitHub Dark 风格,克制专业) */
-  --ide-bg: #0b0f14;            /* 最深:布局空隙 / 标签栏底 / 代码块底 */
-  --ide-panel: #11161d;         /* 面板面 */
-  --ide-elev: #171e28;          /* 悬浮 / hover / 输入框 */
-  --ide-line: rgba(240, 246, 252, 0.08);
-  --ide-line-strong: rgba(240, 246, 252, 0.14);
-  --ide-ink: #d7dee8;
-  --ide-ink-2: #9aa7b6;
-  --ide-mut: #6e7b8b;
-  --ide-accent: var(--accent, #0a84ff);
-  --ide-diff-add: #3fb950;
-  --ide-diff-del: #f85149;
+  color-scheme: inherit;
+  --ide-bg: var(--canvas);
+  --ide-panel: var(--surface-1);
+  --ide-elev: var(--surface-2);
+  --ide-line: var(--line);
+  --ide-line-strong: var(--line-strong);
+  --ide-ink: var(--ink);
+  --ide-ink-2: var(--ink-soft);
+  --ide-mut: var(--muted-foreground);
+  --ide-accent: var(--accent-link);
+  --ide-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --ide-active: color-mix(in srgb, var(--ink) 10%, transparent);
+  --ide-diff-add: var(--ok-fg);
+  --ide-diff-del: var(--bad-fg);
   --ide-mono: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
-
-  /* 平台变量映射(工具类自动变暗) */
-  --canvas: var(--ide-bg);
-  --surface-0: var(--ide-panel);
-  --surface-1: var(--ide-panel);
-  --surface-2: var(--ide-elev);
-  --surface-3: var(--ide-elev);
-  --surface-4: var(--ide-bg);
-  --line: var(--ide-line);
-  --line-strong: var(--ide-line-strong);
-  --ink: var(--ide-ink);
-  --ink-soft: var(--ide-ink-2);
-  --muted-foreground: var(--ide-mut);
-  --glass-bg: rgba(17, 22, 29, 0.72);
-  --glass-bg-strong: rgba(17, 22, 29, 0.88);
-  --glass-bg-weak: rgba(17, 22, 29, 0.5);
 
   color: var(--ide-ink);
   background: var(--ide-bg);
   font-size: 13px;
 }
 
-/* IDE 内滚动条统一暗色细条 */
+/* IDE 内滚动条统一主题细条 */
 .ide-root * {
   scrollbar-width: thin;
   scrollbar-color: var(--ide-line-strong) transparent;
@@ -83,7 +60,7 @@
 }
 .ide-icon-btn:hover {
   color: var(--ide-ink);
-  background: rgba(240, 246, 252, 0.06);
+  background: var(--ide-hover);
 }
 
 /* 顶栏 pod 名按钮(= Pod 切换器入口):名字 + ▾ */
@@ -99,7 +76,7 @@
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.ide-pod-btn:hover { background: rgba(240, 246, 252, 0.06); }
+.ide-pod-btn:hover { background: var(--ide-hover); }
 .ide-pod-btn:active { transform: scale(0.97); }
 
 /* 顶栏面板开关(VS Code 活动栏心智):点亮 = 面板在布局里 */
@@ -115,15 +92,15 @@
 }
 .ide-toggle-btn:hover {
   color: var(--ide-ink);
-  background: rgba(240, 246, 252, 0.06);
+  background: var(--ide-hover);
 }
 .ide-toggle-btn-on {
   color: var(--ide-accent);
-  background: rgba(240, 246, 252, 0.05);
+  background: var(--ide-hover);
 }
 .ide-toggle-btn-on:hover {
   color: var(--ide-accent);
-  background: rgba(240, 246, 252, 0.09);
+  background: var(--ide-active);
 }
 
 /* ── dockview 容器(absolute 定位,父级给确定尺寸) ─────────────────── */
@@ -138,7 +115,7 @@
   height: 100%;
 }
 
-/* dockview --dv-* 变量统一重指到 IDE 调色板(不再按 data-theme 分叉)。
+/* dockview --dv-* 变量统一重指到 IDE 调色板(跟随平台明暗主题)。
    html 前缀提高特异性,压过 dockview 自带 theme 在根元素上的同名变量。 */
 html .ide-root .ide-dockview-host > * {
   --dv-background-color: var(--ide-bg);
@@ -161,7 +138,7 @@ html .ide-root .ide-dockview-host > * {
   --dv-text-color: var(--ide-ink-2);
   --dv-icon-color: var(--ide-mut);
   --dv-icon-hover-color: var(--ide-ink);
-  --dv-icon-hover-background-color: rgba(240, 246, 252, 0.08);
+  --dv-icon-hover-background-color: var(--ide-hover);
   --dv-sash-color: transparent;
   --dv-active-sash-color: var(--ide-accent);
   --dv-tabs-container-scrollbar-color: var(--ide-line-strong);
@@ -186,7 +163,7 @@ html .ide-root .ide-dockview-host > * {
 }
 .ide-tab:hover {
   color: var(--ide-ink-2);
-  background: rgba(240, 246, 252, 0.04);
+  background: var(--ide-hover);
 }
 .ide-tab-active {
   color: var(--ide-ink);
@@ -230,14 +207,14 @@ html .ide-root .ide-dockview-host > * {
 .ide-tab-active .ide-tab-close { opacity: 1; }
 .ide-tab-close:hover {
   color: var(--ide-ink);
-  background: rgba(240, 246, 252, 0.1);
+  background: var(--ide-active);
 }
 
 /* ── 面板空态底纹(极淡点阵) ───────────────────────────────────────── */
 
 .ide-empty {
   background-image: radial-gradient(
-    rgba(240, 246, 252, 0.05) 1px,
+    var(--ide-hover) 1px,
     transparent 1px
   );
   background-size: 18px 18px;
@@ -268,7 +245,7 @@ html .ide-root .ide-dockview-host > * {
 }
 button.ide-chip:hover {
   color: var(--ide-ink);
-  background: rgba(240, 246, 252, 0.1);
+  background: var(--ide-active);
 }
 
 /* ── 文件树 ────────────────────────────────────────────────────────── */
@@ -310,7 +287,7 @@ button.ide-chip:hover {
     color 130ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .ide-ft-row-btn:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--ide-hover);
   color: var(--ide-ink);
 }
 .ide-ft-row-selected {
@@ -355,7 +332,7 @@ button.ide-chip:hover {
     color 130ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .ide-ed-tab:hover {
-  background: rgba(240, 246, 252, 0.04);
+  background: var(--ide-hover);
   color: var(--ide-ink-2);
 }
 .ide-ed-tab-active {
@@ -425,7 +402,7 @@ button.ide-chip:hover {
 /* MarkdownContent 输出的代码块/行内 code 在 IDE 内重配 */
 .ide-root .ide-ai-md pre {
   background: var(--ide-bg) !important;
-  color: #e6edf3;
+  color: var(--ide-ink);
   border-radius: 6px;
   font-family: var(--ide-mono);
   font-size: 12.5px;
@@ -544,7 +521,7 @@ button.ide-chip:hover {
 .ide-diff-l-add { background: rgba(63, 185, 80, 0.08); color: var(--ide-diff-add); }
 .ide-diff-l-del { background: rgba(248, 81, 73, 0.08); color: var(--ide-diff-del); }
 .ide-diff-l-ctx { color: var(--ide-ink-2); }
-.ide-diff-l-hunk { color: var(--ide-mut); background: rgba(240, 246, 252, 0.03); }
+.ide-diff-l-hunk { color: var(--ide-mut); background: var(--ide-hover); }
 .ide-diff-sign {
   width: 14px;
   flex: none;
@@ -582,7 +559,7 @@ button.ide-chip:hover {
 }
 .ide-btn-ghost:hover {
   color: var(--ide-ink);
-  border-color: rgba(240, 246, 252, 0.24);
+  border-color: var(--line-strong);
 }
 .ide-btn:disabled { opacity: 0.5; pointer-events: none; }
 
@@ -635,7 +612,7 @@ button.ide-chip:hover {
 }
 .ide-goal-x:hover {
   color: var(--ide-ink);
-  background: rgba(240, 246, 252, 0.1);
+  background: var(--ide-active);
 }
 .ide-ai-textarea {
   width: 100%;
@@ -679,7 +656,7 @@ button.ide-chip:hover {
   transition: color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.ide-ghost-btn:hover { color: var(--ide-ink); background: rgba(240, 246, 252, 0.06); }
+.ide-ghost-btn:hover { color: var(--ide-ink); background: var(--ide-hover); }
 
 /* ── 设置面板 ──────────────────────────────────────────────────────── */
 
@@ -751,7 +728,7 @@ button.ide-chip:hover {
       transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .ide-m-iconbtn:active {
-    background: rgba(240, 246, 252, 0.08);
+    background: var(--ide-hover);
     transform: scale(0.94);
   }
   .ide-m-title {
@@ -770,16 +747,16 @@ button.ide-chip:hover {
     border-radius: 12px;
     transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
-  .ide-m-podbtn:active { background: rgba(240, 246, 252, 0.08); }
+  .ide-m-podbtn:active { background: var(--ide-hover); }
 
   /* 底部 Tab 条:与平台 .mobile-tabbar 同质感(玻璃底 + 发丝顶边),
      面板切换 pill 由 framer-motion layoutId 渲染 */
   .ide-m-tabbar {
     flex: none;
-    background: rgba(16, 24, 33, 0.92);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent);
     -webkit-backdrop-filter: blur(20px) saturate(160%);
     backdrop-filter: blur(20px) saturate(160%);
-    border-top: 0.5px solid rgba(255, 255, 255, 0.1);
+    border-top: 0.5px solid var(--line);
   }
   .ide-m-tabbar-item {
     position: relative;
@@ -852,7 +829,7 @@ button.ide-chip:hover {
       transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .ide-m-actbtn:active {
-    background: rgba(240, 246, 252, 0.08);
+    background: var(--ide-hover);
     transform: scale(0.94);
   }
 

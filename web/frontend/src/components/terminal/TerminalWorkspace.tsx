@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { Loader2, RefreshCw, ShieldCheck, TerminalSquare, UserRound, Users } from 'lucide-react'
 import { PersistentTerminal, type PersistentTerminalHandle } from './PersistentTerminal'
 import { TerminalTabs } from './TerminalTabs'
-import type { BusyInfo } from './terminalClient'
+import type { BusyInfo, TerminalRestoreState } from './terminalClient'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useToastStore } from '@/stores/toast'
 import { cn } from '@/lib/cn'
@@ -58,16 +58,16 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       setFontSize: (px) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.setFontSize(px) },
     }), [])
 
-    const create = async (scope: 'personal' | 'shared' = 'personal') => {
+    const create = async (scope: 'personal' | 'shared' = 'personal', claudeRecovery = false) => {
       if (creating) return
       setCreating(true)
       try {
-        const prefix = scope === 'shared' ? 'Shared' : 'Terminal'
+        const prefix = scope === 'shared' ? 'Shared' : claudeRecovery ? 'Claude' : 'Terminal'
         const used = new Set(sessions.filter((x) => x.scope === scope)
           .map((x) => /^(\d+)$/.exec(x.name.slice(prefix.length + 1))?.[1]))
         let number = 1
         while (used.has(String(number))) number++
-        const s = await store.create(pod, scope, `${prefix} ${number}`)
+        const s = await store.create(pod, scope, `${prefix} ${number}`, claudeRecovery)
         store.select(pod, s.id); setTakeOver(false); setBusy(null)
       } catch (e: any) { toast({ type: 'error', message: e?.message || '创建失败' }) }
       finally { setCreating(false) }
@@ -101,12 +101,15 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       store.applyStatus(terminalId, state, writer)
       if (state === 'gone' || state === 'lost') store.load(pod, true).catch(() => {})
     }, [pod, store.applyStatus, store.load])
+    const onRestoreStatus = useCallback((state: TerminalRestoreState, snapshotAt: string | null, reason: string, terminalId: string) => {
+      store.applyRestoreStatus(terminalId, state, snapshotAt, reason)
+    }, [store.applyRestoreStatus])
     const onBusy = useCallback((info: BusyInfo | null, terminalId: string) => {
       if (terminalId !== activeIdRef.current) return
       setBusy(info); setTakeOver(false)
     }, [])
 
-    return <div className={cn('flex h-full min-h-0 flex-col bg-[#1d1d1f] text-white', className)}>
+    return <div className={cn('flex h-full min-h-0 flex-col bg-surface-4 text-ink', className)}>
       <QuarantineNotice pod={pod} compact />
       {!headerless && <TerminalTabs sessions={sessions} openIds={openIds} activeId={store.activeId}
         onSelect={(id) => { store.select(pod, id); setBusy(null); setTakeOver(false) }}
@@ -124,14 +127,14 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
               if (handle) termRefs.current.set(id, handle)
               else termRefs.current.delete(id)
             }} pod={pod} terminalId={id} active canWrite={session.canWrite} takeOver={takeOver}
-              visible={id === active?.id} onBusy={onBusy} onStatus={status} />
+              visible={id === active?.id} onBusy={onBusy} onStatus={status} onRestoreStatus={onRestoreStatus} />
           </div>
         })}
         {!active ?
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/45">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted">
             <TerminalSquare size={32} strokeWidth={1.2} />
             {store.capabilities && !store.capabilities.tmuxInstalled ?
-              <div className="max-w-sm space-y-2"><p>此 Pod 未安装 tmux，无法创建持久终端。</p><p className="text-xs text-white/35">{store.capabilities.installHint || '请在镜像中安装 tmux 后重试。'}</p></div> :
+              <div className="max-w-sm space-y-2"><p>此 Pod 未安装 tmux，无法创建持久终端。</p><p className="text-xs text-muted">{store.capabilities.installHint || '请在镜像中安装 tmux 后重试。'}</p></div> :
               <p>新建终端开始工作，关闭页面不会中断任务。</p>}
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button onClick={() => void create('personal')} disabled={creating || !store.capabilities?.tmuxInstalled}
@@ -139,13 +142,17 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
                 {creating ? <Loader2 size={14} className="animate-spin" /> : <UserRound size={14} />}新建终端
               </button>
               <button onClick={() => void create('shared')} disabled={creating || !store.capabilities?.tmuxInstalled}
-                className="flex items-center gap-1.5 py-2 text-xs text-white/45 transition hover:text-violet-300 disabled:opacity-40">
+                className="flex items-center gap-1.5 py-2 text-xs text-muted transition hover:text-accent-link disabled:opacity-40">
                 <Users size={13} />创建共享终端
+              </button>
+              <button onClick={() => void create('personal', true)} disabled={creating || !store.capabilities?.tmuxInstalled}
+                className="flex items-center gap-1.5 py-2 text-xs text-muted transition hover:text-accent-link disabled:opacity-40">
+                新建 Claude 恢复终端
               </button>
             </div>
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
           </div> : null}
-        {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-[#302a1e]/95 px-4 py-3 text-xs text-amber-100">
+        {busy && <div className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-3 border-t border-amber-500/20 bg-warn-bg px-4 py-3 text-xs text-warn-fg">
           <span className="flex items-center gap-1.5"><ShieldCheck size={14} />{busy.writer ? `“${busy.writer}” 正在使用此终端` : '此终端正被另一连接占用'}</span>
           <button onClick={() => { setBusy(null); setTakeOver(true) }} className="rounded bg-amber-500 px-3 py-1.5 font-medium text-black hover:bg-amber-400">接管并继续</button>
         </div>}

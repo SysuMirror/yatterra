@@ -3,7 +3,15 @@ import { Loader2, RotateCw } from 'lucide-react'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
 import { terminalClient, type BusyInfo, type TerminalSocket } from './terminalClient'
 import { useEditorPrefsStore } from '@/stores/editorPrefs'
-import { decodeOsc52 } from './terminalClipboard'
+import { useThemeStore } from '@/stores/theme'
+import { terminalThemes } from './terminalTheme'
+import { decodeOsc52, writeClipboard } from './terminalClipboard'
+import { parseRestoreEvent, restoreRetryDelay, restoreStateLabel, RETRYABLE_RESTORE_CODES } from './terminalRestore'
+import type { TerminalRestoreState } from './terminalClient'
+import {
+  ATTACH_WATCHDOG_MS, STABLE_RESET_MS, attachReconnectDelay, isPermanentTerminalError,
+  isRetryableDetach, outputSeq, resetSnapshotWrite, snapshotLastSeq, socketReconnectDelay,
+} from './terminalReconnect'
 
 export interface PersistentTerminalHandle {
   fit: () => void
@@ -19,25 +27,30 @@ export interface PersistentTerminalProps {
   takeOver: boolean
   onBusy: (busy: BusyInfo | null, terminalId: string) => void
   onStatus: (state: string, writer: string | null, terminalId: string) => void
+  onRestoreStatus?: (state: TerminalRestoreState, snapshotAt: string | null, reason: string, terminalId: string) => void
 }
 
 /** One active view only: switching tabs disposes both xterm and its socket. */
 export const PersistentTerminal = forwardRef<PersistentTerminalHandle, PersistentTerminalProps>(
-  function PersistentTerminal({ pod, terminalId, active, visible, takeOver, onBusy, onStatus }, ref) {
+  function PersistentTerminal({ pod, terminalId, active, visible, takeOver, onBusy, onStatus, onRestoreStatus }, ref) {
     const hostRef = useRef<HTMLDivElement>(null)
     const termRef = useRef<any>(null)
     const fitRef = useRef<() => void>(() => {})
     const fontSize = useEditorPrefsStore((s) => s.terminalFontSize)
     const setFontSize = useEditorPrefsStore((s) => s.setTerminalFontSize)
+    const dark = useThemeStore((s) => s.resolved === 'dark')
     const [nonce, setNonce] = useState(0)
-    const [status, setStatus] = useState<'connecting' | 'open' | 'readonly' | 'closed' | 'error'>('connecting')
+    const [reconnecting, setReconnecting] = useState(false)
+    const [status, setStatus] = useState<'connecting' | 'open' | 'readonly' | 'closed' | 'error' | TerminalRestoreState>('connecting')
+    const [restoreInfo, setRestoreInfo] = useState<{ state: TerminalRestoreState; snapshotAt: string | null; restoreReason: string } | null>(null)
+    const [retrying, setRetrying] = useState(false)
     const [error, setError] = useState('')
     const [hasSelection, setHasSelection] = useState(false)
     const [clipboardRetry, setClipboardRetry] = useState<string | null>(null)
     const [clipboardMessage, setClipboardMessage] = useState('')
     const clipboardWritable = useRef(false)
-    const callbacks = useRef({ onBusy, onStatus })
-    callbacks.current = { onBusy, onStatus }
+    const callbacks = useRef({ onBusy, onStatus, onRestoreStatus })
+    callbacks.current = { onBusy, onStatus, onRestoreStatus }
     const attachedOnce = useRef(false)
     const takeOverRef = useRef(takeOver)
     takeOverRef.current = takeOver
@@ -46,8 +59,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       if (!text) return
       setClipboardMessage('')
       try {
-        if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable')
-        await navigator.clipboard.writeText(text)
+        await writeClipboard(text)
         setClipboardRetry(null)
         setClipboardMessage('已复制')
       } catch {
@@ -77,10 +89,46 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let wheelTarget: HTMLElement | null = null
       let onWheel: ((event: WheelEvent) => void) | null = null
       let retryTimer: ReturnType<typeof setTimeout> | null = null
+      let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+      let stableTimer: ReturnType<typeof setTimeout> | null = null
+      const focusTimers: ReturnType<typeof setTimeout>[] = []
       let attachAttempts = 0
+      let restoreAttempts = 0
+      let hidden = typeof document !== 'undefined' && document.hidden
+      let sendAttach = () => {}
+      const clearWatchdog = () => {
+        if (watchdogTimer) clearTimeout(watchdogTimer)
+        watchdogTimer = null
+      }
+      const clearAttachRetry = () => {
+        if (retryTimer) clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      const scheduleAttach = (delay: number) => {
+        clearAttachRetry()
+        if (disposed || hidden || delay <= 0) return
+        setRetrying(true)
+        retryTimer = setTimeout(() => { retryTimer = null; setRetrying(false); sendAttach() }, delay)
+      }
+      const onVisibility = () => {
+        hidden = document.hidden
+        clearAttachRetry(); clearWatchdog(); setRetrying(false)
+        if (hidden || disposed) return
+        // Resume immediately; backoff restarts only if this attach fails.
+        if (!socket?.connected) (socket as any)?.open?.()
+        else sendAttach()
+      }
+      const onOnline = () => {
+        if (hidden || disposed) return
+        clearAttachRetry()
+        if (!socket?.connected) (socket as any)?.open?.()
+        else sendAttach()
+      }
+      document.addEventListener('visibilitychange', onVisibility)
+      window.addEventListener('online', onOnline)
       let oscHandler: { dispose(): void } | null = null
       const connectionId = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-      setStatus('connecting'); setError(''); callbacks.current.onBusy(null, terminalId)
+      setStatus('connecting'); setError(''); setRetrying(false); setReconnecting(false); callbacks.current.onBusy(null, terminalId)
 
       ;(async () => {
         try {
@@ -93,15 +141,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             cursorBlink: true, fontSize,
             fontFamily: '"SF Mono", "Menlo", "Consolas", monospace',
             scrollback: 10000, allowProposedApi: true,
-            theme: {
-              background: '#1d1d1f', foreground: '#f5f5f7', cursor: '#0a84ff',
-              selectionBackground: 'rgba(10,132,255,0.25)',
-              black: '#3a3a3c', red: '#ff6b6b', green: '#5fd38d', yellow: '#f0c674',
-              blue: '#6aa9ff', magenta: '#d18aff', cyan: '#5fd3d3', white: '#d8d8dc',
-              brightBlack: '#7a7a7e', brightRed: '#ff8f8f', brightGreen: '#8ce8ac',
-              brightYellow: '#ffd98a', brightBlue: '#9cc4ff', brightMagenta: '#e3aaff',
-              brightCyan: '#8ce8e8', brightWhite: '#ffffff',
-            },
+            theme: terminalThemes[dark ? 'dark' : 'light'],
           })
           const fit = new FitAddon()
           term.loadAddon(fit); term.open(hostRef.current); termRef.current = term
@@ -115,13 +155,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             const lineHeight = Math.max(12, term.options.fontSize || 14)
             const lines = Math.max(1, Math.min(20, Math.ceil(Math.abs(event.deltaY) / lineHeight)))
             if (term.buffer.active.type === 'alternate') {
-              // Fullscreen TUIs own the screen. tmux's WheelUpPane binding
-              // enters copy-mode, whose history survives application redraws.
-              if (!socket?.connected || term.options.disableStdin) return
-              const buffer = term.buffer.active
-              const button = event.deltaY < 0 ? 64 : 65
-              const mouse = `\x1b[<${button};${buffer.cursorX + 1};${buffer.cursorY + 1}M`
-              terminalClient.input(socket, terminalId, connectionId, mouse.repeat(lines))
+              // Fullscreen TUIs use tmux's alternate screen and have no xterm
+              // scrollback. Scroll via the dedicated tmux control channel so
+              // observers can navigate copy-mode without writer permission.
+              if (!socket?.connected) return
+              terminalClient.scroll(socket, terminalId, connectionId, lines, event.deltaY < 0 ? 'up' : 'down')
             } else {
               term.scrollLines(event.deltaY < 0 ? lines : -lines)
             }
@@ -146,51 +184,117 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
 
           // Same connection_id across reconnects: server releases the old lease
           // and sends a fresh snapshot, making late/duplicate seqs harmless.
-          socket = io('/', {}) as TerminalSocket
+          socket = io('/', {
+            reconnection: true,
+            reconnectionDelay: socketReconnectDelay(0),
+            reconnectionDelayMax: 15_000,
+            randomizationFactor: 0.2,
+            reconnectionAttempts: Infinity,
+            timeout: ATTACH_WATCHDOG_MS,
+          }) as TerminalSocket
           let lastSeq = -1
-          const attached = (msg: any) => {
-            if (disposed || msg?.connection_id !== connectionId) return
-            term.reset()
-            lastSeq = -1
-            if (msg.snapshot) term.write(msg.snapshot, () => {
+          let awaitingSnapshot = false
+          let pendingOutput: { seq: number | null; data: string }[] = []
+          const applySnapshot = (msg: any) => {
+            // Buffer live output until the authoritative snapshot and its sequence arrive.
+            const seq = snapshotLastSeq(msg?.snapshot_seq)
+            if (seq !== null) lastSeq = seq
+            awaitingSnapshot = false
+            term.write(resetSnapshotWrite(msg.snapshot), () => {
               try { fit.fit() } catch { /* hidden */ }
             })
+            const buffered = pendingOutput
+            pendingOutput = []
+            for (const item of buffered) {
+              if (item.seq !== null && item.seq <= lastSeq) continue
+              if (item.seq !== null) lastSeq = item.seq
+              term.write(item.data)
+            }
+          }
+          const attached = (msg: any) => {
+            if (disposed || msg?.connection_id !== connectionId) return
+            clearWatchdog(); clearAttachRetry(); restoreAttempts = 0
+            applySnapshot(msg)
             // The server decides whether this connection owns the writer lease.
             // Observers keep live output and scrolling but never send input.
             const readOnly = msg.read_only === true
             clipboardWritable.current = !readOnly
             term.options.disableStdin = readOnly
             attachAttempts = 0
+            restoreAttempts = 0
+            setRetrying(false)
             setError('')
             setStatus(readOnly ? 'readonly' : 'open')
             callbacks.current.onBusy(null, terminalId)
             callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null, terminalId)
             attachedOnce.current = true
+            setReconnecting(false)
+            if (stableTimer) clearTimeout(stableTimer)
+            stableTimer = setTimeout(() => {
+              stableTimer = null
+              if (!disposed) { attachAttempts = 0; restoreAttempts = 0 }
+            }, STABLE_RESET_MS)
             fitRef.current()
             if (!readOnly) {
               term.focus()
-              requestAnimationFrame(() => { if (!disposed) term?.focus() })
-              setTimeout(() => { if (!disposed) term?.focus() }, 100)
+              focusTimers.push(requestAnimationFrame(() => { if (!disposed) term?.focus() }))
+              focusTimers.push(setTimeout(() => { if (!disposed) term?.focus() }, 100))
             }
           }
-          const sendAttach = () => {
-            if (disposed || !socket?.connected) return
+          sendAttach = () => {
+            if (disposed || hidden || !socket?.connected) return
+            clearAttachRetry(); clearWatchdog()
             terminalClient.attach(socket, { terminalId, connectionId, cols: term.cols, rows: term.rows, takeOver: takeOverRef.current && !attachedOnce.current })
+            watchdogTimer = setTimeout(() => {
+              watchdogTimer = null
+              if (disposed || hidden) return
+              // A late response can still attach us; a fresh same-CID attach is idempotent.
+              scheduleAttach(attachReconnectDelay(attachAttempts++))
+            }, ATTACH_WATCHDOG_MS)
           }
-          socket.on('connect', sendAttach)
+          socket.on('connect', () => {
+            if (disposed) return
+            setStatus('connecting'); setError('')
+            sendAttach()
+          })
           socket.on('terminal_attached', attached)
+          socket.on('terminal_restore_status', (msg: any) => {
+            if (disposed || (msg?.terminal_id && msg.terminal_id !== terminalId) ||
+              (msg?.connection_id && msg.connection_id !== connectionId)) return
+            const event = parseRestoreEvent(msg || {})
+            if (!event) return
+            setRestoreInfo(event)
+            setStatus(event.state)
+            setError(event.state === 'restore_failed' ? event.restoreReason || '终端恢复失败' : '')
+            callbacks.current.onRestoreStatus?.(event.state, event.snapshotAt, event.restoreReason, terminalId)
+            if (event.state === 'restored' && typeof msg.snapshot === 'string') applySnapshot(msg)
+            if (event.state === 'waiting_pod' || event.state === 'restoring') restoreAttempts = 0
+            if (event.state === 'restore_failed') {
+              term.options.disableStdin = true
+              clipboardWritable.current = false
+              if (RETRYABLE_RESTORE_CODES.has(event.restoreReason)) {
+                restoreAttempts += 1
+                scheduleAttach(restoreRetryDelay(restoreAttempts - 1, hidden))
+              }
+            }
+          })
           socket.on('terminal_output', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId || typeof msg.data !== 'string') return
-            const seq = Number(msg.seq)
-            if (Number.isFinite(seq)) {
-              if (seq <= lastSeq) return
-              lastSeq = seq
-            }
+            const seq = outputSeq(msg.seq)
+            if (seq !== null && seq <= lastSeq) return
+            if (awaitingSnapshot) { pendingOutput.push({ seq, data: msg.data }); return }
+            if (seq !== null) lastSeq = seq
             term.write(msg.data)
           })
           socket.on('terminal_status', (msg: any) => {
             if (disposed || msg?.terminal_id !== terminalId) return
             const state = String(msg.status || '')
+            if (state === 'reconnecting') {
+              term.options.disableStdin = true
+              clipboardWritable.current = false
+              setReconnecting(true)
+              setStatus('connecting')
+            }
             if (state === 'readonly') {
               // A takeover evicted this attachment: restore display but never input.
               term.options.disableStdin = true
@@ -200,7 +304,16 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (state === 'detached') {
               term.options.disableStdin = true
               clipboardWritable.current = false
-              setStatus('closed')
+              clearWatchdog(); clearAttachRetry()
+              if (isRetryableDetach(msg.reason)) {
+                awaitingSnapshot = true
+                pendingOutput = []
+                setReconnecting(true)
+                setStatus('connecting')
+                scheduleAttach(attachReconnectDelay(attachAttempts++))
+              } else {
+                setStatus('closed')
+              }
             }
             if (state === 'gone' || state === 'lost' || state === 'closed') setStatus('closed')
             callbacks.current.onStatus(state, null, terminalId)
@@ -216,21 +329,53 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               callbacks.current.onBusy({ terminalId, writer: msg.writer ?? null }, terminalId)
               return
             }
-            const permanent = ['FORBIDDEN', 'NOT_FOUND', 'POD_NOT_FOUND', 'POD_NOT_RUNNING', 'SESSION_GONE', 'BAD_TERMINAL', 'BAD_CONNECTION', 'RATE_LIMITED']
-            if (!permanent.includes(msg.code) && socket?.connected && attachAttempts < 4) {
-              const delay = Math.min(400 * 2 ** attachAttempts, 3000)
+            if (isPermanentTerminalError(msg.code)) {
+              clearWatchdog(); clearAttachRetry()
+              if (stableTimer) clearTimeout(stableTimer)
+              term.options.disableStdin = true
+              clipboardWritable.current = false
+              setError(msg.error || msg.message || msg.code || '终端连接失败')
+              setStatus('error')
+              callbacks.current.onStatus('error', null, terminalId)
+              return
+            }
+            if (RETRYABLE_RESTORE_CODES.has(msg.code)) {
+              const state: TerminalRestoreState = msg.code === 'POD_NOT_RUNNING' ? 'waiting_pod' : 'restoring'
+              restoreAttempts += 1
               attachAttempts += 1
+              setRestoreInfo({ state, snapshotAt: null, restoreReason: msg.code })
+              setStatus(state)
+              callbacks.current.onRestoreStatus?.(state, null, msg.code, terminalId)
+              scheduleAttach(restoreRetryDelay(restoreAttempts - 1, hidden))
+              return
+            }
+            // Unknown protocol failures are treated as transient until a permanent code arrives.
+            if (socket?.connected) {
+              clearWatchdog()
+              term.options.disableStdin = true
+              clipboardWritable.current = false
+              awaitingSnapshot = true
+              setReconnecting(true)
               setStatus('connecting')
-              retryTimer = setTimeout(sendAttach, delay)
+              scheduleAttach(attachReconnectDelay(attachAttempts++))
               return
             }
             setError(msg.error || msg.message || msg.code || '终端连接失败')
             setStatus('error')
             callbacks.current.onStatus('error', null, terminalId)
           })
-          socket.on('disconnect', () => { if (!disposed) setStatus('connecting') })
+          socket.on('disconnect', () => {
+            if (disposed) return
+            clearWatchdog(); clearAttachRetry()
+            term.options.disableStdin = true
+            clipboardWritable.current = false
+            awaitingSnapshot = true
+            pendingOutput = []
+            setReconnecting(true)
+            setStatus('connecting'); setError('')
+          })
           socket.on('connect_error', (e: any) => {
-            if (!disposed) { setError(String(e?.message || e)); setStatus('error') }
+            if (!disposed) { setError(''); setReconnecting(true); setStatus('connecting') }
           })
           term.onData((data: string) => {
             if (socket?.connected && !term.options.disableStdin) terminalClient.input(socket, terminalId, connectionId, data)
@@ -238,7 +383,14 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
             if (e.type !== 'keydown' || e.altKey) return true
             const k = e.key.toLowerCase()
-            if ((e.ctrlKey || e.metaKey) && k === 'c') return term.hasSelection() ? false : true
+            if ((e.ctrlKey || e.metaKey) && k === 'c') {
+              if (!term.hasSelection()) return true
+              // xterm selections live in its canvas/textarea, not a DOM range,
+              // so returning false alone leaves the browser with nothing to copy.
+              e.preventDefault()
+              void copyText(term.getSelection(), false)
+              return false
+            }
             if ((e.ctrlKey || e.metaKey) && k === 'v') return false
             return true
           })
@@ -248,7 +400,15 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       })()
       return () => {
         disposed = true
-        if (retryTimer) clearTimeout(retryTimer)
+        document.removeEventListener('visibilitychange', onVisibility)
+        window.removeEventListener('online', onOnline)
+        clearAttachRetry(); clearWatchdog()
+        if (stableTimer) clearTimeout(stableTimer)
+        for (const timer of focusTimers) {
+          if (typeof timer === 'number') cancelAnimationFrame(timer)
+          else clearTimeout(timer)
+        }
+        focusTimers.length = 0
         clipboardWritable.current = false
         oscHandler?.dispose()
         observer?.disconnect()
@@ -274,30 +434,51 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     }, [visible])
 
     useEffect(() => {
+      if (termRef.current) termRef.current.options.theme = terminalThemes[dark ? 'dark' : 'light']
+    }, [dark])
+
+    useEffect(() => {
       if (termRef.current) {
         termRef.current.options.fontSize = fontSize
         fitRef.current()
       }
     }, [fontSize])
 
-    return <div className="relative h-full min-h-0 w-full bg-[#1d1d1f]">
+    return <div className="relative h-full min-h-0 w-full bg-surface-4">
       <div ref={hostRef} className="absolute inset-0 p-2" onPointerDown={() => termRef.current?.focus()} />
       <div className="absolute right-3 top-2 z-10 flex items-center gap-2">
-        {clipboardMessage && <span className="rounded bg-black/60 px-2 py-1 text-[11px] text-white/60">{clipboardMessage}</span>}
-        {hasSelection && <button onClick={copySelection} className="rounded bg-black/60 px-2 py-1 text-[11px] text-white/70 hover:bg-black/80 hover:text-white">复制选中内容</button>}
+        {clipboardMessage && <span className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft">{clipboardMessage}</span>}
+        {hasSelection && <button onClick={copySelection} className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft hover:bg-surface-2 hover:text-ink">复制选中内容</button>}
         {clipboardRetry && <button onClick={() => void copyText(clipboardRetry, false)} className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400">点击复制到浏览器</button>}
       </div>
-      {status === 'connecting' && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-[#1d1d1f] text-xs text-white/60">
+      {status === 'connecting' && !attachedOnce.current && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-surface-4 text-xs text-ink-soft">
         <Loader2 size={15} className="animate-spin" />正在恢复终端…
       </div>}
-      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-10 rounded bg-black/60 px-2 py-1 text-[11px] text-amber-300">只读</div>}
-      {status === 'error' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#1d1d1f] px-6 text-center text-sm text-white/70">
+      {(status === 'waiting_pod' || status === 'restoring' || status === 'restore_failed') && <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex flex-col items-center gap-1 text-center text-xs text-ink-soft">
+        <span className="flex items-center gap-2 rounded bg-surface-1/90 px-3 py-1.5">
+          {status !== 'restore_failed' && <Loader2 size={14} className="animate-spin" />}
+          {restoreStateLabel(status, restoreInfo?.snapshotAt ?? null)}
+          {retrying && status !== 'restore_failed' ? '（自动重试）' : ''}
+        </span>
+        {status === 'restore_failed' && restoreInfo?.restoreReason && <span className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-warn-fg">{restoreInfo.restoreReason}</span>}
+        {status === 'restore_failed' && <button onClick={() => setNonce((n) => n + 1)} className="pointer-events-auto flex items-center gap-2 rounded bg-ink/10 px-3 py-1.5 hover:bg-ink/15">
+          <RotateCw size={14} />重试恢复
+        </button>}
+      </div>}
+      {restoreInfo?.state === 'restored' && <div className="pointer-events-none absolute bottom-3 left-3 right-3 rounded bg-surface-1/90 px-3 py-2 text-xs text-accent-link" role="status">
+        {restoreStateLabel('restored', restoreInfo.snapshotAt)}
+      </div>}
+      {status === 'readonly' && <div className="pointer-events-none absolute right-3 top-10 rounded bg-surface-1/90 px-2 py-1 text-[11px] text-warn-fg">只读</div>}
+      {attachedOnce.current && reconnecting && status === 'connecting' && <div className="pointer-events-none absolute right-3 top-2 z-10 flex items-center gap-2 rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft" role="status">
+        <Loader2 size={12} className="animate-spin" />正在重新连接{retrying ? '…' : ''}
+      </div>}
+      {status === 'error' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface-4 px-6 text-center text-sm text-ink-soft">
         <span className="whitespace-pre-wrap break-words">{error || '连接失败'}</span>
-        <button onClick={() => setNonce((n) => n + 1)} className="flex items-center gap-2 rounded bg-white/10 px-3 py-2 hover:bg-white/15">
+        <button onClick={() => setNonce((n) => n + 1)} className="flex items-center gap-2 rounded bg-ink/10 px-3 py-2 hover:bg-ink/15">
           <RotateCw size={14} />重新连接
         </button>
       </div>}
-      {status === 'closed' && <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-black/60 px-2 py-1 text-xs text-white/50">会话已结束</div>}
+      {status === 'closed' && <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-surface-1/90 px-2 py-1 text-xs text-muted">会话已结束</div>}
     </div>
   },
 )

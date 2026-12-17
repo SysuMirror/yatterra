@@ -34,11 +34,23 @@ class RegistryBackendTests(unittest.TestCase):
             self.assertEqual(Registry(os.path.join(self.tmp.name, "other.db")).backend, "sqlite")
 
     def test_schema_exports_use_innodb_and_logical_names(self):
-        self.assertEqual(MYSQL_TABLES, ("terminals",))
+        self.assertEqual(MYSQL_TABLES, ("terminals", "terminal_snapshots", "terminal_restore_locks", "terminal_claude_states"))
         self.assertIn("rt_terminals", MYSQL_DDL[0])
         self.assertIn("ENGINE=InnoDB", MYSQL_DDL[0])
         for column in ("pinned", "locked"):
             self.assertIn(column, MYSQL_DDL[0])
+
+    def test_claude_continue_is_claimed_once_and_cleaned_up(self):
+        import time
+        sid = "12345678-1234-1234-1234-123456789abc"
+        meta = {"pod_uid": self.reg.get(self.tid)["pod_uid"], "session_id": sid,
+                "state": "working", "last_event": "PreToolUse", "event_at": time.time()}
+        self.reg.put_claude_state(self.tid, meta)
+        self.assertTrue(self.reg.claim_claude_continue(self.tid, meta["pod_uid"], sid, "a" * 32))
+        self.assertFalse(self.reg.claim_claude_continue(self.tid, meta["pod_uid"], sid, "b" * 32))
+        self.reg.finish_claude_continue(self.tid, "a" * 32, "sent")
+        self.reg.delete_claude_state(self.tid)
+        self.assertIsNone(self.reg.get_claude_state(self.tid))
 
     def test_same_writer_refreshes_and_takeover_expiry_release(self):
         clock = [100.0]

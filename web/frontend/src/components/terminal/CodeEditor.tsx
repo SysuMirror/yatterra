@@ -1,11 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import { EditorView, basicSetup } from 'codemirror'
+import { Compartment } from '@codemirror/state'
+import { oneDark } from '@codemirror/theme-one-dark'
+import { useThemeStore } from '@/stores/theme'
 import { javascript } from '@codemirror/lang-javascript'
 import { python } from '@codemirror/lang-python'
-import { oneDark } from '@codemirror/theme-one-dark'
 import { Sparkles, Loader2 } from 'lucide-react'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
+
+const lightTheme = EditorView.theme({
+  '&': { color: 'var(--ink)', backgroundColor: 'var(--surface-4)' },
+  '.cm-content': { caretColor: 'var(--accent-solid)' },
+  '.cm-gutters': { color: 'var(--muted-foreground)', backgroundColor: 'var(--surface-4)', borderColor: 'var(--line)' },
+  '.cm-activeLineGutter': { backgroundColor: 'color-mix(in srgb, var(--ink) 6%, transparent)' },
+  '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--ink) 4%, transparent)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'rgba(0,113,227,.2)' },
+  '.cm-cursor': { borderLeftColor: 'var(--accent-solid)' },
+  '.cm-tooltip': { color: 'var(--ink)', backgroundColor: 'var(--surface-1)', borderColor: 'var(--line)' },
+  '.cm-panels': { color: 'var(--ink-soft)', backgroundColor: 'var(--surface-2)' },
+})
 
 interface CodeEditorProps {
   value: string
@@ -25,6 +39,8 @@ const langExtensions: Record<string, any> = {
 export function CodeEditor({ value, language = 'text', readOnly = false, onChange, className }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const themeCompartment = useRef(new Compartment())
+  const dark = useThemeStore((s) => s.resolved === 'dark')
   const [aiTip, setAiTip] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
 
@@ -50,7 +66,7 @@ export function CodeEditor({ value, language = 'text', readOnly = false, onChang
       extensions: [
         basicSetup,
         langExtensions[language] || [],
-        oneDark,
+        themeCompartment.current.of([dark ? oneDark : lightTheme]),
         EditorView.editable.of(!readOnly),
         onChange ? EditorView.updateListener.of((update) => {
           if (update.docChanged) onChange(update.state.doc.toString())
@@ -63,6 +79,12 @@ export function CodeEditor({ value, language = 'text', readOnly = false, onChang
 
     return () => view.destroy()
   }, [language, readOnly])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: themeCompartment.current.reconfigure(dark ? oneDark : lightTheme),
+    })
+  }, [dark])
 
   // Update content when value changes externally
   useEffect(() => {
@@ -83,7 +105,7 @@ export function CodeEditor({ value, language = 'text', readOnly = false, onChang
         <button
           onClick={handleAiExplain}
           disabled={aiLoading}
-          className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-white bg-black/40 hover:bg-black/60 disabled:opacity-40 transition-colors backdrop-blur-sm"
+          className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-ink bg-surface-1/90 border border-line hover:bg-surface-2 disabled:opacity-40 transition-colors backdrop-blur-sm"
         >
           {aiLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
           AI 解释

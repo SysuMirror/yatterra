@@ -27,7 +27,7 @@ ID_RE = re.compile(r"^t_[0-9a-f]{32}$")
 _SCOPES = {"personal", "shared"}
 
 # Migration tooling consumes these exports; runtime_db owns connection config.
-MYSQL_TABLES = ("terminals",)
+MYSQL_TABLES = ("terminals", "terminal_snapshots", "terminal_restore_locks", "terminal_claude_states")
 MYSQL_DDL = ("""CREATE TABLE IF NOT EXISTS rt_terminals (
     id VARCHAR(34) PRIMARY KEY, pod VARCHAR(255) NOT NULL,
     pod_uid TEXT NOT NULL, scope VARCHAR(16) NOT NULL,
@@ -37,9 +37,33 @@ MYSQL_DDL = ("""CREATE TABLE IF NOT EXISTS rt_terminals (
     archived_at DOUBLE NULL, lost INT NOT NULL DEFAULT 0,
     pinned INT NOT NULL DEFAULT 0, locked INT NOT NULL DEFAULT 0,
     writer TEXT NULL, connection_id VARCHAR(255) NULL,
-    lease_until DOUBLE NULL,
+    lease_until DOUBLE NULL, revision INT NOT NULL DEFAULT 1,
+    restore_state VARCHAR(32) NOT NULL DEFAULT 'unknown',
+    restore_reason VARCHAR(64) NULL, restore_error TEXT NULL,
+    restore_started_at DOUBLE NULL, restore_completed_at DOUBLE NULL,
     INDEX idx_terminals_pod (pod, archived_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_terminal_snapshots (
+    terminal_id VARCHAR(34) NOT NULL, source_pod_uid TEXT NOT NULL,
+    captured_at DOUBLE NOT NULL, schema_version INT NOT NULL,
+    payload_ref VARCHAR(255) NOT NULL, payload_size INT NOT NULL,
+    payload_sha256 CHAR(64) NOT NULL, ready INT NOT NULL DEFAULT 0,
+    expires_at DOUBLE NULL,
+    PRIMARY KEY (terminal_id, captured_at),
+    INDEX idx_snapshots_ready (terminal_id, ready, captured_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_terminal_restore_locks (
+    lock_key VARCHAR(255) PRIMARY KEY, owner VARCHAR(64) NOT NULL,
+    lease_until DOUBLE NOT NULL, acquired_at DOUBLE NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+"""CREATE TABLE IF NOT EXISTS rt_terminal_claude_states (
+    terminal_id VARCHAR(34) PRIMARY KEY, source_pod_uid TEXT NOT NULL,
+    session_id VARCHAR(36) NOT NULL, state VARCHAR(32) NOT NULL,
+    last_event VARCHAR(64) NULL, event_at DOUBLE NOT NULL,
+    event_generation VARCHAR(32) NULL,
+    restore_generation VARCHAR(64) NULL, continue_result VARCHAR(16) NULL,
+    captured_at DOUBLE NOT NULL, last_error TEXT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
 
 
 
@@ -57,6 +81,10 @@ class _CursorDB:
 
     def fetchall(self):
         return self._cursor.fetchall()
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
 
 
 class TerminalError(Exception):
@@ -107,13 +135,57 @@ class Registry:
                 created_at REAL NOT NULL, last_attached_at REAL,
                 archived_at REAL, lost INTEGER NOT NULL DEFAULT 0,
                 pinned INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
-                writer TEXT, connection_id TEXT, lease_until REAL)""")
-            # Existing installations gain the same columns without rebuilding metadata.
+                writer TEXT, connection_id TEXT, lease_until REAL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                restore_state TEXT NOT NULL DEFAULT 'unknown',
+                restore_reason TEXT, restore_error TEXT,
+                restore_started_at REAL, restore_completed_at REAL)""")
             columns = {r[1] for r in db.execute("PRAGMA table_info(terminals)")}
-            if "pinned" not in columns:
-                db.execute("ALTER TABLE terminals ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
-            if "locked" not in columns:
-                db.execute("ALTER TABLE terminals ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
+            additions = {
+                "pinned": "INTEGER NOT NULL DEFAULT 0",
+                "locked": "INTEGER NOT NULL DEFAULT 0",
+                "revision": "INTEGER NOT NULL DEFAULT 1",
+                "restore_state": "TEXT NOT NULL DEFAULT 'unknown'",
+                "restore_reason": "TEXT", "restore_error": "TEXT",
+                "restore_started_at": "REAL", "restore_completed_at": "REAL",
+            }
+            for name, ddl in additions.items():
+                if name not in columns:
+                    db.execute("ALTER TABLE terminals ADD COLUMN " + name + " " + ddl)
+            db.execute("""CREATE TABLE IF NOT EXISTS terminal_snapshots (
+                terminal_id TEXT NOT NULL, source_pod_uid TEXT NOT NULL,
+                captured_at REAL NOT NULL, schema_version INTEGER NOT NULL,
+                payload_ref TEXT NOT NULL, payload_size INTEGER NOT NULL,
+                payload_sha256 TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0,
+                expires_at REAL, PRIMARY KEY (terminal_id, captured_at))""")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_ready ON terminal_snapshots(terminal_id,ready,captured_at)")
+            db.execute("""CREATE TABLE IF NOT EXISTS terminal_restore_locks (
+                lock_key TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                lease_until REAL NOT NULL, acquired_at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS terminal_claude_states (
+                terminal_id TEXT PRIMARY KEY, source_pod_uid TEXT NOT NULL,
+                session_id TEXT NOT NULL, state TEXT NOT NULL,
+                last_event TEXT, event_at REAL NOT NULL,
+                event_generation TEXT,
+                restore_generation TEXT, continue_result TEXT,
+                captured_at REAL NOT NULL, last_error TEXT)""")
+
+    def _mysql_migrate(self):
+        """CREATE TABLE IF NOT EXISTS does not upgrade existing installations."""
+        import runtime_db
+        columns = {
+            "revision": "INT NOT NULL DEFAULT 1",
+            "restore_state": "VARCHAR(32) NOT NULL DEFAULT 'unknown'",
+            "restore_reason": "VARCHAR(64) NULL", "restore_error": "TEXT NULL",
+            "restore_started_at": "DOUBLE NULL", "restore_completed_at": "DOUBLE NULL",
+        }
+        with runtime_db.tx("terminal") as (cn, cur):
+            cur.execute("SHOW COLUMNS FROM " + runtime_db.table("terminals"))
+            existing = {row["Field"] if isinstance(row, dict) else row[0] for row in cur.fetchall()}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    cur.execute("ALTER TABLE " + runtime_db.table("terminals") +
+                                " ADD COLUMN " + name + " " + ddl)
 
     @contextmanager
     def connect(self):
@@ -135,7 +207,8 @@ class Registry:
     def _sql(self, sql):
         if self.backend == "mysql":
             import runtime_db
-            sql = sql.replace("terminals", runtime_db.table("terminals"))
+            for logical in MYSQL_TABLES:
+                sql = re.sub(r"\b" + logical + r"\b", runtime_db.table(logical), sql)
             return runtime_db.params(sql)
         return sql
 
@@ -170,6 +243,11 @@ class Registry:
                 and (scope is None or r["scope"] == scope)],
                 key=lambda r: (-bool(r.get("pinned")), -(r.get("created_at") or 0)))
 
+    def active(self):
+        with self.connect() as db:
+            rows = db.execute(self._sql("SELECT * FROM terminals WHERE archived_at IS NULL")).fetchall()
+        return [dict(r) for r in rows]
+
     def update(self, tid, **fields):
         allowed = {"display_name", "scope", "last_attached_at", "archived_at", "lost",
                    "writer", "connection_id", "lease_until", "pinned", "locked"}
@@ -178,6 +256,126 @@ class Registry:
         with self.lock, self.connect() as db:
             db.execute(self._sql("UPDATE terminals SET " + ",".join(k + "=?" for k in fields)
                        + " WHERE id=?"), (*fields.values(), tid))
+
+    def rebind_pod_uid_if(self, tid, expected_uid, new_uid, expected_revision,
+                          state="restored", reason="pod_uid_changed", error=None):
+        """Atomically bind a restored terminal; stale workers cannot overwrite it."""
+        allowed = {"restoring", "restored", "restore_failed", "waiting_pod"}
+        if state not in allowed:
+            raise ValueError("invalid restore state")
+        with self.lock, self._transaction() as db:
+            cur = db.execute(self._sql("""UPDATE terminals SET pod_uid=?,revision=revision+1,
+                restore_state=?,restore_reason=?,restore_error=?,
+                restore_completed_at=?,lost=0 WHERE id=? AND pod_uid=?
+                AND revision=? AND archived_at IS NULL"""),
+                (new_uid, state, reason, error, self.now(), tid, expected_uid, expected_revision))
+            return cur.rowcount == 1
+
+    def set_restore_state_if(self, tid, expected_revision, state, reason=None, error=None):
+        allowed = {"waiting_pod", "restoring", "restored", "restore_failed", "unknown"}
+        if state not in allowed:
+            raise ValueError("invalid restore state")
+        with self.lock, self._transaction() as db:
+            cur = db.execute(self._sql("""UPDATE terminals SET revision=revision+1,
+                restore_state=?,restore_reason=?,restore_error=?,
+                restore_started_at=?,restore_completed_at=? WHERE id=?
+                AND revision=? AND archived_at IS NULL"""),
+                (state, reason, error, self.now() if state == "restoring" else None,
+                 self.now() if state in {"restored", "restore_failed"} else None,
+                 tid, expected_revision))
+            return cur.rowcount == 1
+
+    def acquire_restore_lock(self, key, owner, lease=60):
+        now = self.now()
+        with self.lock, self._transaction() as db:
+            # Expired locks are reclaimable. The conditional insert/update makes
+            # this safe across gunicorn workers and both database backends.
+            db.execute(self._sql("DELETE FROM terminal_restore_locks WHERE lock_key=? AND lease_until<?"),
+                       (key, now))
+            try:
+                db.execute(self._sql("INSERT INTO terminal_restore_locks(lock_key,owner,lease_until,acquired_at) VALUES (?,?,?,?)"),
+                           (key, owner, now + lease, now))
+                return True
+            except Exception as exc:
+                if self.backend == "sqlite" or getattr(exc, "args", [None])[0] == 1062:
+                    return False
+                raise
+
+    def release_restore_lock(self, key, owner):
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("DELETE FROM terminal_restore_locks WHERE lock_key=? AND owner=?"), (key, owner))
+
+    def put_snapshot(self, tid, source_uid, captured_at, payload_ref, size, sha256,
+                     schema_version=1, ttl=None):
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("""INSERT INTO terminal_snapshots
+                (terminal_id,source_pod_uid,captured_at,schema_version,payload_ref,
+                 payload_size,payload_sha256,ready,expires_at) VALUES (?,?,?,?,?,?,?,1,?)"""),
+                (tid, source_uid, captured_at, schema_version, payload_ref, size, sha256,
+                 self.now() + ttl if ttl else None))
+            db.execute(self._sql("""DELETE FROM terminal_snapshots WHERE terminal_id=?
+                AND captured_at NOT IN (SELECT captured_at FROM
+                (SELECT captured_at FROM terminal_snapshots WHERE terminal_id=?
+                 ORDER BY captured_at DESC LIMIT 2) keep)"""), (tid, tid))
+
+    def latest_snapshot(self, tid):
+        with self.connect() as db:
+            row = db.execute(self._sql("""SELECT * FROM terminal_snapshots
+                WHERE terminal_id=? AND ready=1 AND (expires_at IS NULL OR expires_at>?)
+                ORDER BY captured_at DESC LIMIT 1"""), (tid, self.now())).fetchone()
+        return dict(row) if row else None
+
+    def put_claude_state(self, tid, meta):
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("""INSERT INTO terminal_claude_states
+                (terminal_id,source_pod_uid,session_id,state,last_event,event_at,event_generation,captured_at)
+                VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE
+                source_pod_uid=VALUES(source_pod_uid),session_id=VALUES(session_id),
+                state=VALUES(state),last_event=VALUES(last_event),event_at=VALUES(event_at),event_generation=VALUES(event_generation),
+                captured_at=VALUES(captured_at),continue_result=IF(VALUES(source_pod_uid)<>source_pod_uid,NULL,continue_result),restore_generation=IF(VALUES(source_pod_uid)<>source_pod_uid,NULL,restore_generation)
+                WHERE VALUES(event_at)>=event_at""") if self.backend == "mysql" else self._sql("""
+                INSERT INTO terminal_claude_states
+                (terminal_id,source_pod_uid,session_id,state,last_event,event_at,event_generation,captured_at)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(terminal_id) DO UPDATE SET
+                source_pod_uid=excluded.source_pod_uid,session_id=excluded.session_id,
+                state=excluded.state,last_event=excluded.last_event,event_at=excluded.event_at,event_generation=excluded.event_generation,
+                captured_at=excluded.captured_at,continue_result=CASE WHEN excluded.source_pod_uid<>source_pod_uid THEN NULL ELSE continue_result END,restore_generation=CASE WHEN excluded.source_pod_uid<>source_pod_uid THEN NULL ELSE restore_generation END
+                WHERE excluded.event_at>=terminal_claude_states.event_at"""),
+                (tid, meta["pod_uid"], meta["session_id"], meta["state"],
+                 meta.get("last_event"), meta["event_at"], meta.get("generation"), self.now()))
+
+    def get_claude_state(self, tid):
+        with self.connect() as db:
+            row = db.execute(self._sql("SELECT * FROM terminal_claude_states WHERE terminal_id=?"),
+                             (tid,)).fetchone()
+        return dict(row) if row else None
+
+    def claude_states(self):
+        """Every recorded Claude state in one query; the sweeps need a cheap
+        "is this a Claude terminal?" test without a probe per row."""
+        with self.connect() as db:
+            rows = db.execute(self._sql("SELECT * FROM terminal_claude_states")).fetchall()
+        return {dict(r)["terminal_id"]: dict(r) for r in rows}
+
+    def delete_claude_state(self, tid):
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("DELETE FROM terminal_claude_states WHERE terminal_id=?"), (tid,))
+
+    def claim_claude_continue(self, tid, uid, session_id, generation):
+        """Claim once for this session; the caller validates the source UID."""
+        with self.lock, self._transaction() as db:
+            cur = db.execute(self._sql("""UPDATE terminal_claude_states
+                SET continue_result='sending',restore_generation=?
+                WHERE terminal_id=? AND session_id=?
+                AND state IN ('working','starting')
+                AND (continue_result IS NULL OR continue_result='failed')"""),
+                (generation, tid, session_id))
+            return cur.rowcount == 1
+
+    def finish_claude_continue(self, tid, generation, result):
+        with self.lock, self._transaction() as db:
+            db.execute(self._sql("""UPDATE terminal_claude_states SET continue_result=?
+                WHERE terminal_id=? AND restore_generation=?"""), (result, tid, generation))
 
     def claim(self, tid, connection_id, take_over=False, lease=30):
         if not isinstance(connection_id, str) or not ID_RE.fullmatch(tid):
@@ -248,6 +446,12 @@ def public_row(row, installed=False):
     """API projection: never leak socket paths, Pod UID or lease internals."""
     out = {k: row.get(k) for k in ("id", "scope", "owner", "created_at", "state", "lost")}
     out.update(name=row.get("display_name"), tmuxInstalled=installed,
+               restoreState=row.get("restore_state", "unknown"),
+               restoreReason=row.get("restore_reason"),
+               restoreError=row.get("restore_error"),
+               snapshotAt=row.get("snapshot_at"),
+               historyMayBeIncomplete=row.get("restore_state") == "restored",
+               processesPreserved=False,
                pinned=bool(row.get("pinned")), locked=bool(row.get("locked")),
                attached=bool(row.get("writer") and (row.get("lease_until") or 0) > time.time()),
                canWrite=True, canManage=False)
@@ -281,7 +485,12 @@ def terminal_bp(registry, backend):
         scope = request.args.get("scope", "personal")
         if scope not in (*_SCOPES, "all"):
             raise TerminalError("BAD_SCOPE", "scope 无效")
-        cap = backend.capabilities(pod)
+        try:
+            cap = backend.capabilities(pod)
+        except TerminalError as exc:
+            if exc.code != "POD_NOT_RUNNING":
+                raise
+            cap = {"installed": False}
         lease = actor()
         rows = registry.visible(pod, lease, None if scope == "all" else scope)
         descriptions = backend.list_terminals(pod, rows)
@@ -308,6 +517,12 @@ def terminal_bp(registry, backend):
         row = registry.create(pod, uid, scope, actor(), name)
         try:
             backend.create(pod, row)
+            if body.get("claudeRecovery"):
+                import claude_session_state
+                import uuid as _uuid
+                if not claude_session_state.enabled():
+                    raise TerminalError("DISABLED", "Claude 恢复模式未启用", 409)
+                backend.launch_claude(pod, row, "", _uuid.uuid4().hex, uid)
         except Exception:
             # Keep failed creations visible only as an error; no live tmux exists.
             registry.update(row["id"], archived_at=time.time())
@@ -382,6 +597,10 @@ def terminal_bp(registry, backend):
             raise TerminalError("LOCKED", "会话已锁定，请先解锁再结束", 409)
         backend.kill(pod, row)  # kill-session terminates the tmux session and its processes.
         registry.update(tid, archived_at=time.time(), writer=None, connection_id=None, lease_until=None)
+        store = getattr(registry, "snapshot_store", None)
+        if store:
+            store.cleanup_terminal(tid)
+        registry.delete_claude_state(tid)
         audit.record("terminal_kill", detail=f"pod={pod} terminal_id={tid}", actor=actor())
         return jsonify(ok=True)
 

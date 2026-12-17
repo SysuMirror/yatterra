@@ -798,7 +798,7 @@ function TreeRow(props: TreeRowProps) {
         <Icon
           size={isMobile ? 16 : 14}
           className={cn('flex-shrink-0', entry.is_exec ? 'text-warn' : 'text-muted')}
-          style={entry.is_dir ? { color: '#e3b341' } : undefined}
+          style={entry.is_dir ? { color: 'var(--warn-fg)' } : undefined}
         />
         <span className="truncate font-mono text-[13px]">{entry.name}</span>
         {typeof entry.size === 'number' && (

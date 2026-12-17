@@ -1,3 +1,24 @@
+/** Write terminal text, retaining a user-gesture fallback for restricted browsers. */
+export async function writeClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Fall through: some embedded/webview contexts expose the API but deny it.
+    }
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+  document.body.appendChild(area)
+  area.select()
+  const copied = document.execCommand('copy')
+  area.remove()
+  if (!copied) throw new Error('Clipboard write denied')
+}
+
 /** Decode the payload of an OSC 52 clipboard-set sequence. */
 const MAX_CLIPBOARD_BYTES = 1024 * 1024
 
