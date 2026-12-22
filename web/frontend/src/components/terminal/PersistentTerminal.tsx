@@ -154,6 +154,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       let inputDeadline = 0
       let binaryDecoder = new TextDecoder('utf-8')
       const resetBinaryDecoder = () => { binaryDecoder = new TextDecoder('utf-8') }
+      // 手机软键盘兜底(见 term.open 后 textarea input 监听的注释):
+      let taInputTarget: HTMLTextAreaElement | null = null
+      let taInputHandler: ((e: InputEvent) => void) | null = null
+      // 最近 xterm 经 onData 发出的数据(用于判断 input 事件是否已被 xterm 处理)
+      const recentEmit: { text: string; at: number }[] = []
       const registeredListeners: Array<{ event: string; handler: (payload: any) => void }> = []
       let sendAttach: (takeOver?: boolean, resync?: boolean) => void = () => {}
       const flushResize = () => {
@@ -248,6 +253,27 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           const fit = new FitAddon()
           term.loadAddon(fit); term.open(hostRef.current); termRef.current = term
+          // 手机软键盘的坑:数字/空格/标点在部分手机键盘上 keydown 报 Unidentified
+          // (keyCode 229)、keypress 根本不触发,于是 xterm 的 keydown 取不到 key;
+          // 而它唯一的 input 兜底 `_inputEvent` 又被 `_keyDownSeen` 抑制(keydown 与
+          // input 之间往往没有 keyup)→ 这些键全丢(字母走 IME 合成路径所以没事)。
+          // 这里在 xterm 之后给 textarea 再挂一个 input 监听:xterm 处理过的事件会
+          // preventDefault(defaultPrevented=true)或刚经 onData 发过(recentEmit 命中)
+          // → 跳过;被抑制、没人管的插入文本则直接送进终端并清空 textarea。
+          taInputTarget = (term.textarea as HTMLTextAreaElement | null) ?? null
+          if (taInputTarget) {
+            taInputHandler = (ev: InputEvent) => {
+              if (ev.inputType !== 'insertText' || !ev.data || ev.isComposing) return
+              if (ev.defaultPrevented) return
+              const now = performance.now()
+              while (recentEmit.length && now - recentEmit[0]!.at > 200) recentEmit.shift()
+              if (recentEmit.some((r) => r.text.includes(ev.data!) || ev.data!.includes(r.text))) return
+              if (!socket?.connected || term?.options.disableStdin) return
+              sendInputText(ev.data!)
+              if (taInputTarget) taInputTarget.value = ''
+            }
+            taInputTarget.addEventListener('input', taInputHandler)
+          }
           // Own wheel scrolling at the terminal surface. This prevents parent
           // panes from stealing the gesture and works even when a fullscreen
           // application has focus; positive amounts move toward older output.
@@ -588,6 +614,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           })
           if (socket.connected) connectHandler()
           term.onData((data: string) => {
+            recentEmit.push({ text: data, at: performance.now() })
+            if (recentEmit.length > 64) recentEmit.splice(0, recentEmit.length - 64)
             if (!socket?.connected || term?.options.disableStdin) return
             if (inputTimer && deadlineExpired(inputDeadline, performance.now())) flushInput()
             inputBuffer += data
@@ -635,6 +663,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         oscHandler?.dispose()
         observer?.disconnect()
         if (wheelTarget && onWheel) wheelTarget.removeEventListener('wheel', onWheel)
+        if (taInputTarget && taInputHandler) taInputTarget.removeEventListener('input', taInputHandler)
+        taInputHandler = null; taInputTarget = null
         if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
         if (socket) {
           for (const { event, handler } of registeredListeners) socket.off(event, handler)
