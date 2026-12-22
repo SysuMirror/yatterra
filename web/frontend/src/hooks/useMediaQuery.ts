@@ -28,6 +28,12 @@ export function useIsMobile(breakpoint = 768): boolean {
   return useMediaQuery(`(max-width: ${breakpoint - 1}px)`)
 }
 
+/** 真正的触屏设备((pointer: coarse) 主指针)。终端辅助键栏只在触屏上显示:
+ *  窄桌面(把窗口拖窄)没有软键盘,点键栏的空档反而挤占行数,不该出现。 */
+export function useIsTouch(): boolean {
+  return useMediaQuery('(pointer: coarse)')
+}
+
 /** Reactive CSS media query. SSR-safe (defaults false, updates after mount). */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>

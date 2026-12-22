@@ -7,6 +7,7 @@ import { useEditorPrefsStore } from '@/stores/editorPrefs'
 import { cn } from '@/lib/cn'
 import { TerminalWorkspace, type TerminalWorkspaceHandle } from '@/components/terminal/TerminalWorkspace'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
+import { useIsTouch } from '@/hooks/useMediaQuery'
 import type { PanelProps } from '../types'
 
 // Preserve compatibility for callers that imported the old loader here.
@@ -28,6 +29,7 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
   const [vv, setVv] = useState<{ top: number; left: number; width: number; height: number } | null>(null)
   const terminalFontSize = useEditorPrefsStore((s) => s.terminalFontSize)
   const setTerminalFontSize = useEditorPrefsStore((s) => s.setTerminalFontSize)
+  const isTouch = useIsTouch()
   const { data: pod } = useQuery<any>({ queryKey: ['pod', podName], queryFn: () => api.get(`/pods/${podName}`),
     enabled: !!podName, staleTime: 5_000, refetchInterval: 15_000, retry: false })
   const statusKnown = pod !== undefined
@@ -126,7 +128,7 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
         <button aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFullscreen} className={cn('flex items-center justify-center rounded-lg', iconBtn)}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
       </div>
       <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden rounded-xl bg-surface-4">
-        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={mobile} />
+        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={mobile && isTouch} />
       </div>
     </div>
   </div>

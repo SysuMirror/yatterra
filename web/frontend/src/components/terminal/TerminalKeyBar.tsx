@@ -45,11 +45,49 @@ const KEYS: KeyDef[] = [
   { label: '空格', data: ' ', aria: '空格' },
 ]
 
-export function TerminalKeyBar({ onKey, className }: { onKey: (data: string) => void; className?: string }) {
+export function TerminalKeyBar({ onKey, className, disabled = false, onCopy, onPaste }: {
+  onKey: (data: string) => void
+  className?: string
+  /** 只读会话:不渲染任何按键,只给一行「接管后可输入」的提示 */
+  disabled?: boolean
+  /** 「复制」键:打开终端的复制菜单(选区/系统剪贴板交给上层) */
+  onCopy?: () => void
+  /** 「粘贴」键:把系统剪贴板内容送进终端(读剪贴板/错误处理交给上层) */
+  onPaste?: () => void
+}) {
   const [pressed, setPressed] = useState<string | null>(null)
   const fire = (k: KeyDef) => {
     haptic('light')
     onKey(k.data)
+  }
+  // 最左边的两个"动作"键:自身不带字节,只通知上层去操作剪贴板/复制菜单。
+  const actions: Array<{ label: string; aria: string; run?: () => void }> = [
+    { label: '复制', aria: '复制', run: onCopy },
+    { label: '粘贴', aria: '粘贴', run: onPaste },
+  ]
+  if (disabled) {
+    // 只读:输入类按键全部收起(软键盘也会被 disableStdin 拦),但复制仍然可用。
+    return (
+      <div
+        role="toolbar"
+        aria-label="终端辅助键"
+        className={cn('flex items-center gap-1 px-1.5 py-1 shrink-0 border-t bg-surface-2', className)}
+      >
+        <button
+          type="button"
+          aria-label="复制"
+          title="复制"
+          onClick={() => { haptic('light'); onCopy?.() }}
+          className={cn(
+            'flex h-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2',
+            'text-[12px] font-mono select-none transition-colors text-ink-soft bg-ink/5 active:bg-ink/15',
+          )}
+        >
+          复制
+        </button>
+        <span className="text-[12px] text-ink-soft select-none">只读会话 · 点右上「接管」后可输入</span>
+      </div>
+    )
   }
   return (
     <div
@@ -61,6 +99,27 @@ export function TerminalKeyBar({ onKey, className }: { onKey: (data: string) => 
         className,
       )}
     >
+      {actions.map((a) => (
+        <button
+          key={a.aria}
+          type="button"
+          aria-label={a.aria}
+          title={a.aria}
+          onPointerDown={() => setPressed(a.aria)}
+          onPointerUp={() => setPressed(null)}
+          onPointerLeave={() => setPressed(null)}
+          onPointerCancel={() => setPressed(null)}
+          onClick={() => { haptic('light'); a.run?.() }}
+          className={cn(
+            'flex h-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2',
+            'text-[12px] font-mono select-none transition-colors',
+            'text-ink-soft',
+            pressed === a.aria ? 'bg-ink/15' : 'bg-ink/5 active:bg-ink/15',
+          )}
+        >
+          {a.label}
+        </button>
+      ))}
       {KEYS.map((k) => (
         <button
           key={k.aria}

@@ -169,10 +169,10 @@ export function MobileIdeLayout({ podName, onBack, stored, rebuildNonce, onPersi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openSeq])
 
-  // ActionSheet 行:与桌面顶栏图标组同源(files 常驻不列);选中态打 ✓
+  // ActionSheet 行:与桌面顶栏图标组同源(files/editor 手机上常驻,不列);选中态打 ✓
   const sheetItems = useMemo(
     () => PANEL_TOGGLES
-      .filter((p) => p.id !== 'files')
+      .filter((p) => p.id !== 'files' && p.id !== 'editor')
       .map((p) => ({
         key: p.id,
         label: p.label,

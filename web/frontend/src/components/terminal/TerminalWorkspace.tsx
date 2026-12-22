@@ -34,6 +34,8 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const sessions = store.pod === pod ? store.sessions : []
     const active = sessions.find((s) => s.id === store.activeId) || null
     const activeId = active?.id || null
+    // 只读观察者(state 由 applyStatus 写入):键栏收起按键,只留"接管后可输入"提示。
+    const readOnly = active?.state === 'readonly'
     const openIds = store.pod === pod ? store.openIds : []
 
     // Mount/attach a terminal on first visit only; tabs stay alive afterwards.
@@ -73,6 +75,8 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       getFontSize: () => { const id = activeIdRef.current; return (id && termRefs.current.get(id)?.getFontSize()) || 14 },
       setFontSize: (px) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.setFontSize(px) },
       input: (data) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.input(data) },
+      paste: (text) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.paste(text) },
+      openCopyMenu: () => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.openCopyMenu() },
     }), [])
 
     const create = async (scope: 'personal' | 'shared' = 'personal', claudeRecovery = false) => {
@@ -126,6 +130,22 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       const id = activeIdRef.current
       if (id) termRefs.current.get(id)?.input(data)
     }, [])
+    // 「复制」键:打开终端自己的复制菜单(菜单项读取实时选区)。
+    const copyFromTerminal = useCallback(() => {
+      const id = activeIdRef.current
+      if (id) termRefs.current.get(id)?.openCopyMenu?.()
+    }, [])
+    // 「粘贴」键:读系统剪贴板再送进终端。无权限 / 非安全上下文 / 不支持时
+    // readText 会抛异常,给一条 toast 让用户走长按粘贴。
+    const pasteToTerminal = useCallback(async () => {
+      try {
+        const text = await navigator.clipboard.readText()
+        const id = activeIdRef.current
+        if (id) termRefs.current.get(id)?.paste?.(text)
+      } catch {
+        toast({ type: 'error', message: '无法读取剪贴板,请长按输入框粘贴' })
+      }
+    }, [toast])
 
     return <div className={cn('flex h-full min-h-0 flex-col bg-surface-4 text-ink', className)}>
       <QuarantineNotice pod={pod} compact />
@@ -171,7 +191,8 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
           </div> : null}
       </div>
-      {showKeyBar && active && <TerminalKeyBar onKey={inputActive} />}
+      {showKeyBar && active && <TerminalKeyBar onKey={inputActive} disabled={readOnly}
+        onCopy={copyFromTerminal} onPaste={pasteToTerminal} />}
       {footer}
     </div>
   },

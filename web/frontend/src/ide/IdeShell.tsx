@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { ArrowLeft, ChevronDown, FolderOpen, Terminal, ScrollText, Sparkles } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Code2, FolderOpen, Terminal, ScrollText, Sparkles } from 'lucide-react'
 import type { LayoutNode, StoredIdeLayout } from './types'
 import {
   BUILTIN_PRESETS,
@@ -33,10 +33,12 @@ interface IdeShellProps {
   podName: string
 }
 
-/** 顶栏面板开关(顺序 = 出现顺序);editor 常驻,不设开关。
- * 桌面渲染成顶栏图标组;手机(MobileIdeLayout)复用为 "…" ActionSheet 行。 */
+/** 顶栏面板开关(顺序 = 出现顺序);editor 现在也有开关,可关可重开
+ *  (点文件时桌面端 openSeq 兜底补回)。桌面渲染成顶栏图标组;
+ *  手机(MobileIdeLayout)复用为 "…" ActionSheet 行(手机端自行过滤掉 files/editor)。 */
 export const PANEL_TOGGLES = [
   { id: 'files', icon: FolderOpen, label: '文件' },
+  { id: 'editor', icon: Code2, label: '编辑器' },
   { id: 'terminal', icon: Terminal, label: '终端' },
   { id: 'logs', icon: ScrollText, label: '日志' },
   { id: 'ai', icon: Sparkles, label: 'AI 助手' },

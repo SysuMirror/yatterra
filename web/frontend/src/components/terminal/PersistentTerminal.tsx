@@ -7,6 +7,7 @@ import { useThemeStore } from '@/stores/theme'
 import { terminalThemes } from './terminalTheme'
 import { decodeOsc52, writeClipboard } from './terminalClipboard'
 import { parseRestoreEvent, restoreRetryDelay, restoreStateLabel, RETRYABLE_RESTORE_CODES } from './terminalRestore'
+import { ActionSheet } from '@/components/ui/ActionSheet'
 import type { TerminalRestoreState } from './terminalClient'
 import {
   ATTACH_WATCHDOG_MS, STABLE_RESET_MS, attachReconnectDelay, isPermanentTerminalError,
@@ -58,6 +59,10 @@ export interface PersistentTerminalHandle {
   setFontSize: (px: number) => void
   /** 手机辅助键栏等:注入一段按键数据(走 onData → 输入缓冲) */
   input: (data: string) => void
+  /** 粘贴一段文本:xterm 的 paste 自行处理 bracketed paste 与换行归一 */
+  paste: (text: string) => void
+  /** 打开复制菜单(复制选中内容 / 复制全部输出) */
+  openCopyMenu: () => void
 }
 export interface PersistentTerminalProps {
   pod: string
@@ -88,6 +93,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     const [hasSelection, setHasSelection] = useState(false)
     const [clipboardRetry, setClipboardRetry] = useState<string | null>(null)
     const [clipboardMessage, setClipboardMessage] = useState('')
+    // 复制菜单(ActionSheet)开关,由宿主经 ref.openCopyMenu() 打开。
+    const [copyMenuOpen, setCopyMenuOpen] = useState(false)
     const clipboardWritable = useRef(false)
     const callbacks = useRef({ onStatus, onRestoreStatus })
     callbacks.current = { onStatus, onRestoreStatus }
@@ -137,6 +144,16 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           if (!termRef.current?.options.disableStdin) termRef.current?.focus?.()
         } catch { /* 未挂载 */ }
       },
+      // 粘贴文本:xterm 的 paste 会自行处理 bracketed paste 包裹与换行归一,
+      // 这里不自己拼转义序列。注入后把焦点还给终端(若非只读)。
+      paste: (text: string) => {
+        try {
+          termRef.current?.paste?.(text)
+          if (!termRef.current?.options.disableStdin) termRef.current?.focus?.()
+        } catch { /* 未挂载 */ }
+      },
+      // 打开复制菜单:只翻一个 component state,菜单项在渲染期读取实时选区。
+      openCopyMenu: () => setCopyMenuOpen(true),
     }), [fontSize, setFontSize])
 
     useEffect(() => {
@@ -275,10 +292,13 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           taInputTarget = (term.textarea as HTMLTextAreaElement | null) ?? null
           if (taInputTarget) {
             taInputHandler = (ev: InputEvent) => {
+              // 合成过程中的插入(insertCompositionText)交给输入法/合成逻辑处理,不兜底。
+              if (ev.inputType === 'insertCompositionText') return
               if (ev.inputType !== 'insertText' || !ev.data || ev.isComposing) return
               if (ev.defaultPrevented) return
               const now = performance.now()
-              while (recentEmit.length && now - recentEmit[0]!.at > 200) recentEmit.shift()
+              // 去重窗口 80ms:超出窗口的旧 onData 记录不再算作"刚被 xterm 处理过"。
+              while (recentEmit.length && now - recentEmit[0]!.at > 80) recentEmit.shift()
               if (recentEmit.some((r) => r.text.includes(ev.data!) || ev.data!.includes(r.text))) return
               if (!socket?.connected || term?.options.disableStdin) return
               sendInputText(ev.data!)
@@ -385,7 +405,9 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             setRetrying(false)
             setError('')
             setStatus(readOnly ? 'readonly' : 'open')
-            callbacks.current.onStatus('attached', readOnly ? (msg.writer ?? null) : null, terminalId)
+            // 只读观察者如实上报 'readonly'(不是 'attached'),TerminalWorkspace
+            // 才能据此把键栏切成"接管后可输入"的提示态。
+            callbacks.current.onStatus(readOnly ? 'readonly' : 'attached', readOnly ? (msg.writer ?? null) : null, terminalId)
             attachedOnce.current = true
             setReconnecting(false)
             if (stableTimer) clearTimeout(stableTimer)
@@ -753,6 +775,31 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         </button>
       </div>}
       {status === 'closed' && <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-surface-1/90 px-2 py-1 text-xs text-muted">会话已结束</div>}
+      {/* 复制菜单:复用已有的 copyText(内部已处理失败重试提示),不新造剪贴板逻辑。 */}
+      <ActionSheet
+        open={copyMenuOpen}
+        onClose={() => setCopyMenuOpen(false)}
+        title="复制"
+        items={[
+          {
+            key: 'copy-sel',
+            label: '复制选中内容',
+            // 无实时选区时禁用(选区可能已被菜单打开手势清空);点击时回退到最后一次非空选区。
+            disabled: !termRef.current?.getSelection(),
+            onClick: () => void copyText(termRef.current?.getSelection() || lastSelectionRef.current, false),
+          },
+          {
+            key: 'copy-all',
+            label: '复制全部输出',
+            onClick: () => {
+              // 先全选拿到整段输出,复制完再清掉选区,避免污染界面状态。
+              termRef.current?.selectAll()
+              void copyText(termRef.current?.getSelection() || '', false)
+              termRef.current?.clearSelection()
+            },
+          },
+        ]}
+      />
     </div>
   },
 )

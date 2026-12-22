@@ -105,9 +105,9 @@ function IdeTab(props: IDockviewPanelHeaderProps) {
     >
       <span className="ide-tab-dot" style={{ ['--dot' as string]: dot }} />
       <span className="ide-tab-label">{title}</span>
-      {/* editor 常驻(与 IdeShell「editor 常驻,不设开关」一致):没有顶栏开关可重开,
-          所以不给关闭按钮,否则关掉后点文件无处可渲染。 */}
-      {panelId !== 'editor' && !pinned && (
+      {/* editor 现在可关(IdeShell 顶栏有「编辑器」开关可重开);点文件时
+          openSeq effect 会兜底补回并激活,所以关掉也安全。 */}
+      {!pinned && (
         <button
           type="button"
           aria-label={`关闭 ${title}`}
@@ -221,10 +221,15 @@ export function DesktopIdeLayout({ podName, stored, rebuildNonce, onPersist }: D
       // 即 addInstance;顶栏按钮语义 = 开第一个 / 关掉全部)
       if (instances.length > 0) return
       const key = nextPanelKey(api, panelId)
-      const ref = api.activePanel ?? api.panels[0]
-      // files 靠左 / ai 靠右 / terminal·logs 在活动 group 下方
+      // editor 落点:贴在 files 右侧(参考面板取 files,避免开在奇怪位置);
+      // files 不在布局里时退回默认落点(活动 group 下方)
+      const filesPanel = panelId === 'editor'
+        ? api.panels.find((p) => panelType(p.id) === 'files')
+        : undefined
+      const ref = filesPanel ?? api.activePanel ?? api.panels[0]
+      // files 靠左 / ai·editor(贴 files)靠右 / terminal·logs 在活动 group 下方
       const direction: 'left' | 'right' | 'below' =
-        panelId === 'files' ? 'left' : panelId === 'ai' ? 'right' : 'below'
+        panelId === 'files' ? 'left' : panelId === 'ai' || filesPanel ? 'right' : 'below'
       api.addPanel({
         id: key,
         component: panelId,

@@ -1,9 +1,15 @@
 import { create } from 'zustand'
 import { terminalClient, type BusyInfo, type TerminalCapabilities, type TerminalScope, type TerminalSession } from '@/components/terminal/terminalClient'
 
+// 会话对象在服务端返回字段之上,额外记录最近一次 terminal_status 的原始状态
+// (如 "readonly" / "attached"),供 TerminalWorkspace 判断只读等。
+interface TerminalSessionState extends TerminalSession {
+  state?: string
+}
+
 interface TerminalSessionsState {
   pod: string | null
-  sessions: TerminalSession[]
+  sessions: TerminalSessionState[]
   capabilities: TerminalCapabilities | null
   activeId: string | null
   openIds: string[]
@@ -93,7 +99,8 @@ export const useTerminalSessionsStore = create<TerminalSessionsState>((set, get)
   setCapabilities: (capabilities) => set({ capabilities }),
   setBusy: (busy) => set({ busy }),
   applyStatus: (id, state, writer) => set((s) => ({
-    sessions: s.sessions.map((x) => x.id === id ? { ...x, writer, attached: state === 'attached' || state === 'running' } : x),
+    // 'readonly' 也是"已连上(只是没写权限)",attached 不该因此翻 false
+    sessions: s.sessions.map((x) => x.id === id ? { ...x, writer, state, attached: state === 'attached' || state === 'running' || state === 'readonly' } : x),
     busy: state === 'gone' || state === 'lost' ? null : s.busy,
   })),
   applyRestoreStatus: (id, restoreState, snapshotAt, restoreReason) => set((s) => ({

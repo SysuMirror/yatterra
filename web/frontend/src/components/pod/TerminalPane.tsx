@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal as TermIcon, RotateCw, Sparkles, Loader2, Maximize2, Minimize2, Minus, Plus, Rotate3d } from 'lucide-react'
 import { TerminalWorkspace, type TerminalWorkspaceHandle } from '@/components/terminal/TerminalWorkspace'
 import { useEditorPrefsStore } from '@/stores/editorPrefs'
+import { useIsTouch } from '@/hooks/useMediaQuery'
 import { Button } from '@/components/ui/Button'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
@@ -72,6 +73,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
   const [fullscreen, setFullscreen] = useState(false)
   const sidebarCollapsed = useSidebarStore((s) => s.collapsed)
   const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 768px)').matches)
+  const isTouch = useIsTouch()
   const [rotated, setRotated] = useState(false)
   // Geometry of the *visual* viewport (see the effect further down).
   const [vv, setVv] = useState<{ top: number; left: number; width: number; height: number } | null>(null)
@@ -433,7 +435,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
       </div>
       <div ref={containerRef} className={cn('overflow-hidden rounded-xl bg-surface-4',
         fullscreen ? 'absolute inset-0 p-2' : 'p-2 h-[min(480px,70vh)]', rotated && 'min-h-0 flex-1')}>
-        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={!desktop} />
+        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={!desktop && isTouch} />
       </div>
       {/* AI command help bar. Fullscreen: a floating panel opened from the
           header, so it never steals height from the terminal. */}
