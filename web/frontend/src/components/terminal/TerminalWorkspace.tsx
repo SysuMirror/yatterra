@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Loader2, RefreshCw, TerminalSquare, UserRound, Users } from 'lucide-react'
 import { PersistentTerminal, type PersistentTerminalHandle } from './PersistentTerminal'
+import { TerminalKeyBar } from './TerminalKeyBar'
 import { TerminalTabs } from './TerminalTabs'
 import type { TerminalRestoreState } from './terminalClient'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
@@ -13,13 +14,15 @@ export interface TerminalWorkspaceProps {
   pod: string
   className?: string
   headerless?: boolean
+  /** 显示手机辅助键栏(方向键/控制序列/符号),交给当前活动终端 */
+  showKeyBar?: boolean
   footer?: React.ReactNode
 }
 export interface TerminalWorkspaceHandle extends PersistentTerminalHandle {}
 
 /** Shared persistent-terminal UI for IDE and Pod detail hosts. */
 export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWorkspaceProps>(
-  function TerminalWorkspace({ pod, className, headerless = false, footer }, ref) {
+  function TerminalWorkspace({ pod, className, headerless = false, showKeyBar = false, footer }, ref) {
     const store = useTerminalSessionsStore()
     const termRefs = useRef(new Map<string, PersistentTerminalHandle>())
     const activeIdRef = useRef<string | null>(null)
@@ -69,6 +72,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
       fit: () => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.fit() },
       getFontSize: () => { const id = activeIdRef.current; return (id && termRefs.current.get(id)?.getFontSize()) || 14 },
       setFontSize: (px) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.setFontSize(px) },
+      input: (data) => { const id = activeIdRef.current; if (id) termRefs.current.get(id)?.input(data) },
     }), [])
 
     const create = async (scope: 'personal' | 'shared' = 'personal', claudeRecovery = false) => {
@@ -117,6 +121,11 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
     const onRestoreStatus = useCallback((state: TerminalRestoreState, snapshotAt: string | null, reason: string, terminalId: string) => {
       store.applyRestoreStatus(terminalId, state, snapshotAt, reason)
     }, [store.applyRestoreStatus])
+    // 手机辅助键栏 → 当前活动终端的 input()(只读会话在终端内部被拦下)
+    const inputActive = useCallback((data: string) => {
+      const id = activeIdRef.current
+      if (id) termRefs.current.get(id)?.input(data)
+    }, [])
 
     return <div className={cn('flex h-full min-h-0 flex-col bg-surface-4 text-ink', className)}>
       <QuarantineNotice pod={pod} compact />
@@ -162,6 +171,7 @@ export const TerminalWorkspace = forwardRef<TerminalWorkspaceHandle, TerminalWor
             {loadError && <button onClick={() => load(true)} className="flex items-center gap-1 text-xs text-amber-400"><RefreshCw size={12} />{loadError}，点击重试</button>}
           </div> : null}
       </div>
+      {showKeyBar && active && <TerminalKeyBar onKey={inputActive} />}
       {footer}
     </div>
   },

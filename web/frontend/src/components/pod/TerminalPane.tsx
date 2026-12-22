@@ -433,7 +433,7 @@ export function TerminalPane({ podName, running, className }: TerminalPaneProps)
       </div>
       <div ref={containerRef} className={cn('overflow-hidden rounded-xl bg-surface-4',
         fullscreen ? 'absolute inset-0 p-2' : 'p-2 h-[min(480px,70vh)]', rotated && 'min-h-0 flex-1')}>
-        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" />
+        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={!desktop} />
       </div>
       {/* AI command help bar. Fullscreen: a floating panel opened from the
           header, so it never steals height from the terminal. */}

@@ -26,6 +26,7 @@ import { flattenForMobile } from './layout'
 import { PANEL_TOGGLES } from './IdeShell'
 import { openPodPicker } from './PodPicker'
 import { hasPanelType, setPanelToggleHandler, setVisiblePanels, togglePanel, useVisiblePanels } from './panelToggles'
+import { useEditorBusStore } from './editorBus'
 import { ActionSheet } from '@/components/ui/ActionSheet'
 import { useSidebarStore } from '@/stores/sidebar'
 import { haptic } from '@/lib/haptic'
@@ -156,6 +157,17 @@ export function MobileIdeLayout({ podName, onBack, stored, rebuildNonce, onPersi
     setActivePanel(panelId)
     setMounted((prev) => (prev.has(panelId) ? prev : new Set(prev).add(panelId)))
   }
+
+  // files 面板点文件 → 切到编辑器。编辑器按需挂载:若本次会话还没进过它,
+  // EditorPanel 未挂载、收不到 editorBus 的 openSeq,点文件会毫无反应 ——
+  // 这里兜底把它挂上并切过去(首次挂载不触发,免得一进来就被拽走)。
+  const openSeq = useEditorBusStore((s) => s.openSeq[podName] ?? 0)
+  const firstOpen = useRef(true)
+  useEffect(() => {
+    if (firstOpen.current) { firstOpen.current = false; return }
+    switchPanel('editor')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openSeq])
 
   // ActionSheet 行:与桌面顶栏图标组同源(files 常驻不列);选中态打 ✓
   const sheetItems = useMemo(

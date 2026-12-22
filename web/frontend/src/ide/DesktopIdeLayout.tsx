@@ -105,7 +105,9 @@ function IdeTab(props: IDockviewPanelHeaderProps) {
     >
       <span className="ide-tab-dot" style={{ ['--dot' as string]: dot }} />
       <span className="ide-tab-label">{title}</span>
-      {!pinned && (
+      {/* editor 常驻(与 IdeShell「editor 常驻,不设开关」一致):没有顶栏开关可重开,
+          所以不给关闭按钮,否则关掉后点文件无处可渲染。 */}
+      {panelId !== 'editor' && !pinned && (
         <button
           type="button"
           aria-label={`关闭 ${title}`}
@@ -235,6 +237,33 @@ export function DesktopIdeLayout({ podName, stored, rebuildNonce, onPersist }: D
   }, [podName])
   const handleToggleRef = useRef(handleToggle)
   handleToggleRef.current = handleToggle
+
+  // files 面板点文件/openFile → 确保编辑器面板存在并激活。编辑器标签被关掉
+  // (旧快照、或从前可关的版本)时 openFile 仍会发事件,但布局里没有 editor
+  // 面板接收,activate() 空转 —— 这里按需把它补回来,再激活。
+  const openSeq = useEditorBusStore((s) => s.openSeq[podName] ?? 0)
+  const firstOpen = useRef(true)
+  useEffect(() => {
+    // 首次挂载不触发:避免一进 IDE 就把焦点抢到编辑器(快照里可能是别的面板)。
+    // 缺编辑器的情况由用户点文件时补回(下面的 addPanel 分支)。
+    if (firstOpen.current) { firstOpen.current = false; return }
+    const api = apiRef.current
+    if (!api) return
+    const existing = api.panels.find((p) => panelType(p.id) === 'editor')
+    if (existing) { existing.api.setActive(); return }
+    const contract = getPanel('editor')
+    if (!contract) return
+    const ref = api.panels.find((p) => panelType(p.id) === 'ai') ?? api.panels[0]
+    api.addPanel({
+      id: 'editor',
+      component: 'editor',
+      title: panelTitle('editor', contract),
+      params: { podName, panelId: 'editor', panelKey: 'editor' },
+      ...(ref ? { position: { referencePanel: ref.id, direction: 'left' } } : {}),
+    }).api.setActive()
+    setVisiblePanels(api.panels.map((p) => p.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openSeq])
 
   // 挂载期间接管开关总线;卸载交还(手机内核会重新注册)
   useEffect(() => {

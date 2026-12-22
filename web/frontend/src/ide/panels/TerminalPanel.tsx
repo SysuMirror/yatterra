@@ -126,7 +126,7 @@ export function TerminalPanel({ podName, panelKey, surface, maximized, toggleMax
         <button aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFullscreen} className={cn('flex items-center justify-center rounded-lg', iconBtn)}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
       </div>
       <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden rounded-xl bg-surface-4">
-        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" />
+        <TerminalWorkspace ref={workspaceRef} pod={podName} className="h-full" showKeyBar={mobile} />
       </div>
     </div>
   </div>

@@ -56,6 +56,8 @@ export interface PersistentTerminalHandle {
   fit: () => void
   getFontSize: () => number
   setFontSize: (px: number) => void
+  /** 手机辅助键栏等:注入一段按键数据(走 onData → 输入缓冲) */
+  input: (data: string) => void
 }
 export interface PersistentTerminalProps {
   pod: string
@@ -91,6 +93,9 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
     callbacks.current = { onStatus, onRestoreStatus }
     const attachedOnce = useRef(false)
     const takeOverActionRef = useRef<() => void>(() => {})
+    // xterm 的选区可能在点「复制」按钮/被抢焦点时被清空(按钮在 xterm 宿主之外),
+    // 因此记住最后一次非空选区,复制时优先用实时选区、取不到再回退到它。
+    const lastSelectionRef = useRef('')
 
     const copyText = async (text: string, fromApp: boolean) => {
       if (!text) return
@@ -100,14 +105,16 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         setClipboardRetry(null)
         setClipboardMessage('已复制')
       } catch {
-        // Background OSC52 writes can be blocked by browser user-activation
-        // rules. Keep the text so an explicit click can retry reliably.
-        if (fromApp) setClipboardRetry(text)
-        else setClipboardMessage('复制失败，请允许剪贴板权限')
+        // Background OSC52 writes, and some browsers even for a click, are
+        // blocked by user-activation rules. Keep the text so an explicit click
+        // on the retry button (a fresh gesture) can reliably write it.
+        void fromApp
+        setClipboardRetry(text)
+        setClipboardMessage('复制失败，请点「点击复制到浏览器」')
       }
     }
     const copySelection = () => {
-      const text = termRef.current?.getSelection()
+      const text = termRef.current?.getSelection() || lastSelectionRef.current
       if (text) void copyText(text, false)
     }
 
@@ -115,6 +122,9 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       fit: () => fitRef.current(),
       getFontSize: () => fontSize,
       setFontSize: (px) => { setFontSize(px); fitRef.current() },
+      // 手机辅助键栏:把按键喂给 xterm(触发 onData → 现有输入缓冲)。
+      // 只读会话由 onData/flushInput 的 disableStdin 判定拦下,这里不必判断。
+      input: (data: string) => { try { termRef.current?.input?.(data, true) } catch { /* 未挂载 */ } },
     }), [fontSize, setFontSize])
 
     useEffect(() => {
@@ -266,7 +276,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             if (text && clipboardWritable.current) void copyText(text, true)
             return true
           })
-          term.onSelectionChange(() => setHasSelection(Boolean(term.getSelection())))
+          term.onSelectionChange(() => {
+            const sel = term.getSelection()
+            if (sel) lastSelectionRef.current = sel
+            setHasSelection(Boolean(sel))
+          })
           fitRef.current = () => {
             if (disposed || !term) return
             const host = hostRef.current
@@ -591,7 +605,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
               // xterm selections live in its canvas/textarea, not a DOM range,
               // so returning false alone leaves the browser with nothing to copy.
               e.preventDefault()
-              void copyText(term.getSelection(), false)
+              void copyText(term.getSelection() || lastSelectionRef.current, false)
               return false
             }
             if ((e.ctrlKey || e.metaKey) && k === 'v') return false
@@ -667,8 +681,8 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           </button>
         </div>}
         {clipboardMessage && <span className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft">{clipboardMessage}</span>}
-        {hasSelection && <button onClick={copySelection} className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft hover:bg-surface-2 hover:text-ink">复制选中内容</button>}
-        {clipboardRetry && <button onClick={() => void copyText(clipboardRetry, false)} className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400">点击复制到浏览器</button>}
+        {hasSelection && <button onPointerDown={(e) => e.preventDefault()} onClick={copySelection} className="rounded bg-surface-1/90 px-2 py-1 text-[11px] text-ink-soft hover:bg-surface-2 hover:text-ink">复制选中内容</button>}
+        {clipboardRetry && <button onPointerDown={(e) => e.preventDefault()} onClick={() => void copyText(clipboardRetry, false)} className="rounded bg-amber-500 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400">点击复制到浏览器</button>}
       </div>
       {status === 'connecting' && !attachedOnce.current && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-surface-4 text-xs text-ink-soft">
         <Loader2 size={15} className="animate-spin" />正在恢复终端…
