@@ -3,11 +3,13 @@
  *
  * - 每个按键把原始字节交给 onKey(上层喂给 xterm 的 input()),走和软键盘
  *   完全同一条 onData 路径 —— 只读会话照样被拦下。
- * - onPointerDown preventDefault:点键栏不抢 xterm 焦点,软键盘保持弹出、
- *   选区不被清掉(和编辑器的手机键条同一套路)。
+ * - 用 onClick 而不是 pointerdown 触发:键栏比屏幕宽、要横滑,pointerdown
+ *   会让每次横滑都误触发一个键;click 在滑动时不会触发,天然只响应「点按」。
+ *   焦点问题交给 PersistentTerminal.input() 之后重新 focus 终端来解决,
+ *   这样不依赖 preventDefault,横滑也不会被打断。
  * - 触控目标 ≥44px(平台移动端规范)。
  */
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react'
 import { haptic } from '@/lib/haptic'
 import { cn } from '@/lib/cn'
@@ -45,10 +47,6 @@ const KEYS: KeyDef[] = [
 
 export function TerminalKeyBar({ onKey, className }: { onKey: (data: string) => void; className?: string }) {
   const [pressed, setPressed] = useState<string | null>(null)
-  // onPointerDown 里 preventDefault 是为了不抢 xterm 焦点(软键盘/选区保住),
-  // 但它会压掉触摸端随后的兼容 click —— 所以在 pointerdown 就发键,click 只在
-  // 没有紧随的指针事件时兜底(纯键盘激活 / 无障碍)。
-  const lastPointerFire = useRef(0)
   const fire = (k: KeyDef) => {
     haptic('light')
     onKey(k.data)
@@ -69,19 +67,11 @@ export function TerminalKeyBar({ onKey, className }: { onKey: (data: string) => 
           type="button"
           aria-label={k.aria}
           title={k.aria}
-          onPointerDown={(e) => {
-            e.preventDefault()
-            lastPointerFire.current = Date.now()
-            setPressed(k.aria)
-            fire(k)
-          }}
+          onPointerDown={() => setPressed(k.aria)}
           onPointerUp={() => setPressed(null)}
           onPointerLeave={() => setPressed(null)}
           onPointerCancel={() => setPressed(null)}
-          onClick={() => {
-            if (Date.now() - lastPointerFire.current < 600) return
-            fire(k)
-          }}
+          onClick={() => fire(k)}
           className={cn(
             'flex h-11 min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2',
             'text-[12px] font-mono select-none transition-colors',

@@ -117,6 +117,12 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       const text = termRef.current?.getSelection() || lastSelectionRef.current
       if (text) void copyText(text, false)
     }
+    // 「已复制 / 复制失败」提示几秒后自动消失,否则会一直挂在右上角
+    useEffect(() => {
+      if (!clipboardMessage) return
+      const t = window.setTimeout(() => setClipboardMessage(''), 2000)
+      return () => window.clearTimeout(t)
+    }, [clipboardMessage])
 
     useImperativeHandle(ref, () => ({
       fit: () => fitRef.current(),
@@ -124,7 +130,13 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
       setFontSize: (px) => { setFontSize(px); fitRef.current() },
       // 手机辅助键栏:把按键喂给 xterm(触发 onData → 现有输入缓冲)。
       // 只读会话由 onData/flushInput 的 disableStdin 判定拦下,这里不必判断。
-      input: (data: string) => { try { termRef.current?.input?.(data, true) } catch { /* 未挂载 */ } },
+      // 键栏按钮按下会把焦点挪出 xterm(软键盘收起),注入后把焦点还回去。
+      input: (data: string) => {
+        try {
+          termRef.current?.input?.(data, true)
+          if (!termRef.current?.options.disableStdin) termRef.current?.focus?.()
+        } catch { /* 未挂载 */ }
+      },
     }), [fontSize, setFontSize])
 
     useEffect(() => {
