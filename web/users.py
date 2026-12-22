@@ -24,11 +24,13 @@ Displayed role (implicit admin ownership must not be shown):
   pod_display_role(user, pod_dict)  → explicit role, else 管理员(super/admin),
                                        else 负责人 when the pod has no owner
 """
-import json, os, subprocess, hashlib, hmac, secrets, threading, time, uuid, re
+import json, os, subprocess, hashlib, hmac, secrets, threading, time, uuid, re, logging
 from queue import Queue, Empty, Full
 import pymysql
 
 import siteconf
+
+log = logging.getLogger("users")
 
 DB_CONF = siteconf.path("db.conf")
 OLD_USERS_FILE = siteconf.path("users.json")   # pre-migration backup (read-only)
@@ -45,6 +47,30 @@ _MYSQL_RETRY_AFTER = 15.0
 _MYSQL_RETRY_AT = 0.0
 _INIT_LOCK = threading.Lock()
 _INITED = False
+
+
+def _env_seconds(name, default):
+    """Positive integer seconds from env, else default."""
+    try:
+        value = int(os.environ.get(name, "") or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+# Per-statement timeouts. read_timeout is the one that bit us: a 5s cap turned a
+# slow (disk-congested) MySQL read into `(2013, 'Lost connection ... The read
+# operation timed out')`, which failed OAuth logins. Give reads/writes headroom
+# (still far below the 120s gunicorn timeout); all three are env-tunable.
+_MYSQL_CONNECT_TIMEOUT = _env_seconds("YATTERRA_MYSQL_CONNECT_TIMEOUT", 8)
+_MYSQL_READ_TIMEOUT = _env_seconds("YATTERRA_MYSQL_READ_TIMEOUT", 20)
+_MYSQL_WRITE_TIMEOUT = _env_seconds("YATTERRA_MYSQL_WRITE_TIMEOUT", 20)
+
+# Transient connection-level errors that are worth one transparent retry on a
+# fresh connection (server gone away / lost during query / can't connect /
+# commands out of sync). Never retried: data/syntax errors.
+_TRANSIENT_ERRNOS = frozenset({2003, 2006, 2013, 2014, 1927})
+
 
 
 def _mysql_service_name():
@@ -106,19 +132,87 @@ def _db_config():
         "autocommit": True,   # pooled conns must not hold REPEATABLE-READ
         # snapshots from read-only queries, or newly inserted rows (e.g.
         # API tokens) stay invisible on that conn until restart -> 401s.
-        "connect_timeout": 5,
-        "read_timeout": 5,
-        "write_timeout": 5,
+        "connect_timeout": _MYSQL_CONNECT_TIMEOUT,
+        "read_timeout": _MYSQL_READ_TIMEOUT,
+        "write_timeout": _MYSQL_WRITE_TIMEOUT,
     }
 
 
 # --- connection pool ---
 _pool = Queue(maxsize=5)
 
-class _PooledConn:
-    """Context manager: get from pool on enter, return on exit."""
+
+def _is_transient(exc):
+    """True for connection-level errors worth one retry on a fresh connection."""
+    return (isinstance(exc, (pymysql.err.OperationalError, pymysql.err.InterfaceError))
+            and bool(exc.args) and exc.args[0] in _TRANSIENT_ERRNOS)
+
+
+class _RetryCursor:
+    """Cursor proxy that retries a statement once on a transient connection error.
+
+    On such an error it asks the owning connection proxy to reconnect and then
+    re-runs *only that statement* on a fresh cursor.  Every other attribute
+    (fetchone/fetchall/rowcount/...) is delegated to the live cursor, so callers
+    are unaffected.
+    """
+    def __init__(self, owner):
+        self._owner = owner
+        self._cur = None
+
     def __enter__(self):
-        # try reuse
+        self._cur = self._owner._cn.cursor()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._cur is not None:
+                self._cur.close()
+        except Exception:
+            pass
+        return False
+
+    def _retry(self):
+        self._owner._reconnect()
+        self._cur = self._owner._cn.cursor()
+
+    def execute(self, sql, args=None):
+        try:
+            return self._cur.execute(sql) if args is None else self._cur.execute(sql, args)
+        except Exception as e:
+            if not _is_transient(e):
+                raise
+            code = e.args[0] if e.args else ""
+        log.warning("MySQL transient error %s on execute; reconnecting, retrying once", code)
+        self._retry()
+        return self._cur.execute(sql) if args is None else self._cur.execute(sql, args)
+
+    def executemany(self, sql, seq):
+        try:
+            return self._cur.executemany(sql, seq)
+        except Exception as e:
+            if not _is_transient(e):
+                raise
+        log.warning("MySQL transient error on executemany; reconnecting, retrying once")
+        self._retry()
+        return self._cur.executemany(sql, seq)
+
+    def __getattr__(self, name):
+        cur = self.__dict__.get("_cur")
+        if cur is None:
+            raise AttributeError(name)
+        return getattr(cur, name)
+
+
+class _PooledConn:
+    """Pooled-connection context manager.
+
+    Enter borrows a live connection (reconnecting a dead one).  The bound value
+    is this proxy: ``cursor()`` yields a :class:`_RetryCursor`, and every other
+    attribute (commit/rollback/open/ping/...) forwards to the live connection,
+    so a mid-query reconnect stays transparent to callers.
+    """
+    def __enter__(self):
         # Borrow only connections that survive ping(reconnect=True): a
         # TLS conn killed by the server still reports open=True, and reusing
         # it raises "MySQL server has gone away" (500 on every request).
@@ -132,19 +226,39 @@ class _PooledConn:
             try:
                 cn.ping(reconnect=True)
                 self._cn = cn
-                return cn
+                return self
             except Exception:
                 try:
                     cn.close()
                 except Exception:
                     pass
         self._cn = pymysql.connect(**_db_config())
-        return self._cn
+        return self
 
-    def __exit__(self, *exc):
-        cn = self._cn
+    def _reconnect(self):
         try:
-            if cn.open:
+            if self._cn is not None:
+                self._cn.close()
+        except Exception:
+            pass
+        self._cn = pymysql.connect(**_db_config())
+
+    def cursor(self):
+        return _RetryCursor(self)
+
+    def __getattr__(self, name):
+        cn = self.__dict__.get("_cn")
+        if cn is None:
+            raise AttributeError(name)
+        return getattr(cn, name)
+
+    def __exit__(self, exc_type, exc, tb):
+        cn = self._cn
+        if cn is None:
+            return False
+        try:
+            # A connection that just raised may be half-dead — don't pool it.
+            if exc_type is None and cn.open:
                 _pool.put_nowait(cn)
             else:
                 cn.close()
