@@ -64,6 +64,32 @@ _ABS_PATH_RE = re.compile(r"(?<![\w.-])(/(?:[\w.@-]+/)*[\w.@-]+)")
 
 _READ_TOOLS = {"read_file", "grep", "list_dir"}
 
+# --- 只读模式(线程局部):定向排查取证阶段用,阻止 pod 内一切写性质命令 ---
+# 默认关闭,只由 sec_probe_svc 在"取证 lane"的线程内打开;即便组内路径,
+# run 命令里的重定向/删除/改动/安装/杀进程等写动作在该模式下也一律拒绝。
+_RO = threading.local()
+
+_READONLY_WRITE_RE = re.compile(
+    r"""(?ix)
+    (?<![\w&])>{1,2}\s*\S |            # > / >> 重定向(排除 >>? 数字 fd)
+    \btee\b | \brm\b | \bmv\b | \bcp\b | \binstall\b |
+    \bmkdir\b | \btouch\b | \bln\b | \btruncate\b | \bdd\b | \bscp\b |
+    \bchmod\b | \bchown\b | \bchattr\b | \bsed\s+-i | \bpatch\b |
+    \b(?:pip|pip3|npm|yarn|pnpm|apt|apt-get|yum|dnf|apk|gem|cargo|go)\s+install |
+    \bkill(?:all)?\b | \bpkill\b | \bnohup\b |
+    \b(?:systemctl|service)\b | \bcrontab\b | \bsupervisorctl\b
+    """
+)
+
+
+def set_readonly(on):
+    """打开/关闭当前线程的「只读排查」模式。"""
+    _RO.on = bool(on)
+
+
+def readonly():
+    return bool(getattr(_RO, "on", False))
+
 
 def auto_mode():
     """自动裁决档位:off / rules / llm。默认 llm。"""
@@ -117,6 +143,8 @@ def _pod_cmd_segment_decision(seg, tool):
     seg = (seg or "").strip()
     if not seg:
         return "allow", ""
+    if readonly() and _READONLY_WRITE_RE.search(seg):
+        return "deny", "只读排查模式:写性质命令被拒绝"
     if _POD_DENY_CMD_RE.search(seg):
         return "deny", "pod 命令触及全局资源/提权口(sudo/kubectl/systemctl/nvidia-smi/ss 等),默认拒绝"
     # 重定向目标也算路径
