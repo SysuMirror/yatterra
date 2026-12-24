@@ -40,9 +40,17 @@ interface DataTableProps<T> {
   cardMeta?: (row: T) => React.ReactNode
   cardActions?: (row: T) => React.ReactNode
   density?: 'normal' | 'compact'
+  /** 受控排序键。与 onSortChange 一起传入即进入受控模式(父组件负责排序)。 */
+  sortKey?: string | null
+  /** 受控排序方向 */
+  sortDir?: SortDir
+  /** 受控模式下的排序变更回调(表头点击 / 卡片排序控件都会触发) */
+  onSortChange?: (key: string | null, dir: SortDir) => void
+  /** 父组件已排好序：跳过内部排序。受控模式下应为 true,否则会二次排序。 */
+  manualSort?: boolean
 }
 
-type SortDir = 'asc' | 'desc' | null
+export type SortDir = 'asc' | 'desc' | null
 
 const ACTION_KEYS = new Set(['actions', '_actions', 'op', 'action'])
 // container-width breakpoints mirroring tailwind lg/xl (applied to the table container)
@@ -116,14 +124,24 @@ export function DataTable<T>({
   cardMeta,
   cardActions,
   density = 'normal',
+  sortKey: sortKeyProp,
+  sortDir: sortDirProp,
+  onSortChange,
+  manualSort = false,
 }: DataTableProps<T>) {
-  const [sortKey, setSortKey] = useState<string | null>(null)
-  const [sortDir, setSortDir] = useState<SortDir>(null)
+  const [internalKey, setInternalKey] = useState<string | null>(null)
+  const [internalDir, setInternalDir] = useState<SortDir>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const containerWidth = useContainerWidth(containerRef)
   const isMobileViewport = useIsMobile(mobileBreakpoint)
 
+  // 受控模式：父组件拿着排序键(自排 data 并传 manualSort)。否则内部自管。
+  const controlled = onSortChange != null
+  const sortKey = controlled ? (sortKeyProp ?? null) : internalKey
+  const sortDir = controlled ? (sortDirProp ?? null) : internalDir
+
   const sorted = useMemo(() => {
+    if (manualSort) return data
     if (!sortKey || !sortDir) return data
     return [...data].sort((a, b) => {
       const av = (a as any)[sortKey]
@@ -133,15 +151,24 @@ export function DataTable<T>({
       const cmp = typeof av === 'string' ? av.localeCompare(bv) : av - bv
       return sortDir === 'asc' ? cmp : -cmp
     })
-  }, [data, sortKey, sortDir])
+  }, [data, sortKey, sortDir, manualSort])
 
+  /** 统一的排序写入入口(受控/非受控都走这里)。 */
+  const applySort = (key: string | null, dir: SortDir) => {
+    if (controlled) onSortChange?.(key, dir)
+    else {
+      setInternalKey(key)
+      setInternalDir(dir)
+    }
+  }
+
+  // 表头点击循环：升序 → 降序 → 取消(回到默认顺序)
   const handleSort = (key: string) => {
     if (sortKey === key) {
-      setSortDir(sortDir === 'asc' ? 'desc' : sortDir === 'desc' ? null : 'asc')
-      if (sortDir === 'desc') setSortKey(null)
+      const next: SortDir = sortDir === 'asc' ? 'desc' : sortDir === 'desc' ? null : 'asc'
+      applySort(next == null ? null : key, next)
     } else {
-      setSortKey(key)
-      setSortDir('asc')
+      applySort(key, 'asc')
     }
   }
 
@@ -200,7 +227,7 @@ export function DataTable<T>({
                 type="button"
                 aria-label="切换排序方向"
                 className="h-8 w-8 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xs border border-line text-muted hover:text-ink"
-                onClick={() => setSortDir(sortDir === 'asc' ? 'desc' : 'asc')}
+                onClick={() => applySort(sortKey, sortDir === 'asc' ? 'desc' : 'asc')}
               >
                 {sortDir === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               </button>
@@ -211,13 +238,7 @@ export function DataTable<T>({
               className="h-8 rounded-xs border border-line bg-transparent px-2 text-xs min-h-[44px]"
               onChange={(e) => {
                 const k = e.target.value
-                if (!k) {
-                  setSortKey(null)
-                  setSortDir(null)
-                } else {
-                  setSortKey(k)
-                  setSortDir('asc')
-                }
+                applySort(k || null, k ? 'asc' : null)
               }}
             >
               <option value="">默认排序</option>
@@ -319,10 +340,28 @@ export function DataTable<T>({
             {useCols.map((col) => (
               <th
                 key={col.key}
+                aria-sort={
+                  col.sortable && sortKey === col.key && sortDir
+                    ? (sortDir === 'asc' ? 'ascending' : 'descending')
+                    : undefined
+                }
+                tabIndex={col.sortable ? 0 : undefined}
+                title={col.sortable ? '点击排序' : undefined}
+                onClick={col.sortable ? () => handleSort(col.key) : undefined}
+                onKeyDown={
+                  col.sortable
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          handleSort(col.key)
+                        }
+                      }
+                    : undefined
+                }
                 className={cn(
                   'text-left text-xs font-semibold text-muted whitespace-nowrap',
                   cellPad,
-                  col.sortable && 'cursor-pointer select-none hover:text-ink',
+                  col.sortable && 'cursor-pointer select-none hover:text-ink focus:outline-none focus-visible:text-ink focus-visible:ring-2 focus-visible:ring-accent/40',
                 )}
               >
                 <span className="inline-flex items-center gap-1">

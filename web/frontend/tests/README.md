@@ -10,6 +10,8 @@
 
 ## 当前文件
 
+- `fuzzy.test.mjs`
+- `podFilter.test.mjs`
 - `quarantine.test.mjs`
 - `swCachePolicy.test.mjs`
 - `terminalClipboard.test.mjs`

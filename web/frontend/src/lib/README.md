@@ -19,6 +19,7 @@
 - `cn.ts`
 - `fleetMachines.ts`
 - `format.ts`
+- `fuzzy.ts`
 - `gesture.ts`
 - `haptic.ts`
 - `hostCharts.ts`
@@ -26,6 +27,7 @@
 - `network-status.ts`
 - `pagePerms.ts`
 - `podDownload.ts`
+- `podFilter.ts`
 - `podPiles.ts`
 - `push.ts`
 - `pwa-install.ts`

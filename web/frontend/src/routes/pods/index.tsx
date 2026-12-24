@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '@/hooks/useAuth'
 import { useNavigate } from 'react-router'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, LayoutGrid, Rows3, Box, AlertTriangle, Bot, Power, RotateCw, Trash2, Check } from 'lucide-react'
+import { Plus, LayoutGrid, Rows3, Box, AlertTriangle, Bot, Power, RotateCw, Trash2, Check, ArrowUpDown, X } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import PageShell from '@/components/layout/PageShell'
 import SectionHeader from '@/components/layout/SectionHeader'
@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { SkeletonCard } from '@/components/ui/Skeleton'
 import { EmptyState } from '@/components/ui/EmptyState'
-import { DataTable, type Column } from '@/components/ui/DataTable'
+import { DataTable, type Column, type SortDir } from '@/components/ui/DataTable'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -26,8 +26,9 @@ import { api } from '@/api/client'
 import type { PodLimits } from '@/api/pods'
 import { useToastStore } from '@/stores/toast'
 import { useIsDesktop, useMediaQuery } from '@/hooks/useMediaQuery'
-import { formatSpec, podStatusLabel, sizeUnit } from '@/lib/format'
+import { formatSpec, podStatusLabel, sizeUnit, formatEpochDate } from '@/lib/format'
 import { podPiles } from '@/lib/podPiles'
+import { filterSortPods, isPodMine, SORT_OPTIONS } from '@/lib/podFilter'
 import { cn } from '@/lib/cn'
 
 interface Pod {
@@ -53,6 +54,11 @@ interface Pod {
   node_effective?: string
   node_actual?: string
   pinned?: boolean
+  /** 活动标签（管理员按 tag 批量发额度用） */
+  tag?: string | null
+  /** 最后一次代码更改（epoch 秒，podwatch 维护；日志/运行时文件不计） */
+  code_updated_ts?: number | null
+  code_updated_rel?: string | null
 }
 
 type ViewMode = 'table' | 'cards' | 'piles'
@@ -64,14 +70,17 @@ const ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
 }
 
-const statusOrder: Record<string, number> = { Failed: 0, Pending: 1, Running: 2, Stopped: 3, Succeeded: 4 }
-
 /** 列表初始展示条数(纯前端 slice,展开全部后才看全量) */
 const POD_PREVIEW = 30
 
 export default function PodList() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [nodeFilter, setNodeFilter] = useState('')
+  const [typeFilter, setTypeFilter] = useState('')
+  const [roleFilter, setRoleFilter] = useState('')  // '' | mine | owner | member
+  const [sortKey, setSortKey] = useState<string | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [podsExpanded, setPodsExpanded] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Pod | null>(null)
@@ -88,25 +97,17 @@ export default function PodList() {
   const [view, setView] = useState<ViewMode>(isDesktop ? 'table' : 'cards')
 
   const { data, isLoading } = useQuery<{ pods: Pod[]; total: number }>({
-    queryKey: ['pods', { search, status: statusFilter }],
+    // 搜索/筛选全在客户端做（支持模糊与多条件），故查询键不含它们 —— 换条件不重新拉取
+    queryKey: ['pods'],
     queryFn: () => {
-      const params = new URLSearchParams()
-      if (search) params.set('search', search)
-      if (statusFilter) params.set('status', statusFilter)
-      // fetch the whole list: the summary strip and 「我的」 count must cover
-      // every pod, not just the first page (admins see all pods)
-      params.set('per_page', '200')
-      return api.get(`/pods?${params}`)
+      // fetch the whole list: 摘要条、筛选与模糊搜索都要覆盖全量,而非只有第一页
+      return api.get(`/pods?per_page=500`)
     },
     staleTime: 5_000,
-    // 搜索/筛选换 key 时保留旧 data,否则 isLoading 翻 true 会把 SearchBar
-    // 一起卸载,每敲一个字就丢焦点
     placeholderData: keepPreviousData,
   })
 
-  const pods = (data?.pods ?? []).slice().sort((a, b) =>
-    (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) || a.name.localeCompare(b.name),
-  )
+  const rawPods = data?.pods ?? []
 
   // 实跑读数（cgroup v2 实际占用,非预约规格）—— 与 /infra 概览共用端点,失败静默
   const { hasPerm } = useAuth()
@@ -121,9 +122,25 @@ export default function PodList() {
   )
   // 「我的」 = pods this user really participates in.  Admins see every pod but
   // their implicit ownership isn't a membership, so it must not be counted.
-  const isMine = (p: Pod) =>
-    p.my_role_for_display === 'owner' || p.my_role_for_display === 'member'
-  const visiblePods = pods
+  const isMine = isPodMine
+
+  // 筛选下拉的可选项从 pod 集合动态推导（只列出实际存在的节点/类型）
+  const nodeChoices = Array.from(
+    new Set(rawPods.map((p) => p.node_effective ?? p.node).filter(Boolean) as string[]),
+  ).sort()
+  const hasGpu = rawPods.some((p) => (p.gpus?.length ?? 0) > 0)
+
+  // 筛选(状态/节点/类型/角色) + 模糊搜索 + 排序,全部在客户端完成 —— 输入即时响应,无网络往返
+  const visiblePods = filterSortPods(rawPods, {
+    search, status: statusFilter, node: nodeFilter, type: typeFilter, role: roleFilter, sortKey, sortDir,
+  })
+
+  const filtersActive =
+    !!search || !!statusFilter || !!nodeFilter || !!typeFilter || !!roleFilter || !!sortKey
+  const clearFilters = () => {
+    setSearch(''); setStatusFilter(''); setNodeFilter(''); setTypeFilter(''); setRoleFilter('')
+    setSortKey(null); setSortDir(null)
+  }
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['pods'] })
 
@@ -157,6 +174,7 @@ export default function PodList() {
       title: '状态',
       width: '90px',
       minWidth: 90,
+      sortable: true,
       priority: 'primary',
       mobileLabel: null,
       render: (p) => <Badge variant={
@@ -181,8 +199,26 @@ export default function PodList() {
       title: '节点',
       width: '80px',
       minWidth: 80,
+      sortable: true,
       priority: 'primary',
       render: (p) => <NodeTag node={p.node_effective ?? p.node} actual={p.node_actual} pinned={p.pinned} />,
+    },
+    {
+      key: 'code_updated_ts',
+      title: '代码更新',
+      width: '110px',
+      minWidth: 110,
+      sortable: true,
+      hideBelow: 'xl',
+      priority: 'secondary',
+      render: (p) => (
+        <span
+          className="text-xs text-muted tnum"
+          title={p.code_updated_rel ? `最近变更：${p.code_updated_rel}` : undefined}
+        >
+          {formatEpochDate(p.code_updated_ts)}
+        </span>
+      ),
     },
 
     ...(showSpec ? [{
@@ -190,6 +226,7 @@ export default function PodList() {
       title: '规格',
       width: 'minmax(100px, 1.2fr)',
       minWidth: 110,
+      sortable: true,
       priority: 'primary' as const,
       render: (p: Pod) => {
         const live = liveByGroup.get(p.name)
@@ -210,6 +247,7 @@ export default function PodList() {
       title: '负责人',
       width: 'minmax(80px, 1fr)',
       minWidth: 120,
+      sortable: true,
       hideBelow: 'xl' as const,
       priority: 'secondary' as const,
       render: (p: Pod) => (
@@ -284,7 +322,7 @@ export default function PodList() {
                   <ViewBtn active={view === 'piles'} onClick={() => setView('piles')} label="按状态" icon={<Box size={14} />} />
                 </div>
               )}
-              <PageAiAssistant page="pod" context={pods.length > 0 ? `Pod 总数: ${pods.length}\n${pods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
+              <PageAiAssistant page="pod" context={rawPods.length > 0 ? `Pod 总数: ${rawPods.length}\n${rawPods.slice(0, 30).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus.join(',')} 类型:${p.type}`).join('\n')}` : '暂无 Pod'} />
               <Button data-onboarding-target="pods-create" onClick={() => setCreateOpen(true)}>
                 <Plus size={16} /> 创建 Pod
               </Button>
@@ -298,14 +336,21 @@ export default function PodList() {
               <FilterBar
                 onboardingTarget="pods-stats"
                 stats={[
-                  { label: '运行', value: pods.filter(p => p.status === 'Running').length },
-                  { label: '已停止', value: pods.filter(p => p.status === 'Stopped').length },
-                  { label: '失败', value: pods.filter(p => p.status === 'Failed').length },
-                  { label: '我的', value: pods.filter(isMine).length },
+                  { label: '运行', value: rawPods.filter(p => p.status === 'Running').length },
+                  { label: '已停止', value: rawPods.filter(p => p.status === 'Stopped').length },
+                  { label: '失败', value: rawPods.filter(p => p.status === 'Failed').length },
+                  { label: '我的', value: rawPods.filter(isMine).length },
+                  ...(filtersActive ? [{ label: '筛选出', value: visiblePods.length }] : []),
                 ]}
               >
-                <div data-onboarding-target="pods-filters" className="flex min-w-0 flex-wrap items-center gap-3">
-                  <SearchBar onboardingTarget="pods-search" value={search} onChange={setSearch} placeholder="搜索 Pod 名称..." className="flex-1 min-w-0 max-w-xs" />
+                <div data-onboarding-target="pods-filters" className="flex min-w-0 flex-wrap items-center gap-2">
+                  <SearchBar
+                    onboardingTarget="pods-search"
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="搜索名称 / 节点 / 负责人（支持模糊）"
+                    className="flex-1 min-w-0 max-w-xs"
+                  />
                   <Select
                     onboardingTarget="pods-status"
                     value={statusFilter}
@@ -317,14 +362,74 @@ export default function PodList() {
                       { value: 'Pending', label: '等待中' },
                       { value: 'Failed', label: '失败' },
                     ]}
-                    className="w-[140px]"
+                    className="w-[124px]"
                   />
+                  <Select
+                    value={roleFilter}
+                    onChange={setRoleFilter}
+                    options={[
+                      { value: '', label: '全部角色' },
+                      { value: 'mine', label: '我参与的' },
+                      { value: 'owner', label: '我是负责人' },
+                      { value: 'member', label: '我是成员' },
+                    ]}
+                    className="w-[124px]"
+                  />
+                  {nodeChoices.length > 1 && (
+                    <Select
+                      value={nodeFilter}
+                      onChange={setNodeFilter}
+                      options={[{ value: '', label: '全部节点' }, ...nodeChoices.map((n) => ({ value: n, label: n }))]}
+                      className="w-[124px]"
+                    />
+                  )}
+                  {hasGpu && (
+                    <Select
+                      value={typeFilter}
+                      onChange={setTypeFilter}
+                      options={[
+                        { value: '', label: '全部类型' },
+                        { value: 'cpu', label: 'CPU' },
+                        { value: 'gpu', label: 'GPU' },
+                      ]}
+                      className="w-[112px]"
+                    />
+                  )}
+                  <div className="flex items-center gap-1">
+                    <Select
+                      onboardingTarget="pods-sort"
+                      value={sortKey ?? ''}
+                      onChange={(v) => { setSortKey(v || null); setSortDir(v ? 'asc' : null) }}
+                      options={SORT_OPTIONS}
+                      className="w-[124px]"
+                    />
+                    {sortKey && (
+                      <button
+                        type="button"
+                        title={sortDir === 'asc' ? '升序（点击切换降序）' : '降序（点击切换升序）'}
+                        aria-label="切换排序方向"
+                        onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                        className="h-9 w-9 flex-shrink-0 inline-flex items-center justify-center rounded-xs border border-line text-muted hover:text-ink hover:bg-surface-2 transition-colors"
+                      >
+                        <ArrowUpDown size={14} className={cn(sortDir === 'desc' && 'rotate-180')} />
+                      </button>
+                    )}
+                  </div>
+                  {filtersActive && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="h-9 px-2.5 inline-flex items-center gap-1 rounded-xs border border-line text-xs text-muted hover:text-ink hover:bg-surface-2 transition-colors"
+                    >
+                      <X size={13} /> 清空
+                    </button>
+                  )}
                 </div>
               </FilterBar>
             )}
 
             {/* AI diagnostic hint for failed pods — 只在未筛出失败列表时提示，避免与筛选结果重复 */}
-            {!isLoading && statusFilter !== 'Failed' && pods.some(p => p.status === 'Failed') && (
+            {!isLoading && statusFilter !== 'Failed' && rawPods.some(p => p.status === 'Failed') && (
               <div data-onboarding-target="pods-failed-hint" className="flex items-center gap-2 px-4 py-2.5 rounded-md border border-line bg-surface-2 text-sm">
                 <Bot size={15} className="text-muted" />
                 <span className="text-ink-2">有 Pod 失败，</span>
@@ -338,12 +443,12 @@ export default function PodList() {
             )}
 
             {/* AI Insight */}
-            {!isLoading && pods.length > 0 && (
+            {!isLoading && rawPods.length > 0 && (
               <div data-onboarding-target="pods-insight">
               <AiInsightPanel
                 page="pod"
                 title="Pod 集群洞察"
-                context={`Pod 总数: ${pods.length}, 运行 ${pods.filter(p => p.status === 'Running').length}, 停止 ${pods.filter(p => p.status === 'Stopped').length}, 失败 ${pods.filter(p => p.status === 'Failed').length}\n${pods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
+                context={`Pod 总数: ${rawPods.length}, 运行 ${rawPods.filter(p => p.status === 'Running').length}, 停止 ${rawPods.filter(p => p.status === 'Stopped').length}, 失败 ${rawPods.filter(p => p.status === 'Failed').length}\n${rawPods.slice(0, 25).map(p => `  ${p.name} [${p.status}] CPU:${p.cpu} Mem:${sizeUnit(p.mem)?.n ?? p.mem}${sizeUnit(p.mem)?.unit ?? ''} GPU:${p.gpus?.join(',')} 类型:${p.type} 负责人:${p.owners?.join(',') ?? '?'}`).join('\n')}`}
               />
               </div>
             )}
@@ -357,7 +462,7 @@ export default function PodList() {
               <EmptyState
                 icon={<Plus size={24} />}
                 title="暂无 Pod"
-                description={search || statusFilter ? '没有匹配的环境，试试调整筛选条件' : '创建一个 Pod 开始开发'}
+                description={filtersActive ? '没有匹配的环境，试试调整筛选条件' : '创建一个 Pod 开始开发'}
                 action={<Button onClick={() => setCreateOpen(true)}><Plus size={16} /> 创建 Pod</Button>}
               />
             ) : view === 'piles' ? (
@@ -381,6 +486,11 @@ export default function PodList() {
                             <span className="mt-1 block text-xs text-muted">
                               {pod.pinned ? '📍' : '💨'} {pod.node_actual ?? pod.node_effective ?? pod.node ?? ''}
                             </span>
+                            {pod.code_updated_ts ? (
+                              <span className="mt-0.5 block text-[11px] text-muted tnum" title={pod.code_updated_rel ? `最近变更：${pod.code_updated_rel}` : undefined}>
+                                代码更新 {formatEpochDate(pod.code_updated_ts)}
+                              </span>
+                            ) : null}
                           </button>
                         ))}
                       </div>
@@ -389,12 +499,16 @@ export default function PodList() {
                 })}
               </div>
             ) : view === 'table' ? (
-              <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="glass-card p-4">
+              <div data-onboarding-state={rawPods.length > 0 ? 'pods-created' : undefined} className="glass-card p-4">
                 <DataTable
                   columns={columns}
                   data={podsExpanded ? visiblePods : visiblePods.slice(0, POD_PREVIEW)}
                   keyFn={(p) => p.name}
                   onRowClick={(p) => navigate(`/pods/${p.name}`)}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSortChange={(k, d) => { setSortKey(k); setSortDir(d) }}
+                  manualSort
                 />
                 {visiblePods.length > POD_PREVIEW && !podsExpanded && (
                   <div className="mt-3 flex justify-center">
@@ -407,7 +521,7 @@ export default function PodList() {
             ) : (
               /* auto-fill + minmax: cards wrap to a new column instead of being
                  crushed — never narrower than 260px, never stretched past 1fr */
-              <div data-onboarding-state={pods.length > 0 ? 'pods-created' : undefined} className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+              <div data-onboarding-state={rawPods.length > 0 ? 'pods-created' : undefined} className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
                 {visiblePods.map((pod) => (
                   <PodCard
                     key={pod.name}
@@ -423,6 +537,7 @@ export default function PodList() {
                     node={pod.node_effective ?? pod.node}
                     actualNode={pod.node_actual}
                     pinned={pod.pinned}
+                    updatedTs={pod.code_updated_ts}
                     reason={pod.reason}
                     onClick={() => navigate(`/pods/${pod.name}`)}
                     onStart={() => act(pod, 'start', '启动中')}
