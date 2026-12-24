@@ -3,25 +3,13 @@ import { Sparkles, Loader2 } from 'lucide-react'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { cn } from '@/lib/cn'
+import { loadScript } from '@/lib/loadScript'
 
 declare global {
   interface Window { echarts?: any }
 }
 
 const SCRIPTS = ['/static/vendor/echarts.min.js', '/static/vendor/echarts-gl.min.js']
-
-function loadScript(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const done = document.querySelector(`script[data-src="${src}"]`)
-    if (done) return resolve()
-    const s = document.createElement('script')
-    s.src = src
-    s.dataset.src = src
-    s.onload = () => resolve()
-    s.onerror = () => reject(new Error(`加载失败: ${src}`))
-    document.head.appendChild(s)
-  })
-}
 
 let _echartsReady: Promise<any> | null = null
 

@@ -8,25 +8,18 @@ import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { cn } from '@/lib/cn'
 import { useSidebarStore } from '@/stores/sidebar'
+import { loadScriptGlobal } from '@/lib/loadScript'
 
 declare global {
   interface Window { io?: any }
 }
 
+const SOCKET_IO_SRC = '/static/vendor/socket.io.min.js'
+
 /** Load the vendored socket.io client (served by Flask at /static/vendor). */
 export function preloadSocketIO(): Promise<any> {
   if (window.io) return Promise.resolve(window.io)
-  if ((preloadSocketIO as any)._p) return (preloadSocketIO as any)._p
-  const p = new Promise<any>((resolve, reject) => {
-    const s = document.createElement('script')
-    s.src = '/static/vendor/socket.io.min.js'
-    s.onload = () => (window.io ? resolve(window.io) : reject(new Error('socket.io 加载失败')))
-    s.onerror = () => reject(new Error('socket.io 加载失败'))
-    document.head.appendChild(s)
-  })
-  ;(preloadSocketIO as any)._p = p
-  // One retry on transient failure, then forget the failed promise.
-  return p.catch((e) => { delete (preloadSocketIO as any)._p; throw e })
+  return loadScriptGlobal<any>(SOCKET_IO_SRC, 'io')
 }
 
 const FONT_MIN = 8

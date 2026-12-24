@@ -83,7 +83,25 @@ def load_config(repo, explicit=None):
     if not cfg.get("root"):
         raise RuntimeError("deploy config missing required 'root'")
     cfg["_path"] = str(path)
+    if not cfg.get("web_dir"):
+        # The running services resolve their code dir from YATTERRA_WEB_DIR in
+        # the EnvironmentFile; make install render units that match it, so the
+        # unit and the runtime never disagree about where code lives.
+        cfg["web_dir"] = (os.environ.get("YATTERRA_WEB_DIR")
+                          or _env_file_value(cfg, "YATTERRA_WEB_DIR"))
     return cfg
+
+
+def _env_file_value(cfg, key):
+    env_file = cfg.get("env_file") or (str(cfg["root"]).rstrip("/") + "/.env")
+    try:
+        for line in Path(env_file).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return None
 
 
 def _as_str(value, default):
@@ -120,8 +138,15 @@ def render_context(cfg):
     if not probes:
         probes = "web=http://%s/health" % router_listen
 
+    web_dir = _as_str(cfg.get("web_dir"), root + "/web").rstrip("/")
     values = {
         "ROOT": root,
+        "WEB_DIR": web_dir,
+        "CODE_DIR": os.path.dirname(web_dir),
+        # scripts live next to web/ in the same checkout (CODE/scripts when the
+        # deploy dir is split out, ROOT/scripts otherwise)
+        "SCRIPTS_DIR": _as_str(cfg.get("scripts_dir"),
+                               os.path.dirname(web_dir) + "/scripts"),
         "PYTHON": _as_str(cfg.get("python"), "/usr/bin/python3"),
         "GUNICORN": _as_str(cfg.get("gunicorn"), "/usr/local/bin/gunicorn"),
         "NGINX": _as_str(cfg.get("nginx"), "/usr/sbin/nginx"),
@@ -363,6 +388,16 @@ def activate(repo, unit_dir, cfg):
             run(["systemctl", "enable", unit])
             run(["systemctl", "start", unit])
         run(["systemctl", "enable", "--now", "yatterra-state-backup.timer"])
+        # Auto-deploy is on by default where the units are configured: the
+        # watcher gives event-driven deploys (~15s), the timer reconciles.
+        if (unit_dir / "yatterra-autoupdate.timer").is_file():
+            run(["systemctl", "enable", "--now", "yatterra-autoupdate.timer"])
+        if (unit_dir / "yatterra-autowatch.service").is_file():
+            run(["systemctl", "enable", "--now", "yatterra-autowatch.service"])
+        # Self-heals CODE<->ROOT symlinks for git-ignored state/assets so a new
+        # dependency can't silently 404 the running app.
+        if (unit_dir / "yatterra-state-assets-audit.timer").is_file():
+            run(["systemctl", "enable", "--now", "yatterra-state-assets-audit.timer"])
         listen = render_context(cfg)["ROUTER_LISTEN"]
         wait_health(_health_url(listen, "/healthz"))
     except Exception as exc:
@@ -389,6 +424,22 @@ def rollback(repo, unit_dir, cfg):
     print("rolled back to yatterra-web (legacy)")
 
 
+def reload_role(cfg):
+    """Gated USR2 hot reload of the api role.
+
+    ``systemctl reload`` runs the unit's ExecReload (scripts/reload_role.py),
+    which proves the new generation ready before retiring the old one — so a
+    healthy code update costs no dropped requests. Guarded by a router health
+    check so a caller (e.g. the self-update driver) fails fast on a bad reload.
+    """
+    if os.geteuid() != 0:
+        raise RuntimeError("reload must run as root")
+    run(["systemctl", "reload", "yatterra-api"])
+    listen = render_context(cfg)["ROUTER_LISTEN"]
+    wait_health(_health_url(listen, "/healthz"))
+    print("reloaded yatterra-api")
+
+
 def status():
     for unit in (*ROLE_UNITS, LEGACY_UNIT, "yatterra-state-backup.timer"):
         p = run(["systemctl", "is-active", unit], check=False)
@@ -398,7 +449,7 @@ def status():
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", nargs="?",
-                    choices=("install", "activate", "rollback", "status"))
+                    choices=("install", "activate", "rollback", "reload", "status"))
     ap.add_argument("--repo", default=os.environ.get("YATTERRA_ROOT") or str(Path(__file__).resolve().parents[1]))
     ap.add_argument("--unit-dir", default="/etc/systemd/system")
     ap.add_argument("--config")
@@ -424,6 +475,8 @@ def main(argv=None):
             activate(repo, unit_dir, cfg)
         elif args.command == "rollback":
             rollback(repo, unit_dir, cfg)
+        elif args.command == "reload":
+            reload_role(cfg)
     except (RuntimeError, OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1

@@ -1,0 +1,11 @@
+[Unit]
+Description=YatTerra deploy-state audit (git-ignored CODE<->ROOT symlink drift; self-heals)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@WEB_DIR@
+Environment=PYTHONUNBUFFERED=1
+Environment=YATTERRA_ROOT=@ROOT@
+Environment=YATTERRA_CODE_DIR=@CODE_DIR@
+EnvironmentFile=-@ENV_FILE@
+ExecStart=@PYTHON@ @SCRIPTS_DIR@/deploy_state_assets.py --heal --check
