@@ -149,7 +149,8 @@ def init_db():
         if "read_at" not in cols:
             db.execute("ALTER TABLE alert_event ADD COLUMN read_at REAL")
         if "recipients" not in cols:
-            # NULL = 广播(所有人可见); 迁移前的旧行保持 NULL, 维持"人人可见"语义
+            # NULL 仅对 kind='broadcast' 视为全体可见; 迁移前的非广播旧行由
+            # backfill_legacy_recipients() 回填收件人, 不再对所有人可见。
             db.execute("ALTER TABLE alert_event ADD COLUMN recipients TEXT")
 
 
@@ -197,8 +198,9 @@ _KIND_LABELS = {
 def _recipients_json(recipients):
     """把收件人集合编码进 alert_event.recipients。
 
-    None 表示广播(所有人可见);其余存去重排序后的 JSON 数组,空集合存 '[]'
-    (解析失败/无人的告警不该退化成"人人可见")。
+    None 存 NULL(仅 kind='broadcast' 的广播行会因此全员可见; 遗留非广播行
+    需由 backfill_legacy_recipients 回填); 其余存去重排序后的 JSON 数组,
+    空集合存 '[]'(解析失败/无人的告警不该退化成"人人可见")。
     """
     if recipients is None:
         return None
@@ -210,7 +212,10 @@ def _recipients_json(recipients):
 
 
 def _event_recipients(row):
-    """解出某行的收件人集合;None 代表广播(全体可见)。"""
+    """解出某行的收件人集合;None 代表 NULL/空占位标记(是否公开看 kind)。
+
+    JSON 空数组 '[]' 解出空集合(对任何人不可见), 与 None 不同。
+    """
     try:
         raw = row["recipients"]
     except (KeyError, IndexError):
@@ -224,11 +229,23 @@ def _event_recipients(row):
     return {str(v) for v in vals} if isinstance(vals, list) else None
 
 
+def _row_kind(row):
+    try:
+        return str(row["kind"] or "")
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
 def _visible_to(row, username):
-    """用户是否有权在通知中心看到该事件: 广播/旧行人人可见, 否则看是否在收件人内。"""
+    """用户是否有权在通知中心看到该事件。
+
+    仅显式广播(kind='broadcast' 且 recipients 为 NULL/空标记)对全体可见;
+    recipients 为 NULL 的遗留非广播行不再人人可见(待 backfill 回填);
+    '[]' 空收件人列表对任何人不可见。
+    """
     recips = _event_recipients(row)
     if recips is None:
-        return True
+        return _row_kind(row) == "broadcast"
     return bool(username) and str(username) in recips
 
 
@@ -274,10 +291,11 @@ def _read_keys(db, username):
 def list_events(username, limit=20, offset=0, unread_only=False, kind=None):
     """读取当前用户可见的通知中心事件。
 
-    可见性 = 该行 recipients 为空(广播/旧行)或命中当前用户; 已读状态来自
-    每人一份的 alert_read(遗留全局 read_at 仍视为已读)。kind 精确过滤,
-    unread 为当前用户全部可见未读数(不受 kind 影响, 供角标使用)。
-    返回 (events, total, unread)。
+    可见性 = 显式广播(kind='broadcast' 且 recipients 未设置)或命中当前用户;
+    NULL 的遗留非广播行需先经 backfill_legacy_recipients 回填; 空列表 '[]'
+    对任何人不可见。已读状态来自每人一份的 alert_read(遗留全局 read_at 仍视
+    为已读)。kind 精确过滤, unread 为当前用户全部可见未读数(不受 kind 影响,
+    供角标使用)。返回 (events, total, unread)。
     """
     init_db()
     limit = max(1, min(int(limit or 20), 100))
@@ -377,6 +395,130 @@ def _recipients(group):
     return result
 
 
+# 旧版(recipients IS NULL)单人定向通知的 kind: group_name 存的是用户名
+_PERSONAL_ALERT_KINDS = frozenset({"agent-done", "quota-warn"})
+
+
+def backfill_legacy_recipients():
+    """回填旧版 recipients IS NULL 的非广播 alert_event 收件人。
+
+    旧版没有 recipients 列, 迁移后这些行保持 NULL; 严格可见性下 NULL 只对
+    kind='broadcast' 公开, 因此其余遗留行要按来源回填:
+      1) group_name 命中现有 Pod 组 -> 该组当前成员(每组只解析一次);
+         成员为空时写 '[]'(明确无人可见, 保持非 NULL, 不再被重复回填);
+      2) 单人通知(agent-done/quota-warn)且 group_name 是现有用户 -> 该用户;
+      3) 其余(平台级告警等) -> admin/super 用户。
+    显式广播行(kind='broadcast')保持 NULL 不动。逐行容错: 单行失败只记日志
+    并保留 NULL 以便重试, 不影响其他行。兼容 SQLite/MySQL(_db() 方言适配)。
+    返回计数摘要 dict, 不因单行异常中断。
+    """
+    summary = {"scanned": 0, "updated": 0, "groups": 0, "personal": 0,
+               "admins": 0, "empty": 0, "errors": 0}
+    init_db()
+    try:
+        with _db() as db:
+            rows = db.execute(
+                "SELECT event_key, kind, group_name FROM alert_event "
+                "WHERE recipients IS NULL AND kind <> 'broadcast'").fetchall()
+    except Exception:
+        log.exception("legacy alert recipients scan failed")
+        summary["errors"] += 1
+        return summary
+    summary["scanned"] = len(rows)
+    if not rows:
+        return summary
+
+    try:
+        state = groups.load_state() or {}
+        pod_groups = set((state.get("groups") or {}).keys())
+    except Exception:
+        log.exception("legacy alert recipients: cannot load pod groups")
+        summary["errors"] += 1
+        return summary
+
+    group_cache = {}
+    user_cache = {}
+    admin_cache = {"loaded": False, "users": None}
+
+    def _group_recipients(group):
+        if group not in group_cache:
+            vals = _recipients(group) or ()
+            group_cache[group] = {str(u) for u in vals if u}
+        return group_cache[group]
+
+    def _existing_user(name):
+        if name not in user_cache:
+            import users
+            user_cache[name] = users.get_user(name) is not None
+        return user_cache[name]
+
+    def _admin_recipients():
+        if not admin_cache["loaded"]:
+            try:
+                import users
+                admin_cache["users"] = {
+                    str(u["username"]) for u in users.list_users()
+                    if u.get("username")
+                    and (u.get("role") or "") in ("super", "admin")
+                }
+            finally:
+                admin_cache["loaded"] = True
+        if admin_cache["users"] is None:
+            raise RuntimeError("admin recipients unavailable")
+        return admin_cache["users"]
+
+    updates = []
+    for row in rows:
+        key = "?"
+        try:
+            key = str(row["event_key"])
+            kind = str(row["kind"] or "")
+            group = str(row["group_name"] or "")
+            if group in pod_groups:
+                recips = _group_recipients(group)
+                stored = _recipients_json(recips)
+                source = "groups" if recips else "empty"
+            elif kind in _PERSONAL_ALERT_KINDS and group and _existing_user(group):
+                stored = _recipients_json({group})
+                source = "personal"
+            else:
+                stored = _recipients_json(_admin_recipients())
+                source = "admins"
+            if stored is None:
+                # 兜底: 绝不把"解析不到收件人"写回 NULL(否则仍像未回填)
+                stored, source = "[]", "empty"
+            updates.append((key, stored, source))
+        except Exception:
+            summary["errors"] += 1
+            log.exception("legacy alert recipients resolve failed for event %s", key)
+
+    succeeded = []
+    failed_writes = 0
+    if updates:
+        try:
+            with _db() as db:
+                for key, stored, source in updates:
+                    try:
+                        cur = db.execute(
+                            "UPDATE alert_event SET recipients=? "
+                            "WHERE event_key=? AND recipients IS NULL",
+                            (stored, key))
+                        if cur.rowcount == 1:
+                            succeeded.append((key, source))
+                    except Exception:
+                        failed_writes += 1
+                        log.exception("legacy alert recipients write failed for %s", key)
+        except Exception:
+            log.exception("legacy alert recipients write transaction failed")
+            succeeded = []
+            failed_writes = len(updates)
+    summary["updated"] = len(succeeded)
+    summary["errors"] += failed_writes
+    for _, source in succeeded:
+        summary[source] += 1
+    return summary
+
+
 def _safe_text(value, limit=1200):
     text = " ".join(str(value or "").split())
     # Never pass likely credentials/tokens to the model or notification.
@@ -435,7 +577,8 @@ def _send(group, title, body, url, kind, event_key, extra=None, recipients=None)
 
 
 def _claim_alert(event_key, kind, group, payload, recipients=None):
-    """at-most-once 认领并留痕。recipients 为收件人集合(None=广播/全量).
+    """at-most-once 认领并留痕。recipients 为收件人集合; None 仅配 kind='broadcast'
+    表示全体广播(非广播行传 None 会在通知中心对普通用户隐藏, 传空集合存 '[]')。
 
     存下的收件人决定该事件在通知中心对谁可见, 必须与 _send 的发送目标一致。
     """

@@ -56,7 +56,7 @@ def main():
     assert not pwa_alerts._claim_alert("smoke-event", "event", "smoke", payload, [])
     assert not [e for e in pwa_alerts.list_events("smoke-reader")[0]
                 if e["event_key"] == "smoke-event"]
-    assert pwa_alerts._claim_alert("smoke-broadcast", "event", "smoke", payload, None)
+    assert pwa_alerts._claim_alert("smoke-broadcast", "broadcast", "smoke", payload, None)
     assert any(e["event_key"] == "smoke-broadcast"
                for e in pwa_alerts.list_events("smoke-reader")[0])
 

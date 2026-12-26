@@ -1,7 +1,7 @@
 import os, tempfile, unittest
 from contextlib import contextmanager
 from unittest.mock import patch
-import re, sqlite3, sys
+import json, re, sqlite3, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pwa_alerts
@@ -40,7 +40,7 @@ class Alerts(unittest.TestCase):
   self.assertTrue(pwa_alerts._claim_alert(key, kind, group, {'title': key}, recipients))
 
  def test_events_are_scoped_to_recipients(self):
-  # pod 事件只对成员可见; 广播(recipients=None/NULL)人人可见
+  # pod 事件只对成员可见; 显式广播(recipients=None/NULL 且 kind=broadcast)人人可见
   self._claim('pod-down:g:1', 'pod-down', 'g', ['alice','bob'])
   self._claim('broadcast:1', 'broadcast', '*', None)
   keys_alice = {e['event_key'] for e in pwa_alerts.list_events('alice')[0]}
@@ -89,6 +89,118 @@ class Alerts(unittest.TestCase):
   self.assertEqual([e['event_key'] for e in evs], ['pod-down:g:5'])
   self.assertEqual(total, 1)      # kind 过滤后的可见条数
   self.assertEqual(unread, 2)     # 未读角标不看 kind
+
+ def test_legacy_null_rows_hidden_except_explicit_broadcast(self):
+  # 旧版 recipients NULL 的非广播行不再人人可见
+  self._claim('legacy:pod:null', 'pod-down', 'g', None)
+  self._claim('legacy:billing:null', 'billing-low', 'g', None)
+  # 显式广播仍全员可见
+  self._claim('broadcast:legacy', 'broadcast', '*', None)
+  # 空收件人列表 "[]" 对任何人不可见(含广播 kind)
+  self._claim('empty:pod', 'pod-down', 'g', [])
+  self._claim('empty:broadcast', 'broadcast', '*', [])
+  keys_alice = {e['event_key'] for e in pwa_alerts.list_events('alice')[0]}
+  keys_carol = {e['event_key'] for e in pwa_alerts.list_events('carol')[0]}
+  self.assertEqual(keys_alice, {'broadcast:legacy'})
+  self.assertEqual(keys_carol, {'broadcast:legacy'})
+  # 直接校验标记语义: NULL/空字符串仅广播可见, '[]' 谁都不可见
+  self.assertFalse(pwa_alerts._visible_to(
+      {'kind': 'pod-down', 'recipients': None}, 'alice'))
+  self.assertFalse(pwa_alerts._visible_to(
+      {'kind': 'pod-down', 'recipients': ''}, 'alice'))
+  self.assertTrue(pwa_alerts._visible_to(
+      {'kind': 'broadcast', 'recipients': None}, 'alice'))
+  self.assertTrue(pwa_alerts._visible_to(
+      {'kind': 'broadcast', 'recipients': ''}, 'carol'))
+  self.assertFalse(pwa_alerts._visible_to(
+      {'kind': 'pod-down', 'recipients': '[]'}, 'alice'))
+  self.assertFalse(pwa_alerts._visible_to(
+      {'kind': 'broadcast', 'recipients': '[]'}, 'alice'))
+
+ def test_backfill_legacy_recipients_group_user_admins(self):
+  # 先以 recipients=None 写入旧版行(模拟迁移前遗留数据)
+  for key, kind, group in (
+      ('legacy:pod:1', 'pod-down', 'g'),
+      ('legacy:pod:2', 'pod-recovery', 'g'),
+      ('legacy:agent:1', 'agent-done', 'alice'),
+      ('legacy:quota:1', 'quota-warn', 'bob'),
+      ('legacy:agent-missing:1', 'agent-done', 'deleted-user'),
+      ('legacy:cert:1', 'cert-expiry', 'platform'),
+      ('legacy:empty:1', 'pod-down', 'emptygrp'),
+      ('legacy:broadcast:1', 'broadcast', '*'),
+  ):
+   self._claim(key, kind, group, None)
+  calls = []
+  def fake_recipients(group):
+   calls.append(group)
+   return {'alice', 'bob'} if group == 'g' else set()
+  users = [
+      {'username': 'alice', 'role': 'user'},
+      {'username': 'bob', 'role': 'user'},
+      {'username': 'admin1', 'role': 'admin'},
+      {'username': 'super1', 'role': 'super'},
+      {'username': 'carol', 'role': 'user'},
+  ]
+  def fake_get_user(name):
+   return next((u for u in users if u['username'] == name), None)
+  with patch.object(pwa_alerts.groups, 'load_state',
+                    return_value={'groups': {'g': {}, 'emptygrp': {}}}), \
+       patch.object(pwa_alerts, '_recipients', side_effect=fake_recipients), \
+       patch('users.list_users', return_value=users), \
+       patch('users.get_user', side_effect=fake_get_user):
+   res = pwa_alerts.backfill_legacy_recipients()
+   res2 = pwa_alerts.backfill_legacy_recipients()
+  self.assertEqual(res, {'scanned': 7, 'updated': 7, 'groups': 2,
+                         'personal': 2, 'admins': 2, 'empty': 1, 'errors': 0})
+  self.assertEqual(res2['scanned'], 0); self.assertEqual(res2['updated'], 0)
+  self.assertEqual(sorted(calls), ['emptygrp', 'g'])  # 同组多行只解析一次
+  with pwa_alerts._db() as db:
+   rows = {r['event_key']: r['recipients'] for r in db.execute(
+       'SELECT event_key, recipients FROM alert_event').fetchall()}
+  self.assertEqual(json.loads(rows['legacy:pod:1']), ['alice', 'bob'])
+  self.assertEqual(json.loads(rows['legacy:pod:2']), ['alice', 'bob'])
+  self.assertEqual(json.loads(rows['legacy:agent:1']), ['alice'])
+  self.assertEqual(json.loads(rows['legacy:quota:1']), ['bob'])
+  self.assertEqual(json.loads(rows['legacy:cert:1']), ['admin1', 'super1'])
+  self.assertEqual(json.loads(rows['legacy:agent-missing:1']),
+                   ['admin1', 'super1'])
+  self.assertEqual(rows['legacy:empty:1'], '[]')       # 空集合存 '[]' 非 NULL
+  self.assertIsNone(rows['legacy:broadcast:1'])        # 显式广播保持 NULL
+  def keys(user):
+   return {e['event_key'] for e in pwa_alerts.list_events(user)[0]}
+  self.assertEqual(keys('alice'), {'legacy:pod:1', 'legacy:pod:2',
+                                   'legacy:agent:1', 'legacy:broadcast:1'})
+  self.assertEqual(keys('bob'), {'legacy:pod:1', 'legacy:pod:2',
+                                 'legacy:quota:1', 'legacy:broadcast:1'})
+  self.assertEqual(keys('admin1'), {'legacy:cert:1', 'legacy:agent-missing:1',
+                                    'legacy:broadcast:1'})
+  self.assertEqual(keys('super1'), {'legacy:cert:1', 'legacy:agent-missing:1',
+                                    'legacy:broadcast:1'})
+  self.assertEqual(keys('carol'), {'legacy:broadcast:1'})
+
+ def test_backfill_legacy_recipients_continues_on_row_failure(self):
+  self._claim('legacy:bad-user:1', 'agent-done', 'ghost', None)
+  self._claim('legacy:good-cert:1', 'cert-expiry', 'platform', None)
+  self._claim('legacy:good-pod:1', 'pod-down', 'g', None)
+  def flaky_get_user(name):
+   if name == 'ghost':
+    raise RuntimeError('users backend unavailable')
+   return {'username': name, 'role': 'user'}
+  with patch.object(pwa_alerts.groups, 'load_state',
+                    return_value={'groups': {'g': {}}}), \
+       patch.object(pwa_alerts, '_recipients', return_value={'alice'}), \
+       patch('users.list_users',
+             return_value=[{'username': 'admin1', 'role': 'admin'}]), \
+       patch('users.get_user', side_effect=flaky_get_user):
+   res = pwa_alerts.backfill_legacy_recipients()
+  self.assertEqual(res, {'scanned': 3, 'updated': 2, 'groups': 1,
+                         'personal': 0, 'admins': 1, 'empty': 0, 'errors': 1})
+  with pwa_alerts._db() as db:
+   rows = {r['event_key']: r['recipients'] for r in db.execute(
+       'SELECT event_key, recipients FROM alert_event').fetchall()}
+  self.assertIsNone(rows['legacy:bad-user:1'])  # 失败行保持 NULL 可重试
+  self.assertEqual(json.loads(rows['legacy:good-pod:1']), ['alice'])
+  self.assertEqual(json.loads(rows['legacy:good-cert:1']), ['admin1'])
 class _DictCursor:
  """Execute emitted MySQL against SQLite after reversing the dialect adapter."""
  def __init__(self, cn): self.cur=cn.cursor(); self.rowcount=0
