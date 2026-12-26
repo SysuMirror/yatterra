@@ -44,6 +44,25 @@ def extract_json(text):
             return json.loads(cand)
         except Exception:
             continue
+    # 兜底：模型偶尔在合法 JSON 后多输出 ]}/说明文字；用 raw_decode 容忍尾部杂项。
+    # 若正文本身就以 {/[ 开头却没解析成功，多半是被截断的 JSON——此时绝不能
+    # 继续往里面扫嵌套对象（会把某个子对象误当成结果），直接判失败。
+    dec = json.JSONDecoder()
+    lead = t.lstrip()
+    if lead[:1] in ("{", "["):
+        try:
+            obj, _ = dec.raw_decode(lead)
+            return obj
+        except Exception:
+            return None
+    for i, ch in enumerate(t):
+        if ch not in "{[":
+            continue
+        try:
+            obj, _ = dec.raw_decode(t[i:])
+            return obj
+        except Exception:
+            continue
     return None
 
 

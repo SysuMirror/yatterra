@@ -179,7 +179,7 @@ def _backoff(attempt):
 
 def _post_stream(messages, system, model, base_url, api_key, max_tokens,
                  tools=None, on_usage=None, _caller=None, _user=None,
-                 _provider_id=None):
+                 _provider_id=None, enable_thinking=True):
     url = base_url.rstrip("/") + "/chat/completions"
     # 推理模型(enable_thinking=True)要求所有 assistant 消息含 reasoning_content,
     # 而历史消息存的时候没有保留该字段。遍历补齐避免 vLLM 400 校验拒。
@@ -197,7 +197,7 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
         "stream_options": {"include_usage": True},
         # qwen3.8-flash-next 是推理模型：思考阶段输出在 delta.reasoning，最终
         # 答案在 delta.content。开思考保质量，reasoning 由上层流给前端单独显示。
-        "chat_template_kwargs": {"enable_thinking": True},
+        "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},
     }
     if tools:
         payload["tools"] = tools
@@ -345,7 +345,7 @@ def _post_stream(messages, system, model, base_url, api_key, max_tokens,
 
 
 def stream_chat(messages, system="", max_tokens=16384, on_usage=None,
-                caller=None, user=None):
+                caller=None, user=None, enable_thinking=True):
     """Yield (kind, text) chunks where kind is "reasoning" or "content".
 
     Raises LLMError. If on_usage is given, it is called with the usage dict
@@ -360,6 +360,7 @@ def stream_chat(messages, system="", max_tokens=16384, on_usage=None,
             messages, system, model, prov["base_url"], prov["api_key"],
             max_tokens, on_usage=on_usage,
             _caller=caller, _user=user, _provider_id=prov.get("provider_id"),
+            enable_thinking=enable_thinking,
         )
 
     # Semaphore is held once for the whole (possibly multi-provider) attempt.
@@ -367,10 +368,12 @@ def stream_chat(messages, system="", max_tokens=16384, on_usage=None,
         yield from _stream_with_fallback(_factory, _attempts(conf))
 
 
-def chat(messages, system="", max_tokens=16384, caller=None, user=None):
+def chat(messages, system="", max_tokens=16384, caller=None, user=None,
+         enable_thinking=True):
     """Non-streaming convenience: return full assistant text (content only)."""
     parts = []
-    for kind, piece in stream_chat(messages, system, max_tokens, caller=caller, user=user):
+    for kind, piece in stream_chat(messages, system, max_tokens, caller=caller,
+                                   user=user, enable_thinking=enable_thinking):
         if kind == "content":
             parts.append(piece)
     return "".join(parts)
