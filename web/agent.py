@@ -341,14 +341,76 @@ _SAFE_CMD_ALLOWLIST = [
 _SAFE_CMD_RE = [re.compile(r, re.I) for r in _SAFE_CMD_ALLOWLIST]
 
 # 即使首命令在白名单, 命中这些也绝不放行(等价于"非单条只读命令"或敏感目标)。
-# 1) shell 元字符 → 可能是命令链/管道/重定向/子shell/替换, 单条只读假设失效。
-_SAFE_CMD_METACHAR_RE = re.compile(r"[;&|`$(){}<>\\\n\r\x00]")
-# 2) 敏感路径/凭据目标 → 即便是 cat/grep/ls 也只读不了它。
-_SAFE_CMD_SENSITIVE_RE = re.compile(
-    r"(?:\.env\b|\.ssh\b|authorized_keys|id_rsa|id_ed25519|\.pem\b|\.key\b|"
-    r"k3s\.yaml|/etc/rancher|/etc/shadow|/etc/gshadow|/etc/sudoers|"
-    r"\bdb\.conf\b|\bllm\.conf\b|\b\.netrc\b|/root/\.)",
-    re.I)
+# 1) shell 元字符/通配符/展开 → 可能是命令链/管道/重定向/子shell/替换/glob,
+#    单条只读假设失效。`* ? [ ] ~` 也拦住 `cat /opt/yatterra/.*` 这类通配读取。
+_SAFE_CMD_METACHAR_RE = re.compile(r"[;&|`$(){}<>\\\n\r\x00*?\[\]~]")
+
+# 2) 敏感平台配置/凭据目标(ARTEX findings #409/#412/#418/#420/#429/#415)。
+#    这些文件含 SSH/JWT/DB/MinIO/审批/部署/集群凭据;任何 shell 命令触及即硬拒绝,
+#    host read_file/grep/list_dir 也共用同一份名单。
+_SENSITIVE_PLATFORM_NAMES = (
+    "remote_hosts.json", "groups.json", "db_creds.json", "minio_keys.json",
+    "minio.conf", "db.conf", "llm.conf", "llm_providers.json", "agent.conf",
+    "proxy_mappings.json", "secret.key", "credential_identity.key",
+    "credential_exposure", ".runtime-fleet", ".runtime-fleet.env",
+    "approvals.json", "deploys.json",
+    "k3s.yaml", "k3s-serving", "client-admin", "client-ca", "server-ca",
+    "service.key", "ipsec.psk", "authorized_keys", "id_ed25519", "id_rsa",
+    "backup-identity", "cd_keys", "known_hosts", ".netrc",
+    # Store/log/state files that contain secrets or exfiltrated secret copies.
+    "agent_history.json", "agent_sessions.json", "agent_memory.json",
+    "audit.log", "llm_usage.json", "users.db", "users.json", "yatterra.db",
+    "credential_exposure.db", "kafka.conf", "kafka_creds.json",
+    "clickhouse.conf", "mcp_servers.json", "pay.json",
+)
+_SENSITIVE_PATH_FRAGMENTS = (
+    "/etc/shadow", "/etc/sudoers", "/etc/gshadow", "/etc/rancher",
+    "/.ssh", ".ssh/", "/root/",
+)
+_SENSITIVE_STATIC_ENTRIES = tuple(dict.fromkeys(
+    _SENSITIVE_PLATFORM_NAMES + _SENSITIVE_PATH_FRAGMENTS +
+    (".env", ".pem", ".key", ".ssh")
+))
+_SENSITIVE_NAME_PATTERNS = tuple(
+    [re.escape(n) for n in _SENSITIVE_STATIC_ENTRIES]
+    + [r"(?<![\w])/root(?:/|\b)"]
+)
+_SAFE_CMD_SENSITIVE_RE = re.compile("|".join(_SENSITIVE_NAME_PATTERNS), re.I)
+_SENSITIVE_CMD_CACHE = {}
+
+
+def _sensitive_cmd_patterns():
+    """敏感目标 + 平台根目录通配的硬拒绝正则(根路径跟随 siteconf 动态)。"""
+    roots = list(_platform_roots())
+    for extra in ("/opt/yatterra", "/mnt/sdb/groups", "/root", "/etc/rancher"):
+        if extra not in roots:
+            roots.append(extra)
+    key = tuple(roots)
+    cached = _SENSITIVE_CMD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pats = [re.compile(p, re.I) for p in _SENSITIVE_NAME_PATTERNS]
+    for root in roots:
+        esc = re.escape(root.rstrip("/"))
+        if not esc or esc == "/":
+            continue
+        pats.append(re.compile(esc + r"/\.\*", re.I))
+        pats.append(re.compile(esc + r"/\*", re.I))
+        pats.append(re.compile(esc + r"/\S*[*?\[\]~]", re.I))
+    compiled = tuple(pats)
+    _SENSITIVE_CMD_CACHE[key] = compiled
+    return compiled
+
+
+def sensitive_cmd(cmd):
+    """shell 命令是否触及敏感平台配置/凭据名或平台根目录 glob/通配。"""
+    c = (cmd or "").strip()
+    if not c:
+        return False
+    for rx in _sensitive_cmd_patterns():
+        if rx.search(c):
+            return True
+    return False
 
 
 def _ops_safe(cmd):
@@ -356,12 +418,12 @@ def _ops_safe(cmd):
     c = (cmd or "").strip()
     if not c:
         return False
-    # 先排除已知危险(黑名单), 再要求"单条 + 白名单"
+    # 先排除已知危险(黑名单)/敏感目标, 再要求"单条 + 白名单"
     if _ops_denied(c):
         return False
     if _SAFE_CMD_METACHAR_RE.search(c):
         return False
-    if _SAFE_CMD_SENSITIVE_RE.search(c):
+    if _SAFE_CMD_SENSITIVE_RE.search(c) or sensitive_cmd(c):
         return False
     for rx in _SAFE_CMD_RE:
         if rx.match(c):
@@ -372,11 +434,11 @@ def _ops_safe(cmd):
 def host_cmd_decision(cmd):
     """宿主 root 命令面的三态判定(唯一策略源, 供 agent/ai_service/approvals 复用)。
 
-    - "deny"    : 命中黑名单 → 直接拒绝, 不执行。
+    - "deny"    : 命中黑名单或敏感平台目标/通配 → 直接拒绝, 不执行/不进审批/LLM。
     - "allow"   : 命中只读白名单(单条、无元字符、非敏感目标)→ 直接放行。
     - "confirm" : 其余一切 → **默认拒绝**, 需人工审批后执行。
     """
-    if _ops_denied(cmd):
+    if _ops_denied(cmd) or sensitive_cmd(cmd):
         return "deny"
     if _ops_safe(cmd):
         return "allow"
@@ -395,7 +457,7 @@ def _host_cmd_floor(cmd, where):
     if d == "allow":
         return None
     if d == "deny":
-        return f"【被安全策略拒绝:{where}命令命中危险操作黑名单。换一种只读/安全的方式。】"
+        return f"【被安全策略拒绝:{where}命令命中危险操作黑名单或敏感目标。换一种只读/安全的方式。】"
     return (f"【安全限制:{where}命令不在只读白名单, 且审批闸未接管"
             f"(可能 YATTERRA_APPROVAL_MODE=off)。已 fail-closed 拒绝, 未执行。】")
 
@@ -453,7 +515,7 @@ def _trunc(s, cap=OUT_MAX):
 
 def _run_host(cmd, timeout=30, out_max=OUT_MAX):
     """Run a command on the platform host as root."""
-    if _ops_denied(cmd):
+    if _ops_denied(cmd) or sensitive_cmd(cmd):
         return False, "【被安全策略拒绝:该命令在 ops 模式下禁用。换一种只读/安全的方式。】"
     try:
         p = subprocess.run(
@@ -654,6 +716,9 @@ D=lambda i: base64.b64decode(A[i]).decode('utf-8','ignore') if len(A)>i and A[i]
 pat=D(2); root=D(3) or '.'; glob=D(4)
 try: mx=int(D(5) or 200)
 except ValueError: mx=200
+hostskip=D(6) if len(A)>6 else ''
+if hostskip=='': hostskip='1'
+SENS=__SENSITIVE_GREP_SKIP__
 try:
     rx=re.compile(pat)
 except re.error as e:
@@ -667,6 +732,11 @@ for dp,dirs,files in os.walk(root):
     for fn in files:
         if glob and not fnmatch.fnmatch(fn,glob): continue
         fp=os.path.join(dp,fn)
+        if hostskip=='1':
+            try: rp=os.path.realpath(fp)
+            except OSError: rp=fp
+            low=fp.lower()+' | '+rp.lower()
+            if any(s in low for s in SENS): continue
         try:
             with open(fp,'r',encoding='utf-8',errors='ignore') as f:
                 for i,line in enumerate(f,1):
@@ -677,7 +747,7 @@ for dp,dirs,files in os.walk(root):
                         if n>=mx: sys.exit(0)
         except OSError: pass
 if n==0: print('【无匹配】')
-"""
+""".replace("__SENSITIVE_GREP_SKIP__", repr(_SENSITIVE_STATIC_ENTRIES))
 
 _LISTDIR_PY = """
 import base64,sys,os
@@ -748,10 +818,8 @@ def _runner_for(runner, pod, timeout):
 
 # read_file 永不返回的路径(即使 admin)——与 ai_service._read_file_deny_entries 对齐。
 # 对 os.path.realpath(path) 做子串匹配(realpath 解析符号链接,可穿透 /tmp 软链)。
-_HOST_READ_DENY_STATIC = (
-    "k3s.yaml", "db.conf", "/etc/shadow", "/etc/rancher/", "id_rsa",
-    "id_ed25519", ".ssh/", ".pem", ".key", "authorized_keys",
-)
+# 与 _SENSITIVE_STATIC_ENTRIES / _GREP_PY 共用同一份敏感平台配置/凭据名单。
+_HOST_READ_DENY_STATIC = _SENSITIVE_STATIC_ENTRIES
 
 
 def _host_read_deny_entries():
@@ -768,6 +836,32 @@ def _host_read_deny_entries():
 _HOST_READ_DENY = _host_read_deny_entries()
 
 
+def _sensitive_read_path(path_low):
+    """规范化后的路径是否触及敏感配置/凭据名或敏感目录。"""
+    low = (path_low or "").lower()
+    probe = low if low.endswith("/") else low + "/"
+    for entry in _host_read_deny_entries():
+        if entry in low or entry in probe:
+            return True
+    return False
+
+
+def _host_read_path_denied(path, default="."):
+    """宿主 read_file/grep/list_dir 敏感路径护栏(normpath+realpath)。
+
+    仅用于宿主机 runner;pod runner 的组内文件访问不受此限。
+    返回拒绝文案(中文,含"安全限制"),允许则返回 None。
+    """
+    p = str(path or "").strip() or default
+    try:
+        rp = os.path.realpath(os.path.normpath(p))
+    except Exception:
+        return "安全限制: 非法路径"
+    if _sensitive_read_path(rp):
+        return "安全限制: 禁止访问敏感文件或目录"
+    return None
+
+
 def _read_file_host(path, out_max=OUT_MAX):
     """Read a file on the host directly (no shell, no injection risk)."""
     path = (path or "").strip()
@@ -775,11 +869,9 @@ def _read_file_host(path, out_max=OUT_MAX):
         return False, "空路径"
     if ".." in path or not path.startswith("/"):
         return False, "安全限制: 仅允许绝对路径且不含 .."
-    rp = os.path.realpath(path)
-    low = rp.lower()
-    for _d in _host_read_deny_entries():
-        if _d in low:
-            return False, "安全限制: 禁止读取敏感文件"
+    denied = _host_read_path_denied(path)
+    if denied:
+        return False, denied
     try:
         with open(path, errors='replace') as f:
             content = f.read(out_max)
@@ -806,19 +898,33 @@ def _pytool(script, args, runner, out_max):
     argv inside the script: [0]='-c' [1]=script_b64 [2:]=our base64 args.
     """
     parts = [base64.b64encode(script.encode("utf-8")).decode("ascii")]
-    parts += [base64.b64encode(str(a).encode("utf-8")).decode("ascii") for a in args]
+    for a in args:
+        enc = base64.b64encode(str(a).encode("utf-8")).decode("ascii")
+        # 空参数 base64 后是空串;直接拼接会被 shell 折叠导致后续 argv 左移
+        # (例如 glob 默认空串时 mx 被当作 glob),用 '' 占位保留参数位置。
+        parts.append(enc if enc else "''")
     cmd = ('python3 -c "import base64,sys;exec(base64.b64decode(sys.argv[1]).decode())" '
            + " ".join(parts))
     return runner(cmd, out_max)
 
 
 def _grep(runner, pod, pattern, path, glob, max_lines, timeout, out_max):
+    if runner != "pod":
+        denied = _host_read_path_denied(path or ".")
+        if denied:
+            return False, denied
     runner_fn = _runner_for(runner, pod, timeout)
-    return _pytool(_GREP_PY, [pattern, path or ".", glob or "",
-                              int(max_lines or 200)], runner_fn, out_max)
+    args = [pattern, path or ".", glob or "", int(max_lines or 200)]
+    if runner == "pod":
+        args.append("0")  # pod runner 保持原行为, 不启用宿主敏感文件跳过
+    return _pytool(_GREP_PY, args, runner_fn, out_max)
 
 
 def _list_dir(runner, pod, path, depth, max_entries, timeout, out_max):
+    if runner != "pod":
+        denied = _host_read_path_denied(path or ".")
+        if denied:
+            return False, denied
     runner_fn = _runner_for(runner, pod, timeout)
     return _pytool(_LISTDIR_PY, [path or ".", int(depth or 2),
                                  int(max_entries or 200)], runner_fn, out_max)
@@ -1196,6 +1302,13 @@ def _exec_tool(agent_def, pod, tool, args, cfg, run_id=None, user=None,
             _pod_deny = None
         if _pod_deny:
             return False, _pod_deny
+    # --- 宿主机命令硬拒绝(先于审批闸/LLM): 黑名单与敏感平台目标/通配直接拒绝 ---
+    if runner != "pod" and tool in ("run", "run_remote"):
+        _hcmd = (args or {}).get("command", "") or ""
+        if _ops_denied(_hcmd) or sensitive_cmd(_hcmd):
+            _where = "远程主机" if tool == "run_remote" else "宿主机 root"
+            return False, (f"【被安全策略拒绝:{_where}命令命中危险操作黑名单或敏感目标。"
+                           f"换一种只读/安全的方式。】")
     # --- 需确认的写动作审批闸(默认仅高危写动作;可用 YATTERRA_APPROVAL_MODE 调整) ---
     if not _approval_bypass:
         try:
@@ -1222,6 +1335,9 @@ def _exec_tool(agent_def, pod, tool, args, cfg, run_id=None, user=None,
             return False, "【无 infra.host 权限,不能执行远程命令】"
         rname = args.get("host", "")
         cmd = args.get("command", "")
+        # 敏感目标/通配与黑名单同样硬拒绝(即使经审批重放也不放行)
+        if _ops_denied(cmd) or sensitive_cmd(cmd):
+            return False, "【被安全策略拒绝:远程主机命令命中危险操作黑名单或敏感目标。换一种只读/安全的方式。】"
         if not _approval_bypass:
             _floor = _host_cmd_floor(cmd, "远程主机")
             if _floor:

@@ -127,7 +127,7 @@ def classify(tool, args, runner):
 def _host_cmd_reason(cmd, where):
     """宿主/远程命令的审批判定(白名单默认拒绝)。
 
-    - 命中 agent denylist → None(已由 agent 立即拒绝, 不入队)。
+    - 命中 agent denylist/敏感目标(sensitive_cmd) → None(已由 agent 立即拒绝, 不入队)。
     - 命中 agent 只读白名单(_ops_safe, 单条/无元字符/非敏感目标)→ None(直接放行)。
     - 其余一切 → 返回"需确认"理由(默认拒绝, 转人工审批)。
 
@@ -135,7 +135,7 @@ def _host_cmd_reason(cmd, where):
     """
     try:
         import agent
-        if agent._ops_denied(cmd):
+        if _denied_immediately(cmd):
             return None
         if agent._ops_safe(cmd):
             return None
@@ -145,10 +145,13 @@ def _host_cmd_reason(cmd, where):
 
 
 def _denied_immediately(cmd):
-    """命令是否已被 agent 的 ops denylist 立即拒绝(是则不再进审批队列)。"""
+    """命令是否已被 agent 的 ops denylist 或敏感目标规则硬拒绝(命中则不入审批队列)。"""
     try:
         import agent
-        return bool(agent._ops_denied(cmd))
+        if agent._ops_denied(cmd):
+            return True
+        fn = getattr(agent, "sensitive_cmd", None)
+        return bool(fn(cmd)) if callable(fn) else False
     except Exception:
         return False
 
@@ -646,9 +649,20 @@ try:
 
     approvals_bp = Blueprint("api_approvals", __name__, url_prefix="/api/agents")
 
+    def _has_bearer_header():
+        """请求是否使用 Authorization: Bearer token(审批端点不允许)。"""
+        auth = request.headers.get("Authorization", "") or ""
+        return re.match(r"^\s*bearer(?:\s|$)", auth, re.I) is not None
+
     @approvals_bp.before_request
     def _approvals_deny_guest():
-        """封禁 guest 访问审批端点。"""
+        """审批端点只接受交互式登录会话: 拒绝 Bearer token(防零登录审批绕过), 封禁 guest。"""
+        if _has_bearer_header():
+            return jsonify({"error": {
+                "code": "FORBIDDEN",
+                "message": "审批端点仅允许交互式登录会话,不接受 Bearer token;"
+                           "Approval endpoints require an interactive session "
+                           "(Bearer tokens are not accepted)"}}), 403
         _u = _resolve_actor()
         if _u and (_u.get("role") or "") == "guest":
             return jsonify({"error": {"code": "FORBIDDEN",
@@ -656,22 +670,7 @@ try:
         return None
 
     def _resolve_actor():
-        """解析当前操作者(Bearer token > session),失败返回 None。"""
-        try:
-            from flask import g
-            u = getattr(g, "api_user", None)
-            if u:
-                return u
-        except Exception:
-            pass
-        try:
-            auth = request.headers.get("Authorization", "")
-            if auth.startswith("Bearer "):
-                info = users.verify_token(auth[7:])
-                if info:
-                    return info
-        except Exception:
-            pass
+        """解析当前操作者(仅 Flask 登录会话; 不接受 Bearer token),失败返回 None。"""
         try:
             from flask import session
             if session.get("logged_in"):

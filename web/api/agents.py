@@ -21,6 +21,31 @@ from api._auth import require_auth, current_username, current_user_obj, min_role
 agents_bp = Blueprint("api_agents", __name__, url_prefix="/api/agents")
 
 
+def _is_bearer_request():
+    """当前请求是否携带 Authorization: Bearer token(而非交互式会话 cookie)。"""
+    auth = (request.headers.get("Authorization") or "").strip()
+    if not auth:
+        return False
+    return auth[:6].lower() == "bearer" and (len(auth) == 6 or auth[6].isspace())
+
+
+def _harness_uses_host_runner(doc):
+    """harness 是否包含宿主机 runner(root 等价)的 agent 节点。"""
+    nodes = (doc or {}).get("nodes") or []
+    if not isinstance(nodes, list):
+        return False
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        try:
+            adef = agent_conf.get_agent(n.get("agent", ""))
+        except Exception:
+            adef = None
+        if adef and (adef.get("runner") or "host") != "pod":
+            return True
+    return False
+
+
 @agents_bp.before_request
 def _agents_deny_guest():
     """封禁 guest 访问 /api/agents/*(报告要求)。"""
@@ -103,6 +128,10 @@ def agents_run():
 
     # Mode-level permission check
     adef = agent_conf.get_agent(mode)
+    # 宿主机 runner(root 等价)仅允许交互式登录会话驱动: Bearer token 属可零登录
+    # 复制的 API 凭据, 不得启动 ops/自定义 host agent。pod runner 仍可 token 调用。
+    if adef and (adef.get("runner") or "host") != "pod" and _is_bearer_request():
+        raise ApiError("FORBIDDEN", "宿主机 agent 仅允许交互式登录会话运行", 403)
     req_perm = agent.agent_required_perm(adef)
     if not users.has_perm(_uo, req_perm):
         raise ApiError("FORBIDDEN", "Permission denied for this agent", 403)
@@ -481,8 +510,11 @@ def harnesses_run(name):
     """启动一次后台 harness 运行,返回 run_id(用 /stream 订阅事件)。"""
     _uo = current_user_obj()
     _cu = current_username()
-    if not agent_conf.load_harness(name, _cu):
+    doc = agent_conf.load_harness(name, _cu)
+    if not doc:
         raise not_found(f"harness 不存在: {name}")
+    if _is_bearer_request() and _harness_uses_host_runner(doc):
+        raise ApiError("FORBIDDEN", "宿主机 agent 仅允许交互式登录会话运行", 403)
     run_id = secrets.token_hex(8)
     harness_runs.start(name, run_id, user=_uo)
     audit.record("api_harness_run", detail=f"{name} run={run_id}", actor=_cu or "unknown")

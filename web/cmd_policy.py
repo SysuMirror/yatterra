@@ -117,6 +117,16 @@ def _ops_denied(cmd):
         return False  # agent 不可用时交由上层 fail-closed
 
 
+def _sensitive_cmd(cmd):
+    """敏感平台配置/凭据名或平台根目录通配(agent.sensitive_cmd)。"""
+    try:
+        import agent
+        fn = getattr(agent, "sensitive_cmd", None)
+        return bool(fn(cmd)) if callable(fn) else False
+    except Exception:
+        return False
+
+
 def _ops_safe(cmd):
     try:
         import agent
@@ -303,14 +313,16 @@ def decide(tool, args, runner, pod=None):
     args = args or {}
     cmd = args.get("command") or args.get("path") or ""
     m = auto_mode()
+    # Layer 0: 硬拒绝(必须早于 off 档: 黑名单/敏感目标任何档位一律 deny,
+    # 不进 LLM 评审也不转人工审批队列)。sensitive_cmd 覆盖平台凭据/配置名与
+    # 平台根目录 glob(如 /opt/yatterra/.*)。
+    if _ops_denied(cmd) or _sensitive_cmd(cmd):
+        return {"decision": "deny", "layer": "deny_rules",
+                "reason": "命中危险操作黑名单或敏感目标", "risk": "high",
+                "llm_verdict": None, "llm_reason": None}
     if m == "off":
         return {"decision": "queue", "layer": "off", "reason": "自动裁决关闭",
                 "risk": "high", "llm_verdict": None, "llm_reason": None}
-    # Layer 0: 硬拒绝
-    if _ops_denied(cmd):
-        return {"decision": "deny", "layer": "deny_rules",
-                "reason": "命中危险操作黑名单", "risk": "high",
-                "llm_verdict": None, "llm_reason": None}
     # Layer 1: 放行
     if runner == "host":
         if _ops_safe(cmd):
