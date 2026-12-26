@@ -78,18 +78,29 @@ def _parse_mem_gi(s):
 
 
 def _du_gi(path):
-    """Return apparent disk usage for a group home, or zero on failure."""
-    try:
-        total = 0
-        for root, dirs, files in os.walk(path):
-            for entry in files:
-                try:
-                    total += os.stat(os.path.join(root, entry), follow_symlinks=False).st_blocks * 512
-                except OSError:
-                    pass
-        return total / (1024 ** 3)
-    except OSError:
-        return 0.0
+    """Return apparent disk usage for a group home, or zero on failure.
+
+    Manual ``os.scandir`` recursion rather than ``os.walk`` + a second
+    ``os.stat`` per file: the walk is metadata-bound on the shared, single
+    spindle data disk, and ``DirEntry`` caches the stat it needs, so each entry
+    is stat'ed exactly once instead of twice.
+    """
+    total = 0
+    stack = [path]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        else:
+                            total += e.stat(follow_symlinks=False).st_blocks * 512
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total / (1024 ** 3)
 
 
 def _kubectl(*args, timeout=15):
@@ -128,16 +139,68 @@ def sample_usage():
     return out
 
 
-def sample_storage_usage(gmap):
+# A full sweep walks every group home and stat's every file under it —
+# node_modules trees alone are tens of thousands of entries each, so doing this
+# every poll was a continuous multi-MB/s metadata storm on the (single, spinning)
+# data disk that everything else shares.  The value only feeds a soft EWMA
+# (surfaced in the resize log / next-template hint; it never becomes a scheduler
+# reservation — see req_estimate.request_for), so freshness is cheap to trade:
+# each group's home is re-walked at most once per STORAGE_REFRESH_S, with a
+# per-group jitter so sweeps spread across polls instead of landing in one burst.
+STORAGE_REFRESH_S = 3600  # re-walk a group's home at most this often (s)
+STORAGE_JITTER_S = 1800   # + up to this much, keyed per group, to de-burst
+_storage_cache = {}       # name -> (walked_at, usage_Gi)
+
+
+def sample_storage_usage(gmap, now=None):
     """Return {group_name: persistent-home usage in Gi}.
 
     The group home is a hostPath on the large data disk, so this is separate
-    from the container writable layer represented by ephemeral-storage.
+    from the container writable layer represented by ephemeral-storage.  Sizes
+    are cached per group and refreshed at most every ``STORAGE_REFRESH_S``
+    (+per-group jitter; see the note above), so calling this every poll is cheap.
     """
-    return {
-        name: _du_gi(os.path.join(groups.GROUP_DATA_ROOT, name, "home"))
-        for name in gmap
-    }
+    if now is None:
+        now = time.time()
+    out = {}
+    for name in gmap:
+        ts, gi = _storage_cache.get(name, (0.0, None))
+        if gi is None or now - ts >= STORAGE_REFRESH_S + (hash(name) % STORAGE_JITTER_S):
+            gi = _du_gi(os.path.join(groups.GROUP_DATA_ROOT, name, "home"))
+            _storage_cache[name] = (now, gi)
+        out[name] = gi
+    return out
+
+
+STORAGE_SNAPSHOT_MAX_AGE_S = 6 * 3600   # fall back to a walk past this age
+
+
+def storage_from_snapshot(gmap, now):
+    """Return {group: home_Gi} from usage_meter's published snapshot, or {}.
+
+    ``usage_meter`` is the platform's single home-size sampler: it walks each
+    group home once an hour and publishes ``storage_snapshot.json`` precisely so
+    other components do not each re-walk the tree (podwatch & friends read it
+    too).  We consume that instead of walking every poll — the walk is a
+    multi-minute metadata sweep on the shared data disk.  Returns {} (so the
+    caller falls back to the throttled walk) when the snapshot is missing,
+    stale, or does not cover every group.
+    """
+    try:
+        with open(siteconf.path("storage_snapshot.json"), encoding="utf-8") as f:
+            obj = json.load(f)
+    except Exception:
+        return {}
+    if now - float(obj.get("ts") or 0) > STORAGE_SNAPSHOT_MAX_AGE_S:
+        return {}
+    snap = obj.get("groups") or {}
+    out = {}
+    for name in gmap:
+        rec = snap.get(name)
+        if rec is None:
+            return {}
+        out[name] = float(rec.get("home") or 0.0)
+    return out
 
 
 def get_pod_name(name):
@@ -363,7 +426,10 @@ def main():
                 state = groups.load_state()
                 gmap = state.get("groups", {}) or {}
                 usage = sample_usage()
-                storage_usage = sample_storage_usage(gmap)
+                storage_usage = storage_from_snapshot(gmap, now)
+                if not storage_usage:
+                    # snapshot missing/stale → fall back to a (throttled) walk
+                    storage_usage = sample_storage_usage(gmap, now)
                 for name, g in gmap.items():
                     try:
                         cpu_mem = usage.get(name, (0.0, 0.0))

@@ -36,6 +36,7 @@ import time
 
 import siteconf
 import runtime_config
+import locks
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +132,11 @@ _PLACEHOLDER = {"", "-", "?", "n/a", "na", "none", "null", "无", "无。", "未
 _ROOT = siteconf.path("podwatch")
 _STATE_DIR = os.path.join(_ROOT, "state")
 _PROFILE_DIR = os.path.join(_ROOT, "profiles")
+# 最近一次代码变更的聚合索引：{pod: {"ts": int, "rel": str, "scan": int}}。
+# 列表页要一次拿到所有 pod 的日期，逐个读 profiles/<pod>.json 太贵，故单独
+# 维护一个小文件。scheduler 巡检线程与 api 的手动扫描(两个 root 进程)都会读改写，
+# 因此写入用跨进程 flock(locks.try_lock)。见 _updated_put()。
+_UPDATED_FILE = os.path.join(_ROOT, "updated.json")
 _INSIGHT_PREFIX = "insight:pod:"     # → real key yt:insight:pod:<name>
 
 # ── 自动处置档 ─────────────────────────────────────────────────
@@ -174,6 +180,31 @@ _INCLUDE_NAMES = {
     "pyproject.toml", "package.json", "go.mod", "Cargo.toml", "Procfile",
     "supervisord.conf", ".env",
 }
+
+# 「最后一次代码更改」的口径比 _tracked 更严：只认**程序源码 / 构建清单**，把
+# .json/.md/.txt/.ini/.conf/.yaml 等常被程序自动写入的数据/状态/文档/生成配置
+# (status.json、keys.json、contents.json、output/*.md、deploy-*.conf…)排除在外，
+# 否则一个每轮重写的状态文件会让「代码更新」恒为今天。清单/画像引擎仍用 _tracked。
+_CODE_TS_EXT = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".vue", ".svelte",
+    ".go", ".rs", ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".scala",
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".m", ".mm", ".lua",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".sql", ".proto", ".graphql",
+    ".html", ".htm", ".css", ".scss", ".sass", ".less", ".toml",
+}
+_CODE_TS_NAMES = {
+    "Dockerfile", "Makefile", "CMakeLists.txt", "requirements.txt",
+    "pyproject.toml", "package.json", "go.mod", "Cargo.toml", "Procfile",
+}
+
+
+def _code_ts_tracked(rel):
+    """源码口径：rel 是否是「代码」(用于「最后一次代码更改」时间戳)。"""
+    fn = rel.replace(os.sep, "/").rsplit("/", 1)[-1]
+    if fn in _CODE_TS_NAMES:
+        return True
+    return os.path.splitext(fn)[1].lower() in _CODE_TS_EXT
+
 
 # Runtime artifacts that are written continuously and carry no code — log files
 # and app/browser session state that happen to have a tracked extension (.txt /
@@ -278,6 +309,40 @@ def _write_json(path, data):
     except Exception as e:
         log.warning("podwatch: write %s failed: %s", path, e)
         return False
+
+
+# ── 最近代码变更聚合索引 (updated.json) ─────────────────────────
+def updated_map():
+    """Return {pod: {"ts": int, "rel": str, "scan": int}} for the list view.
+
+    Missing/corrupt file → {}. Never raises (the list endpoint must not 500)."""
+    d = _read_json(_UPDATED_FILE, {})
+    return d if isinstance(d, dict) else {}
+
+
+def updated_one(pod):
+    """Return the {"ts","rel","scan"} entry for *pod*, or None."""
+    e = updated_map().get(pod)
+    return e if isinstance(e, dict) else None
+
+
+def _updated_put(pod, ts, rel, scan=None):
+    """Merge one pod's latest code-change ts into updated.json.
+
+    Cross-process safe: the scheduler sweep and an api-process manual scan both
+    read-modify-write this file, so a module lock is useless — take an flock.
+    Per-pod monotonic guard: never overwrite a newer ts with an older one."""
+    ts = int(ts)
+    entry = {"ts": ts, "rel": rel, "scan": int(scan or time.time())}
+    with locks.try_lock("podwatch_updated", timeout=2.0) as ok:
+        if not ok:
+            return
+        m = updated_map()
+        cur = m.get(pod)
+        if isinstance(cur, dict) and int(cur.get("ts") or 0) >= ts:
+            return                                  # a newer value already landed
+        m[pod] = entry
+        _write_json(_UPDATED_FILE, m)
 
 
 # ── scanning ───────────────────────────────────────────────────
@@ -1415,6 +1480,23 @@ def _scan_one_locked(pod, force):
     prof = prev_prof if isinstance(prev_prof, dict) else {"pod": pod, "changes": []}
     prof["pod"] = pod
 
+    # 「最后一次代码更改」时间戳：只认**源码**文件的真实内容变更(_diff 的
+    # modified 是 sha 比对，touch 不算)，并用 _code_ts_tracked() 排除会被程序
+    # 自动重写的数据/状态/文档类文件(status.json、keys.json、output/*.md…)。
+    # 用变更文件自身在盘上的 mtime(而非本次巡检墙钟)，单调不减地累积：首次
+    # (字段缺失)从整份清单回填(否则重启后老 pod 永远是空)，此后只增不减，删除
+    # 最新文件也不回退。写 updated.json 供列表页一次读取。
+    _cand = [(manifest[r][1], r) for r in (added + modified)
+             if r in manifest and _code_ts_tracked(r)]
+    if prof.get("code_ts") is None:
+        _cand += [(v[1], r) for r, v in manifest.items() if _code_ts_tracked(r)]
+    if _cand:
+        _ts, _rel = max(_cand)
+        if _ts > int(prof.get("code_ts") or 0):
+            prof["code_ts"] = int(_ts)
+            prof["code_rel"] = _rel
+            _updated_put(pod, _ts, _rel)
+
     # 进程快照（每轮一次 kubectl exec ps，失败静默）；资源卫生（6h 一轮，
     # 纯 du/find）。两者都只往 context 里拼信息、写进画像；进程的「新稳定
     # 进程」可以单独触发一次分析（有 30min 限频），资源卫生永不触发。
@@ -1625,6 +1707,20 @@ def scan_all():
         for pod in running:
             out.append(scan_one(pod))
             time.sleep(1)
+        # 清理 updated.json 里已删除 pod 的僵尸条目(保持文件有界)。按**全部**
+        # pod 名(含已停止)判断，否则停止的 pod 会在列表里丢掉日期。
+        try:
+            known = set(statuses)
+            stale = [p for p in updated_map() if p not in known]
+            if stale:
+                with locks.try_lock("podwatch_updated", timeout=2.0) as ok:
+                    if ok:
+                        cur = updated_map()
+                        for p in stale:
+                            cur.pop(p, None)
+                        _write_json(_UPDATED_FILE, cur)
+        except Exception:
+            pass
     finally:
         _sweeping = False
     done = sum(1 for r in out if r and r.get("changed"))

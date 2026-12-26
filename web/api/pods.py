@@ -479,6 +479,9 @@ def list_pods():
         per_page = 50
 
     state = groups.load_state()
+    # 最近一次代码变更(由 podwatch 维护)聚合索引：一次读取，避免逐 pod 读画像文件。
+    import podwatch
+    _upd = podwatch.updated_map()
     all_pods = []
     for pname, pod in state["groups"].items():
         role = users.pod_role(u, pod)
@@ -521,6 +524,9 @@ def list_pods():
             "my_role": role,
             "my_role_explicit": users.pod_role_explicit(u, pod),
             "my_role_for_display": users.pod_display_role(u, pod),
+            # 最后一次代码更改(podwatch 巡检得出；日志/运行时文件不计)
+            "code_updated_ts": (_upd.get(pname) or {}).get("ts"),
+            "code_updated_rel": (_upd.get(pname) or {}).get("rel"),
         })
 
     total = len(all_pods)
@@ -596,6 +602,7 @@ def get_pod_quarantine(name):
 def get_pod(name):
     pod = g.api_pod
     u = g.api_user
+    import podwatch as _podwatch
     st = groups.pod_status(name)
     role = users.pod_role(u, pod)
     lc = lifecycle.group_state(name)
@@ -649,6 +656,8 @@ def get_pod(name):
         "internal_ports": groups.normalize_internal_ports(pod),
         "internal_host": f"{groups.internal_service_name(name)}.{groups.NS}.svc.cluster.local",
         "lifecycle": lc,
+        # 最后一次代码更改(podwatch 维护)：{"ts","rel"}，无则 null
+        "code_updated": _podwatch.updated_one(name),
         "credentials": {"databases": grp_db, "minio": grp_mk},
         "deploys": [{"id": d["id"], "name": d.get("name"), "repo": d.get("repo"),
                      "branch": d.get("branch", ""), "kind": d.get("kind", "serve"),
@@ -1251,6 +1260,24 @@ def list_files(name):
     return jsonify(deploys.browse(name, path))
 
 
+_TEXT_MAX = 262144  # 文本读取上限:超过即截断并禁止在线保存
+
+
+def _looks_binary(raw):
+    """字节层面判断是否二进制。容忍少量坏字节(混合文件),别把 GBK 文本误判。"""
+    sample = raw[:8192]
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        text = sample.decode("utf-8", errors="replace")
+        return text.count("�") > max(4, len(text) * 0.05)
+
+
 @pods_bp.route("/<name>/files/content", methods=["GET"])
 @api_pod("member")
 def get_file_content(name):
@@ -1264,27 +1291,27 @@ def get_file_content(name):
         return jsonify({"error": "仅允许读取 /home/cloud/ 或 /shared/"}), 403
     try:
         rc, out, err = deploys._exec(
-            name,
-            # 首行输出文件总字节数(stat),其后是 head 截断的内容
-            f"stat -c %s {shlex.quote(norm)} 2>/dev/null; "
-            f"head -c 262144 {shlex.quote(norm)} 2>/dev/null "
-            "&& echo -n '__EOF__' || echo -n '__ERR__'",
-            timeout=15)
-        if "__ERR__" in out and "__EOF__" not in out:
-            return jsonify({"error": (err or "读取失败").strip()}), 500
-        nl = out.find("\n")
-        size_str = out[:nl] if nl >= 0 else ""
-        body = out[nl + 1:] if nl >= 0 else out
-        content = body.replace("__EOF__", "") if "__EOF__" in body else body
+            name, f"stat -c %s {shlex.quote(norm)} 2>/dev/null", timeout=10)
         try:
-            fsize = int(size_str.strip())
+            fsize = int((out or "").strip())
         except (ValueError, AttributeError):
             fsize = -1
+        if fsize < 0:
+            return jsonify({"error": "文件不存在或不可读"}), 404
+        # 二进制安全:经 base64 取回。直接 head 原始字节会被 kubectl exec 的
+        # text 模式按 UTF-8 严格解码,遇到图片/PDF 就抛 UnicodeDecodeError。
+        rc, out, err = deploys._exec(
+            name, f"head -c {_TEXT_MAX} {shlex.quote(norm)} 2>/dev/null | base64 -w0",
+            timeout=20)
+        try:
+            raw = base64.b64decode((out or "").strip() or b"")
+        except Exception:
+            return jsonify({"error": "读取失败"}), 500
         # 截断标记:前端据此强制只读,防止把截断内容保存回去毁掉文件剩余部分
-        truncated = (fsize > 262144 if fsize >= 0
-                     else len(content.encode("utf-8")) >= 262144)
-        is_binary = (any(ord(c) < 8 and c not in ('\n', '\r', '\t')
-                        for c in content[:4096]) if content else False)
+        truncated = (fsize > _TEXT_MAX) if fsize >= 0 else (len(raw) >= _TEXT_MAX)
+        is_binary = _looks_binary(raw)
+        # 文本按 UTF-8 尽力解码(坏字节替换),保证接口对任何文件都不 500
+        content = raw.decode("utf-8", errors="replace")
         return jsonify({"ok": True, "content": content, "binary": is_binary,
                         "path": norm, "truncated": truncated, "size": fsize})
     except Exception as e:
@@ -1458,14 +1485,34 @@ def upload_files(name):
 _RAW_MAX = 32 * 1024 * 1024  # 预览文件上限 32MB(超大 pdf/视频请下载后看)
 
 _MIME_BY_EXT = {
+    # 图片
     "pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg",
     "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
     "svg": "image/svg+xml", "bmp": "image/bmp", "ico": "image/x-icon",
+    "avif": "image/avif", "tif": "image/tiff", "tiff": "image/tiff",
+    # 音视频
+    "mp4": "video/mp4", "webm": "video/webm", "ogv": "video/ogg",
+    "mov": "video/quicktime", "m4v": "video/x-m4v", "mkv": "video/x-matroska",
+    "avi": "video/x-msvideo",
+    "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg",
+    "oga": "audio/ogg", "opus": "audio/ogg", "flac": "audio/flac",
+    "m4a": "audio/mp4", "aac": "audio/aac", "weba": "audio/webm",
+    # 文本 / 代码
     "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
     "txt": "text/plain; charset=utf-8", "md": "text/markdown; charset=utf-8",
+    "markdown": "text/markdown; charset=utf-8",
     "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
-    "json": "application/json; charset=utf-8", "mp4": "video/mp4",
-    "webm": "video/webm", "mp3": "audio/mpeg", "wav": "audio/wav",
+    "mjs": "text/javascript; charset=utf-8", "cjs": "text/javascript; charset=utf-8",
+    "jsx": "text/javascript; charset=utf-8", "ts": "text/plain; charset=utf-8",
+    "tsx": "text/plain; charset=utf-8", "json": "application/json; charset=utf-8",
+    "xml": "application/xml; charset=utf-8", "yaml": "text/plain; charset=utf-8",
+    "yml": "text/plain; charset=utf-8", "toml": "text/plain; charset=utf-8",
+    "ini": "text/plain; charset=utf-8", "conf": "text/plain; charset=utf-8",
+    "csv": "text/csv; charset=utf-8", "sh": "text/plain; charset=utf-8",
+    "py": "text/plain; charset=utf-8", "go": "text/plain; charset=utf-8",
+    "rs": "text/plain; charset=utf-8", "java": "text/plain; charset=utf-8",
+    "c": "text/plain; charset=utf-8", "h": "text/plain; charset=utf-8",
+    "cpp": "text/plain; charset=utf-8", "log": "text/plain; charset=utf-8",
 }
 
 

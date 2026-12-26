@@ -63,6 +63,22 @@ export function formatDatetime(iso: string): string {
   })
 }
 
+const _pad2 = (n: number) => String(n).padStart(2, '0')
+
+/** Format a Unix epoch (seconds) to `YYYY-MM-DD`. Falsy → 「—」. */
+export function formatEpochDate(sec?: number | null): string {
+  if (!sec) return '—'
+  const d = new Date(sec * 1000)
+  return `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`
+}
+
+/** Format a Unix epoch (seconds) to `YYYY-MM-DD HH:mm`. Falsy → 「—」. */
+export function formatEpochDatetime(sec?: number | null): string {
+  if (!sec) return '—'
+  const d = new Date(sec * 1000)
+  return `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())} ${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`
+}
+
 /** Pod status → Chinese label shown in the UI. */
 export const POD_STATUS_LABELS: Record<string, string> = {
   Running: '运行中',

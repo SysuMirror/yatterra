@@ -9,7 +9,7 @@ import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { aiApi } from '@/api/ai'
 import { MarkdownContent } from '@/components/ai'
 import { cn } from '@/lib/cn'
-import { formatSpec, podStatusLabel } from '@/lib/format'
+import { formatSpec, podStatusLabel, formatEpochDate } from '@/lib/format'
 import { NodeTag } from '@/components/domain/NodeTag'
 import { motionBind } from '@/lib/gesture'
 
@@ -27,6 +27,8 @@ interface PodCardProps {
   actualNode?: string
   pinned?: boolean
   reason?: string
+  /** 最后一次代码更改（epoch 秒，podwatch 维护） */
+  updatedTs?: number | null
   onClick?: () => void
   onStart?: () => void
   onStop?: () => void
@@ -61,7 +63,7 @@ function rubberband(overshoot: number, dim: number, constant = 0.55): number {
   return (overshoot * dim * constant) / (dim + constant * Math.abs(overshoot))
 }
 
-export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members, role, node, actualNode, pinned, reason, onClick, onStart, onStop, onRestart, onDelete }: PodCardProps) {
+export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members, role, node, actualNode, pinned, reason, updatedTs, onClick, onStart, onStop, onRestart, onDelete }: PodCardProps) {
   const isDesktop = useIsDesktop()
   const running = status === 'Running'
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -192,6 +194,11 @@ export function PodCard({ name, status, cpu, mem, gpus, storage, owner, members,
               <p className="text-xs text-muted truncate mt-0.5">
                 {owner}{members != null && members > 1 ? ` · ${members} 人` : ''}
               </p>
+              {updatedTs ? (
+                <p className="text-[11px] text-muted truncate mt-0.5 tnum" title="最后一次代码更改（podwatch 巡检）">
+                  代码更新 {formatEpochDate(updatedTs)}
+                </p>
+              ) : null}
             </div>
             {/* Action buttons — always visible, touch-friendly, no hover trap */}
             <div className="flex items-center gap-0.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>

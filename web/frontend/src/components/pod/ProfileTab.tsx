@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/Badge'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
+import { formatEpochDatetime } from '@/lib/format'
 import { MarkdownContent } from '@/components/ai'
 
 interface ChangeEntry {
@@ -27,6 +28,9 @@ interface Profile {
   last_scan?: string
   deep_notes?: string
   changes?: ChangeEntry[]
+  /** 最后一次代码更改（epoch 秒，podwatch 巡检得出；日志/运行时文件不计） */
+  code_ts?: number
+  code_rel?: string
 }
 
 /** "项目画像" tab — podwatch-maintained picture of what this container runs. */
@@ -77,6 +81,7 @@ export function ProfileTab({ podName }: { podName: string }) {
             <div className="text-xs text-muted mt-0.5">
               podwatch 每 10 分钟巡检 <code className="text-[11px]">/home/cloud</code> 的代码变更，用平台 LLM 自动维护
               {prof?.last_scan ? ` · 最近更新 ${prof.last_scan}` : ''}
+              {prof?.code_ts ? ` · 最后代码变更 ${formatEpochDatetime(prof.code_ts)}` : ''}
             </div>
           </div>
         </div>

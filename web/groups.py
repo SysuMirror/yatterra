@@ -98,6 +98,84 @@ ANDROID_WEB_PORT = 6080
 ANDROID_UID = 1300
 ANDROID_GID = 1301
 
+# --- self-heal watchdog (single source; deploys.py imports SUP_WATCHDOG_SCRIPT) ---
+# supervisord parks a [program] in FATAL after `startretries` quick failures and
+# NEVER retries it on its own. When the failure is transient — e.g. a deploy whose
+# start needs the platform MySQL, which was still booting after a node-wide restart
+# — the app stays down and the public entrypoint 502s until a human runs
+# `supervisorctl start` by hand (seen 2026-12-25 on group-sysudate). This loop is
+# the safety net: it revives FATAL programs, and restarts supervisord itself if it
+# dies. Installed into every pod at boot (INIT_SCRIPT) and re-ensured on each
+# deploy/restart (deploys._ensure_watchdog) so long-lived pods pick it up too.
+SUP_WATCHDOG_PATH = "/home/cloud/bin/sup-watchdog.sh"
+SUP_WATCHDOG_SCRIPT = """#!/bin/bash
+# yatterra self-heal watchdog (managed file — do not edit in-pod; source groups.py)
+set -u
+BIN=/home/cloud/.local/bin
+CTL="$BIN/supervisorctl"
+SUPD="$BIN/supervisord"
+CONF=/home/cloud/deploy/supervisord.conf
+# Dedicated cloud-owned log — NEVER supervisord.boot.log: that file is created by
+# root at boot and cloud cannot append to it (a failed launch redirect is how the
+# watchdog failed to start on some pods), and observability would be lost.
+LOGFILE=/home/cloud/deploy/sup-watchdog.log
+PIDFILE=/home/cloud/deploy/.sup-watchdog.pid
+SUPPIDFILE=/home/cloud/deploy/supervisord.pid
+INTERVAL=30
+echo $$ >"$PIDFILE" 2>/dev/null || true
+trap 'rm -f "$PIDFILE" 2>/dev/null' EXIT
+while true; do
+  if [ -x "$CTL" ] && [ -s "$CONF" ]; then
+    ST=$("$CTL" -c "$CONF" status 2>/dev/null); RC=$?
+    # supervisorctl exit codes: 0 = all RUNNING, 3 = some program not RUNNING
+    # (still connected), 2/other = cannot reach supervisord. Do NOT treat 3 as
+    # "unreachable" — that is exactly the case we must handle (FATAL programs).
+    if [ "$RC" = 0 ] || [ "$RC" = 3 ]; then
+      # Revive programs supervisord gave up on. FATAL only: EXITED is the normal
+      # terminal state for oneshot build steps and must never be restarted.
+      echo "$ST" | awk '$2=="FATAL"{print $1}' | while read -r p; do
+        if [ -n "$p" ]; then
+          echo "[sup-watchdog $(date -Is)] reviving FATAL program: $p" >>"$LOGFILE" 2>/dev/null || true
+          "$CTL" -c "$CONF" start "$p" >/dev/null 2>&1
+        fi
+      done
+    else
+      # Cannot reach supervisord. Restart it only if its pidfile does not already
+      # name a live supervisord, so we never spawn a second instance.
+      sp=$(cat "$SUPPIDFILE" 2>/dev/null)
+      if [ -n "$sp" ] && [ -r /proc/$sp/cmdline ] && grep -aq bin/supervisord /proc/$sp/cmdline; then
+        : # supervisord alive, socket merely unreachable — leave it alone
+      elif [ -x "$SUPD" ]; then
+        echo "[sup-watchdog $(date -Is)] supervisord unreachable; (re)starting" >>"$LOGFILE" 2>/dev/null || true
+        "$SUPD" -c "$CONF" >>"$LOGFILE" 2>&1
+        sleep 3
+      fi
+    fi
+  fi
+  sleep "$INTERVAL"
+done
+"""
+# Heredoc block spliced into INIT_SCRIPT right before `exec sshd`. Quoted delimiter
+# so the script is written verbatim (no boot-time expansion of its $ / ` inside).
+_SUP_WATCHDOG_BLOCK = (
+    "# Install + launch the self-heal watchdog (source: groups.SUP_WATCHDOG_SCRIPT).\n"
+    "# Root writes the file, then hands it to cloud, who owns the supervisor socket.\n"
+    "mkdir -p /home/cloud/bin\n"
+    "cat > " + SUP_WATCHDOG_PATH + " <<'YATTERRA_SUP_WATCHDOG'\n"
+    + SUP_WATCHDOG_SCRIPT +
+    "YATTERRA_SUP_WATCHDOG\n"
+    "chmod +x " + SUP_WATCHDOG_PATH + "\n"
+    "chown cloud:cloud " + SUP_WATCHDOG_PATH + " 2>/dev/null || true\n"
+    "# Seed the watchdog's dedicated log as cloud-writable (supervisord.boot.log is\n"
+    "# root-owned and cloud cannot append to it).\n"
+    "touch /home/cloud/deploy/sup-watchdog.log 2>/dev/null || true\n"
+    "chown cloud:cloud /home/cloud/deploy/sup-watchdog.log 2>/dev/null || true\n"
+    "# A fresh container has a fresh process table, so no old watchdog can already\n"
+    "# be running — just launch it (as cloud).\n"
+    'su -l cloud -c "nohup ~/bin/sup-watchdog.sh >>~/deploy/sup-watchdog.log 2>&1 &"\n'
+)
+
+
 # Container init: the hostPath at /home/cloud shadows the image's skel-populated
 # home, so on first boot (empty mount) we re-seed from /etc/skel + chown to cloud,
 # then start sshd. Also bootstrap supervisord (pip --user, lives in persistent
@@ -161,7 +239,7 @@ if [ "$SUP_RUNNING" = "0" ] && [ -e /home/cloud/deploy/supervisord.conf ] && [ -
   su -l cloud -c "~/.local/bin/supervisord -c ~/deploy/supervisord.conf" >>/home/cloud/deploy/supervisord.boot.log 2>&1 &
   sleep 1
 fi
-exec /usr/sbin/sshd -D -e"""
+""" + _SUP_WATCHDOG_BLOCK + """exec /usr/sbin/sshd -D -e"""
 
 # Appended to the init script for privileged groups only. Privileged groups
 # install host-coupled software (e.g. a VPN client) that lives in the ephemeral

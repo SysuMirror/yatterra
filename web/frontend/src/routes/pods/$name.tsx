@@ -34,7 +34,7 @@ import { AiFormHelper } from '@/components/domain/AiFormHelper'
 import { DocHint } from '@/components/domain/DocHint'
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
-import { podStatusLabel, sizeUnit } from '@/lib/format'
+import { podStatusLabel, sizeUnit, formatEpochDatetime } from '@/lib/format'
 import { getSiteConfig, subscribeSiteConfig, publicUrl, subdomainUrl, serviceEndpoint, servicePort, relayEndpoint } from '@/lib/site'
 
 const tabDefs = [
@@ -195,7 +195,7 @@ export default function PodDetail() {
               pod.my_role_for_display === 'owner' ? '负责人'
               : pod.my_role_for_display === 'super' || pod.my_role_for_display === 'admin' ? '管理员'
               : pod.my_role_for_display
-            }`}
+            }`}{pod?.code_updated?.ts ? ` · 代码更新 ${formatEpochDatetime(pod.code_updated.ts)}${pod.code_updated.rel ? `（${pod.code_updated.rel}）` : ''}` : ''}
           </p>
         </div>
 

@@ -534,33 +534,53 @@ def _rm(group, path, timeout=30):
 
 def browse(group, path):
     """List entries at `path` in the pod as cloud. Returns {ok, entries, error}.
-    entries: [{name, path, is_dir, is_exec}]. Never raises."""
+    entries: [{name, path, is_dir, is_exec, size, mtime, ctime, birth}].
+    size in bytes; mtime/ctime/birth are epoch seconds (birth is None when the
+    filesystem has no creation time). Never raises."""
     p = (path or "/home/cloud").strip() or "/home/cloud"
     norm = os.path.normpath(p)
     allowed = any(norm == pre.rstrip("/") or norm.startswith(pre) for pre in _SCRIPT_PREFIXES)
     if not allowed:
         return {"ok": False, "entries": [], "error": "仅允许浏览 /home/cloud/ 或 /shared/"}
     try:
-        cmd = ("find %s -maxdepth 1 -mindepth 1 -printf '%%y\\t%%m\\t%%p\\n' 2>/dev/null"
+        # stat 打印 原始mode(十六进制)|大小|mtime|ctime|birthtime|完整路径。
+        # %f 是 locale 无关的原始 mode(取代 find 的 %y/%m，省去解析本地化类型名);
+        # %W(创建时间)在支持的 FS 上有效、否则为 0。文件浏览器按 Windows 习惯展示
+        # 修改/创建时间与大小。stat 的格式串用 %% 转义后再套 % 格式化填路径。
+        cmd = ("LC_ALL=C find %s -maxdepth 1 -mindepth 1 "
+               "-exec stat -c '%%f|%%s|%%Y|%%Z|%%W|%%n' {} + 2>/dev/null"
                % shlex.quote(norm))
         rc, out, err = _exec(group, cmd, timeout=15)
     except Exception as e:
         return {"ok": False, "entries": [], "error": str(e)}
     if rc != 0 and not (out or "").strip():
         return {"ok": False, "entries": [], "error": (err or "").strip() or f"rc={rc}"}
+    def _num(v, default=0):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+
     entries = []
     for line in (out or "").splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) < 3:
+        # 7 字段、路径在最后：按 "|" 右切最多 5 次，文件名里的 "|" 不受影响。
+        parts = line.split("|", 5)
+        if len(parts) < 6:
             continue
-        typ, perms, full = parts
+        mode_hex, size, mt, ct, bt, full = parts
         name = full.rsplit("/", 1)[-1]
-        is_dir = typ == "d"
         try:
-            is_exec = not is_dir and bool(int(perms, 8) & 0o111)
-        except Exception:
-            is_exec = False
-        entries.append({"name": name, "path": full, "is_dir": is_dir, "is_exec": is_exec})
+            mode = int(mode_hex, 16)
+        except ValueError:
+            continue
+        is_dir = (mode & 0o170000) == 0o040000
+        is_exec = (not is_dir) and bool(mode & 0o111)
+        bt_i = _num(bt, 0)
+        entries.append({
+            "name": name, "path": full, "is_dir": is_dir, "is_exec": is_exec,
+            "size": _num(size, 0), "mtime": _num(mt, 0), "ctime": _num(ct, 0),
+            "birth": bt_i if bt_i > 0 else None,
+        })
     entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
     return {"ok": True, "entries": entries, "error": ""}
 
@@ -924,7 +944,11 @@ def _program_conf(dep, env):
     autorestart = "true" if mode == "service" else "false"
     # 配了健康检查的 service 由健康门限把关真正可用性，supervisord 只需 1s 确认活着；
     # 其余保守用 3s。oneshot 构建被新部署打断时按 5s 强杀，不等默认 10s。
+    # startretries：默认 3 次、每次间隔仅 1s，启动受外部依赖(如 MySQL 尚在启动)拖累
+    # 时会瞬间耗尽并落 FATAL。放宽到 5 次多给几秒窗口；真正的兜底是 sup-watchdog
+    # (见 groups.SUP_WATCHDOG_SCRIPT / _ensure_watchdog)——它按 30s 周期持续复工 FATAL。
     startsecs = 1 if (mode == "service" and (dep.get("health") or "").strip()) else 3
+    startretries = 5
     stopwaitsecs = 5 if mode == "oneshot" else 10
     env_str = ",".join(f'{k}="{v}"' for k, v in env.items())
     if source == "local":
@@ -940,6 +964,7 @@ directory={workdir}
 autostart=true
 autorestart={autorestart}
 startsecs={startsecs}
+startretries={startretries}
 stopwaitsecs={stopwaitsecs}
 stopasgroup=true
 killasgroup=true
@@ -987,6 +1012,45 @@ echo "REF $(git rev-parse HEAD)"
 echo "【clone 完成,deploy.sh 就绪】\""""
 
 
+def _watchdog_running(group):
+    """True if the self-heal watchdog is alive: its pidfile PID is readable and
+    its cmdline is really the watchdog (per the same stale-pidfile caution the
+    pod init uses — the PID may collide across PID namespaces)."""
+    cmd = ('p=$(cat ~/deploy/.sup-watchdog.pid 2>/dev/null); '
+           '[ -n "$p" ] && [ -r /proc/$p/cmdline ] && '
+           'grep -aq sup-watchdog.sh /proc/$p/cmdline && echo yes || echo no')
+    try:
+        rc, out, err = _exec(group, cmd, timeout=10)
+    except Exception:
+        return False
+    return "yes" in (out or "")
+
+
+def _ensure_watchdog(group):
+    """Install/re-ensure the pod self-heal watchdog (groups.SUP_WATCHDOG_SCRIPT).
+
+    The pod init script drops it at boot; this is the second rollout path so
+    long-lived pods (which are never recreated) pick it up on their next
+    deploy/restart. Best-effort: a failure here must never break a deploy."""
+    try:
+        _exec(group, "mkdir -p ~/bin", timeout=10)
+        _write_file(group, "~/bin/sup-watchdog.sh", groups.SUP_WATCHDOG_SCRIPT)
+        _exec(group, "chmod +x ~/bin/sup-watchdog.sh", timeout=10)
+        # Seed a cloud-owned log; the root-owned supervisord.boot.log is not
+        # appendable by cloud (a failed launch redirect is why the watchdog failed
+        # to start on some pods). Runs as cloud, so this file is cloud-owned.
+        _exec(group, "touch ~/deploy/sup-watchdog.log 2>/dev/null || true", timeout=10)
+    except Exception:
+        return
+    if _watchdog_running(group):
+        return
+    try:
+        _exec(group, "nohup ~/bin/sup-watchdog.sh >>~/deploy/sup-watchdog.log 2>&1 &",
+              timeout=10)
+    except Exception:
+        pass
+
+
 def _ensure_supervisor(group):
     """Ensure supervisord conf exists and supervisord is running in the pod."""
     # write base conf if missing
@@ -999,6 +1063,9 @@ def _ensure_supervisor(group):
         # not running — start it (entrypoint usually does, but be safe)
         _exec(group, "~/.local/bin/supervisord -c ~/deploy/supervisord.conf", timeout=15)
         time.sleep(1)
+    # Self-heal watchdog (see groups.SUP_WATCHDOG_SCRIPT): revives deploys stuck in
+    # FATAL and restarts supervisord if it dies. Never fatal to this caller.
+    _ensure_watchdog(group)
 
 
 # --- public ops ---

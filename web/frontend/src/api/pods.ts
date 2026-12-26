@@ -15,6 +15,10 @@ export interface Pod {
   node?: string
   /** 活动/分组标签（元数据）— 管理员可按 tag 批量发额度 */
   tag?: string | null
+  /** 最后一次代码更改时间（epoch 秒；由 podwatch 巡检得出，日志不计） */
+  code_updated_ts?: number | null
+  /** 该次变更的文件（相对 /home/cloud） */
+  code_updated_rel?: string | null
 }
 
 /** 活动资源上限（仅 UniSSO 用户受约束；admin/super 豁免）。 */
@@ -53,6 +57,8 @@ export interface PodDetail extends Pod {
   internal_host: string
   credentials: { db: any[]; minio: any[] }
   deploys: any[]
+  /** 最后一次代码更改（podwatch 维护）；无则 null */
+  code_updated?: { ts: number; rel?: string | null; scan?: number } | null
 }
 
 export const podsApi = {
