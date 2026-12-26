@@ -214,20 +214,30 @@ class TmuxBackend:
         return args
 
     def _fixed(self, pod, row, command, *params, tty=False):
+        # mouse stays off: with it on tmux grabs every drag for copy-mode and
+        # paints the selection in its own mode-style (default bg=yellow), while
+        # the browser/xterm paints its own blue selection on top.  The front-end
+        # copy path only reads xterm's selection, so that yellow layer can never
+        # be copied (Ctrl+C is forwarded to the shell instead).  With it off the
+        # outer xterm owns the drag; panes whose application requests the mouse
+        # (vim/htop/lazygit) still receive it, since tmux keeps forwarding the
+        # app's own requests.  mode-style is pinned to the platform blue so a
+        # copy-mode cursor left by the alt-screen scroll path never flashes yellow.
         configure_body = (
             "tmux -S \"$1\" "
             "set-option -t \"$2\" status off \\; "
             "set-option -t \"$2\" focus-events on \\; "
             "set-option -t \"$2\" extended-keys on \\; "
             "set-option -t \"$2\" base-index 1 \\; "
-            "set-option -t \"$2\" mouse on \\; "
+            "set-option -t \"$2\" mouse off \\; "
             "set-option -t \"$2\" automatic-rename off \\; "
             "set-option -t \"$2\" visual-bell off \\; "
             "set-option -t \"$2\" remain-on-exit off \\; "
             "set-option -w -t \"$2\" history-limit 10000 \\; "
             "set-option -w -t \"$2\" pane-base-index 1 \\; "
             "set-option -t \"$2\" set-clipboard on \\; "
-            "set-option -t \"$2\" allow-passthrough on")
+            "set-option -t \"$2\" allow-passthrough on \\; "
+            "set-option -t \"$2\" mode-style \"bg=colour33,fg=colour231\"")
         capture_body = (
             "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{pane_height}\") || exit $?; "
             "printf \"%s\\n\" \"$geometry\"; "
@@ -237,7 +247,7 @@ class TmuxBackend:
         # One PTY answers session liveness, optional Claude metadata and the
         # screen capture together: attachment must not pay for three execs.
         # Session options were already applied at create/restore time, so the
-        # hot inspect path skips re-applying all twelve set-options.
+        # hot inspect path skips re-applying all thirteen set-options.
         inspect_body = (
             "state=/home/cloud/.local/share/yatterra/claude-runtime/claude-state/\"$2\".json; "
             "enc=; "

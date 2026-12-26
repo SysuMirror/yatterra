@@ -18,7 +18,7 @@ import time
 
 import audit
 from flask import request
-from terminal_registry import TerminalError, authorize, ID_RE
+from terminal_registry import TerminalError, authorize, authorize_actor, ID_RE
 
 log = logging.getLogger("terminal")
 INPUT_MAX = 64 * 1024
@@ -98,6 +98,11 @@ class TerminalSocket:
         self.sid_terminals = {}  # sid -> set(ids), retained for compatibility
         self.graces = {}  # (terminal id, connection id) -> detached live record
         self.send_locks = {}  # sid -> lock serializing multi-packet emits
+        # Leaf lock guarding self.send_locks alone.  _send runs under rec['io_lock']
+        # (the reader emits output while holding it), so it must never touch self.lock:
+        # self.lock->io_lock (close/attach) and io_lock->self.lock would be an ABBA
+        # deadlock that wedges every event handler on the single realtime worker.
+        self.send_guard = Lock()
         self.lock = RLock()
         self.rates = {}  # (sid,event) -> [second,count]
         self.grace_seconds = GRACE_SECONDS
@@ -127,7 +132,7 @@ class TerminalSocket:
         # its attachment cannot interleave with another terminal's frame.
         if not sid:
             return
-        with self.lock:
+        with self.send_guard:
             lock = self.send_locks.get(sid)
             if lock is None:
                 lock = Lock()
@@ -167,8 +172,11 @@ class TerminalSocket:
             raise TerminalError("BAD_CONNECTION", "connection_id 无效")
         return tid, cid
 
-    def _authorize_terminal(self, row):
-        actor, info = authorize(row["pod"])
+    def _authorize_terminal(self, row, actor=None):
+        if actor is None:
+            actor, info = authorize(row["pod"])
+        else:
+            actor, info = authorize_actor(actor, row["pod"])
         if row["scope"] != "shared" and row["owner"] != actor["username"]:
             raise TerminalError("FORBIDDEN", "无权访问个人终端", 403)
         return actor, info
@@ -208,7 +216,7 @@ class TerminalSocket:
                 if duplicate is not None:
                     return
             row = self.registry.get(tid)
-            self._authorize_terminal(row)
+            actor, _info = self._authorize_terminal(row)
             if row["archived_at"]:
                 raise TerminalError("SESSION_GONE", "终端已结束", 409)
             cols = dimension(data.get("cols"), 2, 500, 80)
@@ -217,7 +225,8 @@ class TerminalSocket:
             self._close_stale_graces(tid, cid, take_over)
             if not take_over:
                 resumed = self._try_resume(row, tid, cid, cols, rows,
-                                           data.get("resume_seq"), binary_output, request.sid)
+                                           data.get("resume_seq"), binary_output, request.sid,
+                                           actor=actor)
                 if resumed is not None:
                     audit.record("terminal_resume",
                                  detail=self._detail("attach", tid, cid, result="resumed", row=row))
@@ -279,6 +288,7 @@ class TerminalSocket:
                                 self.sid_terminals.pop(old_sid, None)
                         self.sid_terminals.setdefault(request.sid, set()).add(tid)
                     existing["generation"] = existing.get("generation", 0) + 1
+                    existing["actor"] = actor
                     existing["cancel"].set()
                     existing["retry_attempt"] = 0
                     existing["retry_pending"] = False
@@ -337,7 +347,8 @@ class TerminalSocket:
                            "scroll_lock": Lock(), "scroll_pending": 0,
                            "decoder": codecs.getincrementaldecoder("utf-8")("replace"),
                            "binary_output": binary_output, "out_carry": b"",
-                           "outbuf": deque(), "outbuf_bytes": 0, "grace": False}
+                           "outbuf": deque(), "outbuf_bytes": 0, "grace": False,
+                           "actor": actor}
                 rec.update(generation=rec.get("generation", 0) + 1,
                            cancel=Event(), retry_attempt=0, stable_since=time.monotonic(),
                            connected_at=0.0, cols=cols, rows=rows,
@@ -422,7 +433,8 @@ class TerminalSocket:
                 if take_over or key[1] != cid:
                     self._close_locked(rec, notify=False, announce=False)
 
-    def _try_resume(self, row, tid, cid, cols, rows, resume_seq, binary_output, sid):
+    def _try_resume(self, row, tid, cid, cols, rows, resume_seq, binary_output, sid,
+                    actor=None):
         """Resume a same-CID reconnect from the retention buffer when possible."""
         if not isinstance(resume_seq, int) or isinstance(resume_seq, bool) or resume_seq < 0:
             return None
@@ -457,6 +469,7 @@ class TerminalSocket:
                 rec["grace"] = False
                 rec["sid"] = sid
                 rec["row"] = row
+                rec["actor"] = actor
                 rec["auth_at"] = time.monotonic()
                 rec["cols"], rec["rows"] = cols, rows
                 rec["binary_output"] = binary_output
@@ -777,7 +790,7 @@ class TerminalSocket:
                 continue
             self._close(rec)
             audit.record("terminal_detach", detail=self._detail("disconnect", rec["tid"], rec["cid"], row=rec["row"]))
-        with self.lock:
+        with self.send_guard:
             self.send_locks.pop(sid, None)
 
     def _current(self, rec, generation):
@@ -965,7 +978,9 @@ class TerminalSocket:
             master = proc = None
             try:
                 row = self.registry.get(rec["tid"])
-                self._authorize_terminal(row)
+                # Background thread: no Flask context, so re-verify with the
+                # actor captured at attach instead of resolving the user.
+                self._authorize_terminal(row, actor=rec.get("actor"))
                 if row["archived_at"] or row.get("lost"):
                     raise TerminalError("SESSION_GONE", "终端已结束", 409)
                 if self.backend.pod_uid(row["pod"]) != row["pod_uid"]:

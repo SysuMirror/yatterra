@@ -427,9 +427,13 @@ class Registry:
                 and (row["lease_until"] or 0) > self.now())
 
 
-def authorize(pod, level="member"):
-    """Resolve actor and pod, rechecking membership on every call."""
-    actor = current_user_obj()
+def authorize_actor(actor, pod, level="member"):
+    """Recheck pod membership for an already-resolved actor.
+
+    Background threads (transport replacement) have no Flask request context,
+    so they must re-verify with the actor captured at attach time instead of
+    resolving the current user from ``g``.
+    """
     pod_info = groups.load_state().get("groups", {}).get(pod)
     if not actor:
         raise TerminalError("FORBIDDEN", "未登录", 401)
@@ -438,6 +442,11 @@ def authorize(pod, level="member"):
     if not users.can_pod(actor, pod_info, level):
         raise TerminalError("FORBIDDEN", "无权访问该 Pod 终端", 403)
     return actor, pod_info
+
+
+def authorize(pod, level="member"):
+    """Resolve actor and pod, rechecking membership on every call."""
+    return authorize_actor(current_user_obj(), pod, level)
 
 
 def can_manage(row, actor, pod_info):

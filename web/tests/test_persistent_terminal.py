@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -168,8 +169,9 @@ class TransportTests(unittest.TestCase):
         args = self.backend._fixed("g", self.row(), "attach")
         joined = " ".join(args)
         for option in ("focus-events on", "extended-keys on", "history-limit 10000",
-                       "mouse on", "automatic-rename off", "visual-bell off",
-                       "remain-on-exit off", "status off", "set-clipboard on", "allow-passthrough on"):
+                       "mouse off", "automatic-rename off", "visual-bell off",
+                       "remain-on-exit off", "status off", "set-clipboard on",
+                       "allow-passthrough on", "mode-style \"bg=colour33,fg=colour231\""):
             self.assertIn(option, self.backend._fixed("g", self.row(), "configure")[args.index("-c") + 1])
         self.assertIn("LANG=C.UTF-8", args)
         self.assertIn("LC_ALL=C.UTF-8", args)
@@ -333,6 +335,45 @@ class SocketTests(unittest.TestCase):
             self.assertEqual(self.events("sid-1", "terminal_error")[-1]["code"], "TAKEOVER_REQUIRED")
         rec = self.terminal.attachments[row["id"]]
         self.assertEqual(rec["cid"], "conn-bbbb")
+        self.terminal._close(rec)
+
+    def test_send_never_waits_on_the_global_lock(self):
+        # The reader emits output while holding rec["io_lock"]
+        # (_emit_output_locked); a concurrent close holds self.lock and then
+        # takes io_lock (_close_transport). If _send also took self.lock the
+        # two orders would ABBA-deadlock the single realtime worker and wedge
+        # every terminal on "正在恢复终端…".
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        done = threading.Event()
+
+        def emit():
+            with rec["io_lock"]:
+                self.terminal._safe_send("sid-1", "terminal_output",
+                                         {"terminal_id": row["id"], "seq": 1, "data": "x"})
+            done.set()
+
+        with self.terminal.lock:  # a closer holding self.lock while it waits for io_lock
+            threading.Thread(target=emit, daemon=True).start()
+            self.assertTrue(done.wait(2), "emit blocked on self.lock while holding io_lock")
+        self.terminal._close(rec)
+
+    def test_transport_loop_reauthorizes_without_request_context(self):
+        # _transport_loop runs in a background thread with no Flask context,
+        # so it must re-verify with the actor captured at attach.
+        self.create()
+        row = self.reg.visible("g", "alice")[0]
+        with self.context("sid-1"):
+            self.terminal.attach({"terminal_id": row["id"], "connection_id": "conn-aaaa"})
+        rec = self.terminal.attachments[row["id"]]
+        self.assertEqual(rec["actor"]["username"], "alice")
+        with patch("terminal_socket.authorize",
+                   side_effect=AssertionError("must not resolve the user from request context")):
+            actor, _info = self.terminal._authorize_terminal(row, actor=rec["actor"])
+        self.assertEqual(actor["username"], "alice")
         self.terminal._close(rec)
 
     def test_observers_are_readonly_and_disconnect_independently(self):
