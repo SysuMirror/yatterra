@@ -178,7 +178,13 @@ export default function Login() {
         }}
       />
 
-      <div className="absolute right-5 top-5 z-20 flex items-center gap-1 rounded-full border border-white/[.12] bg-white/[.05] p-1 backdrop-blur-md sm:right-8 sm:top-8" role="group" aria-label="Language / 语言">
+      {/* iOS 独立 PWA:语言切换固定在右上角,须让开灵动岛/状态栏(env(safe-area-inset-top)),否则点不到 */}
+      <div
+        className="absolute right-5 z-20 flex items-center gap-1 rounded-full border border-white/[.12] bg-white/[.05] p-1 backdrop-blur-md sm:right-8"
+        role="group"
+        aria-label="Language / 语言"
+        style={{ top: 'calc(var(--sat) + 1.25rem)' }}
+      >
         {LANGS.map(item => (
           <button
             key={item.id}

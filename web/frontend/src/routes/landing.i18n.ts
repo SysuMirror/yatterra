@@ -190,8 +190,8 @@ const zhCN = {
   reportsSection: {
     eyebrow: '技术报告',
     lines: ['取舍写在报告里。', '可以先读，再进来。'],
-    desc: '入口怎么接、助手和工具怎么受控、没有运维团队时这一层怎么保持可靠、访客碰到主机时哪一层必须关上。四份报告分开写。',
-    leads: ['连不上的时候，入口和调度怎么接。', '模型进了平台之后，助手和工具怎么受控。', '没有运维团队时，这一层怎么自己保持可靠。', '访客会话也能碰到主机时，哪一层必须默认关上。'],
+    desc: '一个多租户算力平台，本需一整队 SRE 和 SecOps；这里只有一个管理员。于是运维大量交给自动化与语言模型——直到匿名访客真的碰到了宿主凭据。这七份报告记下的，是守住这条线的三条不变量：确定性的放置与准入、每个边界都默认失败关闭、以及任何 Agent 可改动之物都需人工把关的 compare-and-swap。同三条不变式层层复现，一直落到终端：一个会话在其容器之外存活，靠的是唯一的活性判据、单写租约，与乐观的修订守卫。',
+    leads: ['连不上的时候，入口和调度怎么接。', '模型进了平台之后，助手和工具怎么受控。', '没有运维团队时，这一层怎么自己保持可靠。', '访客会话也能碰到主机时，哪一层必须默认关上。', '平台要长大，生命周期的边界怎么划清。', '容器秒生秒死，终端会话怎么活下来。', '扫到问题之后，谁来判断、怎么处置、又怎么安全公开。'],
     readMore: '打开这份报告',
   },
   closing: {
@@ -390,8 +390,8 @@ const en: LandingCopy = {
   reportsSection: {
     eyebrow: 'Reports',
     lines: ['The decisions are written down.', 'Read them before you come in.'],
-    desc: 'How entry and scheduling are joined, how assistants and tools stay governed, how the layer stays reliable without an operations team, and what stays shut when a guest session can reach the host. Four reports, one each.',
-    leads: ['When machines cannot be reached: how entry and scheduling are joined.', 'Once models are on the platform: how assistants and tools stay governed.', 'With no operations team: how the layer keeps itself reliable.', 'When a guest session can reach the host: what stays shut by default.'],
+    desc: 'A multi-tenant compute platform normally needs an SRE team and a SecOps team; ours has one administrator. Operations are therefore handed largely to automation and language-model agents — until an anonymous guest really did reach host credentials. These seven reports record the three invariants that hold the line: deterministic placement and admission, fail-closed safety at every boundary, and human-gated compare-and-swap for anything an agent may change. The same three recur layer by layer, down to the terminal, where a session outlives the container it runs in under one liveness oracle, a single-writer lease, and an optimistic revision guard.',
+    leads: ['When machines cannot be reached: how entry and scheduling are joined.', 'Once models are on the platform: how assistants and tools stay governed.', 'With no operations team: how the layer keeps itself reliable.', 'When a guest session can reach the host: what stays shut by default.', 'As the platform grows: how its lifecycle boundaries are drawn.', 'When containers live and die in seconds: how a terminal survives.', 'After a finding surfaces: how it is judged, acted on, and published safely.'],
     readMore: 'Open this report',
   },
   closing: {
@@ -588,8 +588,8 @@ const zhHK: LandingCopy = {
   reportsSection: {
     eyebrow: '技術報告',
     lines: ['取捨寫喺報告入面。', '可以先讀，再入嚟。'],
-    desc: '入口點樣接、助手同工具點樣受控、冇運維團隊嗰陣呢一層點樣保持可靠、訪客碰到主機嗰陣邊一層一定要閂住。四份報告分開寫。',
-    leads: ['連唔上嘅時候，入口同調度點樣接。', '模型入咗平台之後，助手同工具點樣受控。', '冇運維團隊，呢一層點樣自己保持可靠。', '訪客連到主機嗰陣，邊一層一定要預設閂住。'],
+    desc: '一個多租戶算力平台，本需一整隊 SRE 同 SecOps；呢度淨係一個管理員。所以運維好多交晒畀自動化同語言模型——直到真係有匿名訪客摸到宿主憑據。呢七份報告記低嘅，係守住條線嘅三條不變量：確定性嘅放置同准入、每個邊界都預設失敗關閉、同任何 Agent 改得到嘅嘢都要人把關嘅 compare-and-swap。同樣三條不變量層層復現，直落到終端：一個會話喺佢容器之外存活，靠嘅係唯一嘅活性判據、單寫租約，同樂觀嘅修訂守衛。',
+    leads: ['連唔上嘅時候，入口同調度點樣接。', '模型入咗平台之後，助手同工具點樣受控。', '冇運維團隊，呢一層點樣自己保持可靠。', '訪客連到主機嗰陣，邊一層一定要預設閂住。', '平台要長大，生命週期邊界點樣劃清。', '容器秒生秒死，終端會話點樣活落去。', '掃到問題之後，邊個判斷、點樣處置、又點安全公開。'],
     readMore: '打開呢份報告',
   },
   closing: {

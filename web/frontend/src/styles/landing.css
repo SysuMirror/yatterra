@@ -54,7 +54,9 @@
 /* Scroll progress line */
 .terra-scroll-progress { position: fixed; top: 0; left: 0; right: 0; height: 1px; z-index: 60; transform-origin: 0 50%; background: rgba(245, 245, 244, .55); pointer-events: none; }
 
-.terra-header { position: sticky; top: 0; z-index: 50; border-bottom: 1px solid var(--terra-border); background: rgba(12, 12, 14, .8); backdrop-filter: blur(20px); transition: background .3s ease, border-color .3s ease; }
+/* iOS 独立 PWA:页头贴顶(black-translucent + viewport-fit=cover),须整体下移一个安全区,
+   否则 nav 链接 / 登录按钮落在灵动岛下点不到。浏览器模式 inset=0,无影响。 */
+.terra-header { padding-top: env(safe-area-inset-top, 0px); position: sticky; top: 0; z-index: 50; border-bottom: 1px solid var(--terra-border); background: rgba(12, 12, 14, .8); backdrop-filter: blur(20px); transition: background .3s ease, border-color .3s ease; }
 .terra-header.is-scrolled { background: rgba(12, 12, 14, .92); }
 .terra-header-inner { display: flex; align-items: center; justify-content: space-between; height: 82px; gap: 24px; }
 .terra-brand { display: inline-flex; align-items: center; gap: 12px; color: var(--terra-ink); font-size: 20px; font-weight: 650; letter-spacing: -.6px; }

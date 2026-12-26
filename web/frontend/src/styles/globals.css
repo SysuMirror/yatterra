@@ -320,7 +320,15 @@ table th.num {
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 
 @media (min-width: 769px) {
-  main { overflow-y: auto; height: calc(100dvh - var(--topbar-h)); scroll-padding-top: 16px; }
+  /* 只作用于控制台内容区（_layout.tsx 里带 TopBar 偏移、标了 data-ux="ux-page-title" 的 main）。
+     两个坑都在于：本文件规则未分层（unlayered），优先级高于 @layer utilities（Tailwind v4），
+     会盖掉被命中元素上的 h-screen / overflow-hidden 等工具类：
+       1) 勿改回裸 `main` —— 会顺带命中 reports/landing 等整屏公开页 main，
+          使其矮掉一个 --topbar-h（48px）→ 底部露出 body 背景(--canvas 近白)形成留白；
+       2) :not([data-ide-canvas]) —— Web IDE 的 main 是整屏画布（手机横屏下父容器是 h-[100dvh]
+          而非 h-[calc(100dvh-var(--topbar-h))]），且意图就是 overflow-hidden 内部自管滚动，
+          不能被本规则压高/改成 overflow-y:auto。 */
+  main[data-ux="ux-page-title"]:not([data-ide-canvas]) { overflow-y: auto; height: calc(100dvh - var(--topbar-h)); scroll-padding-top: 16px; }
 }
 
 /* ── Ops HUD (threat globe) ── */

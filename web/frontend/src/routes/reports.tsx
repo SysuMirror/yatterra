@@ -31,8 +31,16 @@ function TerraMark({ small = false }: { small?: boolean }) {
 
 /** 报告页只提供 en / 繁體書面語 两语;全局偏好里的 zh-CN 一律归入繁中 */
 const UI = {
-  en: { back: 'Back to Home', home: 'Home', abstract: 'Abstract', footer: 'YatTerra Technical Reports', langLabel: 'EN' },
-  zh: { back: '返回首頁', home: '首頁', abstract: '摘要', footer: 'YatTerra 技術報告', langLabel: '繁中' },
+  en: {
+    back: 'Back to Home', home: 'Home', abstract: 'Abstract', footer: 'YatTerra Technical Reports', langLabel: 'EN',
+    tierCore: 'CORE', tierNote: 'NOTE',
+    thesis: 'One administrator, a multi-tenant GPU fabric, and language models inside the operational loop — and the invariants that keep it safe: deterministic placement and admission, fail-closed safety at every boundary, and human-gated compare-and-swap for anything an agent may change. The same three recur at every layer, down to the terminal that outlives its container.',
+  },
+  zh: {
+    back: '返回首頁', home: '首頁', abstract: '摘要', footer: 'YatTerra 技術報告', langLabel: '繁中',
+    tierCore: 'CORE', tierNote: 'NOTE',
+    thesis: '一個管理員、多租戶算力，與走進運維迴路的語言模型——守住它的，是三條不變量：確定性的放置與准入、每個邊界都預設失敗關閉、以及任何 Agent 可改動之物都需人工把關的 compare-and-swap。同三條不變量層層復現，直落到終端。',
+  },
 } as const
 
 function LangToggle({ zh, ui }: { zh: boolean; ui: (typeof UI)['en'] | (typeof UI)['zh'] }) {
@@ -154,7 +162,13 @@ export default function Reports() {
   return (
     <main
       className="relative h-screen overflow-hidden bg-[var(--report-bg)] text-[var(--report-ink)]"
-      style={{ backgroundImage: 'radial-gradient(circle at 15% 10%, rgba(71, 103, 210, .23), transparent 36%), radial-gradient(circle at 84% 85%, rgba(108, 68, 184, .2), transparent 34%)' }}
+      style={{
+        // iOS 独立 PWA(black-translucent + viewport-fit=cover)下,本页无平台 TopBar,
+        // 顶部筛选框/报告切换条会落在灵动岛/状态栏条内被系统吞掉点击 → 自行预留安全区。
+        // 浏览器模式 env(safe-area-inset-top)=0,不影响;h-screen(border-box)下整体下移,底边仍贴满。
+        paddingTop: 'var(--sat)',
+        backgroundImage: 'radial-gradient(circle at 15% 10%, rgba(71, 103, 210, .23), transparent 36%), radial-gradient(circle at 84% 85%, rgba(108, 68, 184, .2), transparent 34%)',
+      }}
     >
       <div
         className="pointer-events-none absolute inset-0 opacity-[.18]"
@@ -184,6 +198,9 @@ export default function Reports() {
           </div>
 
           <nav className="flex-1 space-y-1 overflow-y-auto px-4 pb-6">
+            <div className="mx-3 mb-3 border-l-2 border-cyan-300/20 pl-2.5">
+              <p className="pt-0.5 text-[10.5px] leading-[1.7] text-slate-500">{ui.thesis}</p>
+            </div>
             {visibleReports.length === 0 && <p className="px-3 py-2 text-xs text-slate-500">没有匹配的报告</p>}
             {visibleReports.map(r => {
               const isActive = r.id === activeReport
@@ -200,7 +217,10 @@ export default function Reports() {
                       <FileText size={15} className={isActive ? 'text-cyan-200' : 'text-slate-500'} />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-[10px] font-semibold tracking-[.16em] text-cyan-100/60">{r.label}</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold tracking-[.16em] text-cyan-100/60">{r.label}</span>
+                        <span className={`rounded-full border px-1.5 py-px text-[9px] font-semibold tracking-[.1em] ${r.tier === 'note' ? 'border-white/[.12] text-slate-400' : 'border-cyan-200/25 text-cyan-200/70'}`}>{r.tier === 'note' ? ui.tierNote : ui.tierCore}</span>
+                      </span>
                       <span className="mt-0.5 block truncate text-[13px] font-medium">{r.title}</span>
                     </span>
                   </button>
@@ -293,6 +313,7 @@ export default function Reports() {
                 <p className="mb-5 flex items-center gap-2 text-xs font-medium uppercase tracking-[.28em] text-cyan-200/70">
                   <Orbit size={14} />
                   {report.label} · {report.date}
+                  <span className={`rounded-full border px-2 py-0.5 text-[9px] tracking-[.18em] ${report.tier === 'note' ? 'border-white/[.12] text-slate-400' : 'border-cyan-200/25 text-cyan-200/70'}`}>{report.tier === 'note' ? ui.tierNote : ui.tierCore}</span>
                 </p>
                 <h1 className="text-3xl font-semibold leading-[1.15] text-white sm:text-[38px]">{report.title}</h1>
                 {report.subtitle && (

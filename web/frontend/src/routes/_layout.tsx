@@ -190,6 +190,7 @@ export default function MainLayout() {
         <Sidebar forceMobile={ideMobile} />
         <main
           data-ux="ux-page-title"
+          data-ide-canvas={isIdePage ? '' : undefined}
           {...edgeBind()}
           className={
             isIdePage

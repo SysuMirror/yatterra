@@ -649,5 +649,12 @@
     "kind": "fix",
     "source": "frontend/src/routes/infra/proxy.tsx",
     "marker": "ux-proxy-port"
+  },
+  {
+    "page": "/ops/scan",
+    "inconvenience": "安全巡检的问题列表不能只看高危项，处置建议要逐条展开才看得到。",
+    "kind": "fix",
+    "source": "frontend/src/routes/ops/scan.tsx",
+    "marker": "ux-ops-scan-filter"
   }
 ]
