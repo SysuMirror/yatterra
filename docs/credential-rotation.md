@@ -29,7 +29,7 @@
 
 ## 已完成的安全轮换记录（2026-12-18）
 
-1. 4 台远端节点验证 `identity_file` 登录与 `sudo -n true` 成功。
+1. 逐台远端节点验证 `identity_file` 登录与 `sudo -n true` 成功。**必须**跑 `python3 scripts/fleet_key_check.py`（用平台同款 ssh 参数 `IdentitiesOnly+BatchMode`、`sudo -n`，不借 ssh-agent）——2026-12-18 这轮曾漏装 spark 的新 fleet 公钥，交互 ssh 因 agent 里的旧 key 仍能登录把问题掩盖了，直到删组时报 `Permission denied (publickey)` 才暴露。
 2. 退役 `remote_hosts.json` 中明文 `password`/`sudo_password`，写 `sudo_nopasswd: true`，文件 0600。
 3. 轮换 4 台远端节点 `sse` 登录密码（随机生成不存储），验证旧密码失败、key+sudo 正常。
 4. 轮换 frpc admin 密码、frps admin 密码和 frps auth token；同步 WZ8 `frpc.toml`、`frpc-internal.toml` 及 spark 的 `frpc.toml`、`frpc-comfyui.toml`；管理面绑定 loopback，移除 `web-gui`，配置文件 600；验证 170 条本地隧道与公网健康检查恢复。

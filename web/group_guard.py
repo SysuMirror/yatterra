@@ -8,16 +8,21 @@ Safe means no pod restart and no cross-node copy:
   → mount it
 - a finished move left ``source_cleanup`` → delete that leftover tree when
   the two nodes do not share a disk
+- a group directory exists on a node with no matching group record (a delete
+  that could not reach the node, or one that crashed) → reclaim the whole tree
+  once it is old enough, guarded against a wiped/short ``groups.json``
 
 CPU/memory limit drift is reported and left for the owner. Shrinking /data,
 moving a pod, and restarting it are never done from this loop.
 """
 import logging
 import os
+import re
 import threading
 import time
 
 import audit
+import siteconf
 
 log = logging.getLogger("group_guard")
 
@@ -26,6 +31,29 @@ _cache = {}
 _cache_lock = threading.Lock()
 _started = False
 _start_lock = threading.Lock()
+
+# --- orphan group-disk reaper --------------------------------------------- #
+# A group directory whose name is not in groups.json is disk left behind by a
+# delete that never finished (node unreachable, crash, endpoint down). Reclaim
+# it, but only under guards, because a *wiped* groups.json would otherwise make
+# every directory look orphaned — that is exactly the pg-volume-loss shape and
+# must never turn into a mass delete.
+ORPHAN_ENABLED = (os.environ.get("YATTERRA_ORPHAN_REAP", "1").strip().lower()
+                  not in ("0", "false", "no", "off"))
+# Only touch a directory that has been orphaned for at least this long, so a
+# group created a moment ago (dir made before its record is saved) is safe.
+ORPHAN_GRACE = int(os.environ.get("YATTERRA_ORPHAN_GRACE_S", "3600"))
+# Refuse a sweep whose candidates exceed this share of the live groups.
+ORPHAN_MAX_SHARE = float(os.environ.get("YATTERRA_ORPHAN_MAX_SHARE", "0.34"))
+ORPHAN_MIN = int(os.environ.get("YATTERRA_ORPHAN_MIN", "4"))
+# Extra never-reap names (comma separated), e.g. a hand-placed helper dir.
+ORPHAN_PROTECT = {n.strip() for n in
+                  os.environ.get("YATTERRA_ORPHAN_PROTECT", "").split(",") if n.strip()}
+# The exact rule create_group enforces (groups.py): lowercase alnum + '-',
+# <= 57 chars. Anything else under the data root is not a group directory.
+_ORPHAN_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\Z")
+_ORPHAN_NAME_MAX = 57
+
 
 
 def _gi(n):
@@ -51,6 +79,144 @@ def _live_limits(name):
 def _default_probe(name, node):
     import hdd_quota
     return hdd_quota.probe(name, None if node in (None, "", "auto") else node)
+
+
+def _scan_node(node):
+    """``(ok, {name: age_seconds})`` for dirs under GROUP_DATA_ROOT on ``node``.
+
+    ``ok`` is False only when the node could not be read (SSH/key failure) —
+    a node whose data root does not exist yet returns ``(True, {})`` so a plain
+    "nothing there" never masquerades as an outage.
+    """
+    import nodes
+    import shlex
+    root = shlex.quote(str(siteconf.GROUP_DATA_ROOT).rstrip("/"))
+    script = (
+        'd=' + root + '; [ -d "$d" ] || exit 0; '
+        'now=$(date +%s); '
+        'for p in "$d"/*/; do [ -d "$p" ] || continue; '
+        'n=${p%/}; n=${n##*/}; '
+        'a=$(stat -c %Y "$p" 2>/dev/null || echo "$now"); '
+        'echo "$n $((now-a))"; done'
+    )
+    ok, out = nodes.run_on(node, script, timeout=30)
+    if not ok:
+        return False, (out or "").strip()[:200]
+    dirs = {}
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            dirs[parts[0]] = int(parts[1])
+        except ValueError:
+            continue
+    return True, dirs
+
+
+def _deploy_exists(name):
+    """True / False when ``group-<name>`` is knowably (not) deployed, None when
+    kubectl cannot tell. Only a definite False clears a name for reaping — a
+    failed or unreadable query must never be read as "the pod is gone"."""
+    import groups
+    try:
+        r = groups.kubectl("get", "deployment", f"group-{name}",
+                            check=False, timeout=15)
+    except Exception:
+        return None
+    if r.returncode == 0:
+        return True
+    err = (getattr(r, "stderr", "") or "") + (getattr(r, "stdout", "") or "")
+    if "NotFound" in err or "not found" in err.lower():
+        return False
+    return None
+
+
+def reap_orphans(report_only=False):
+    """Reclaim group directories on every node whose group no longer exists.
+
+    Safe by construction: never runs against an empty groups.json, skips names
+    that are not group names, only touches dirs older than ORPHAN_GRACE, and
+    aborts a whole sweep whose candidate count is a suspicious share of the
+    live groups (the wiped-state signature). Returns a report dict.
+    """
+    import groups
+    import nodes
+    out = {"reaped": [], "failed": [], "skipped": [], "unreachable": [],
+           "suspect": False, "dry_run": bool(report_only)}
+    if not ORPHAN_ENABLED:
+        return out
+    try:
+        state = groups.load_state()
+    except Exception as e:
+        log.warning("orphan reap: load_state failed: %s", e)
+        return out
+    live = set((state.get("groups") or {}).keys())
+    if not live:
+        out["suspect"] = True
+        return out
+    protected = ORPHAN_PROTECT | live | {"lost+found"}
+    cands = []
+    for node in groups._disk_nodes():
+        ok, info = _scan_node(node)
+        if not ok:
+            out["unreachable"].append({"node": node, "error": info})
+            # An auth failure here is exactly the "rotation missed a host"
+            # symptom: record it so it is not only discovered at delete time.
+            if "publickey" in info or "Permission denied" in info:
+                audit.record("orphan_scan_auth_failed",
+                             detail=f"{node}: {info}", module="group_guard")
+            continue
+        for name, age in info.items():
+            if (name in protected or len(name) > _ORPHAN_NAME_MAX
+                    or not _ORPHAN_NAME.fullmatch(name)):
+                continue
+            if age < ORPHAN_GRACE:
+                out["skipped"].append({"name": name, "node": node,
+                                       "reason": "recent", "age_s": age})
+                continue
+            cands.append((name, node))
+    # Belt and braces: a name with a live Deployment is not an orphan even if
+    # its record is missing (a pod that outlived a wiped record). Only a
+    # definite "no such deployment" clears a name to be reaped.
+    keep = []
+    for name, node in cands:
+        exists = _deploy_exists(name)
+        if exists is True:
+            out["skipped"].append({"name": name, "node": node, "reason": "live-pod"})
+        elif exists is None:
+            out["skipped"].append({"name": name, "node": node,
+                                   "reason": "kubectl-unknown"})
+        else:
+            keep.append((name, node))
+    cands = keep
+    names = {n for n, _ in cands}
+    if len(names) > max(ORPHAN_MIN, int(ORPHAN_MAX_SHARE * len(live))):
+        out["suspect"] = True
+        audit.record("orphan_reap_suspect",
+                     detail=f"候选 {len(names)} 个 / 活跃组 {len(live)} 个，"
+                            "疑似状态丢失，本次不回收", module="group_guard")
+        return out
+    if not cands:
+        return out
+    import hdd_quota
+    for name, node in cands:
+        if report_only:
+            out["reaped"].append({"name": name, "node": node})
+            continue
+        ok, err = nodes.run_on(node, hdd_quota.erase_script(name), timeout=180)
+        if ok:
+            out["reaped"].append({"name": name, "node": node})
+            audit.record("orphan_disk_reaped",
+                         detail=f"{name} @ {node}（组已不存在）", module="group_guard")
+        else:
+            out["failed"].append({"name": name, "node": node,
+                                  "error": (err or "").strip()[:200]})
+            audit.record("orphan_disk_reap_failed",
+                         detail=f"{name} @ {node}: {(err or '').strip()[:200]}",
+                         module="group_guard")
+    return out
+
 
 
 def inspect(name, refresh=False, probe=None, limits=None):
@@ -281,6 +447,10 @@ def tick():
             stamp = ",".join(a["code"] + a["message"] for a in done)[:80]
             _notify(name, stamp, "已自动修好 Pod 的磁盘",
                     f"{name}：" + "；".join(a["message"] for a in done))
+    try:
+        reap_orphans()
+    except Exception:
+        log.exception("orphan reap failed")
 
 
 def _loop():

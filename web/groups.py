@@ -1793,7 +1793,7 @@ def remove_group(name, progress=None):
     note = ""
     if errors:
         audit.record("delete_group_leftover", detail=f"{name} " + "; ".join(errors)[:500])
-        note = "组已删除；残留磁盘已记录，稍后由清理任务回收"
+        note = "组已删除；残留磁盘已记录，孤儿磁盘巡检会重试回收（group_guard）"
     _rep("done", "删除完成", "done", pct=100, detail=note)
 
 
