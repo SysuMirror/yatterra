@@ -34,6 +34,15 @@ deploy-rollback: ## Roll back to legacy yatterra-web
 deploy-status: ## Show active role units
 	$(PYTHON) $(ROOT)/scripts/deploy_roles.py status
 
+reload: ## Readiness-gated hot reload of the api role (no dropped requests)
+	sudo $(PYTHON) $(ROOT)/scripts/deploy_roles.py reload
+
+update: ## Self-update: pin a revision, build SPA, migrate, gated reload (ARGS="--rev x")
+	sudo $(PYTHON) $(ROOT)/scripts/self_update.py $(ARGS)
+
+deploy-adopt: ## Create the deploy checkout and point WEB_DIR at it (once)
+	sudo $(PYTHON) $(ROOT)/scripts/adopt_deploy_dir.py $(ARGS)
+
 backup-now: ## Snapshot platform state
 	sudo $(PYTHON) $(ROOT)/scripts/backup_state.py
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=Yatterra scheduled self-update (deploy the source repo's HEAD if it advanced)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=@SCRIPTS_DIR@
+EnvironmentFile=-@ENV_FILE@
+Environment=YATTERRA_CODE_DIR=@CODE_DIR@
+Environment=YATTERRA_DEV_ROOT=@ROOT@
+# A single-writer flock inside self_update.py serialises this against the
+# on-demand /api/system/update and the push webhook.
+ExecStart=@PYTHON@ @SCRIPTS_DIR@/self_update.py --gate fast
+Nice=10
+TimeoutStartSec=1800

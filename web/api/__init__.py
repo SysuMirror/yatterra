@@ -561,8 +561,11 @@ from .ai import ai_bp  # noqa: E402
 from .billing import billing_bp  # noqa: E402
 from .pay import pay_bp  # noqa: E402
 from .security import security_bp  # noqa: E402
+from .security_ai import security_ai_bp  # noqa: E402
 from .security_probe import security_probe_bp  # noqa: E402
 from .artex_ai import artex_ai_bp  # noqa: E402
+from .artex_ai_review import artex_ai_review_bp  # noqa: E402
+from .sysupdate import sysupdate_bp  # noqa: E402
 
 # 上面 `from .<mod> import ...` 会把同名的子模块挂到本包上,覆盖模块顶部
 # `import_module("users")` / `import audit` 绑定的顶层模块 —— 于是 v1 的
@@ -595,7 +598,10 @@ def register_all_blueprints(app):
     app.register_blueprint(billing_bp)
     app.register_blueprint(pay_bp)
     app.register_blueprint(security_bp)
+    app.register_blueprint(security_ai_bp)
     app.register_blueprint(security_probe_bp)
     app.register_blueprint(artex_ai_bp)
+    app.register_blueprint(artex_ai_review_bp)
+    app.register_blueprint(sysupdate_bp)
     from .maintenance import maintenance_bp
     app.register_blueprint(maintenance_bp)

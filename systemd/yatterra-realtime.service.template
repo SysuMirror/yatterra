@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=@ROOT@/web
+WorkingDirectory=@WEB_DIR@
 Environment=PYTHONUNBUFFERED=1
 Environment=KUBECONFIG=@KUBECONFIG@
 Environment=YATTERRA_ROLE=realtime

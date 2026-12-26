@@ -1,0 +1,22 @@
+[Unit]
+Description=Yatterra dev-tree watcher (event-driven auto-deploy trigger)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=@SCRIPTS_DIR@
+EnvironmentFile=-@ENV_FILE@
+Environment=YATTERRA_CODE_DIR=@CODE_DIR@
+Environment=YATTERRA_DEV_ROOT=@ROOT@
+# Runs the driver, which needs root to reload units; the driver's own flock
+# serialises it against the timer and the webhook.
+ExecStart=@PYTHON@ @SCRIPTS_DIR@/deploy_watcher.py @SCRIPTS_DIR@/self_update.py
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

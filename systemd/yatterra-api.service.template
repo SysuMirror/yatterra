@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=@ROOT@/web
+WorkingDirectory=@WEB_DIR@
 Environment=PYTHONUNBUFFERED=1
 Environment=KUBECONFIG=@KUBECONFIG@
 Environment=YATTERRA_ROLE=api
@@ -13,6 +13,9 @@ Environment=YATTERRA_GUNICORN_WORKERS=@API_WORKERS@
 Environment=YATTERRA_GUNICORN_MAX_REQUESTS=@API_MAX_REQUESTS@
 EnvironmentFile=@ENV_FILE@
 ExecStart=@PYTHON@ @GUNICORN@ -c gunicorn.conf.py -b @API_BIND@ run_api:app
+# Readiness-gated USR2 hot reload: new generation proven ready before the old
+# master drains. Failure keeps the old generation serving (see reload_role.py).
+ExecReload=@PYTHON@ @SCRIPTS_DIR@/reload_role.py --unit yatterra-api --readiness http://@API_BIND@/internal/readiness
 Restart=always
 RestartSec=3
 TimeoutStopSec=150

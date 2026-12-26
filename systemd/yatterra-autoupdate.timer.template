@@ -1,0 +1,17 @@
+[Unit]
+Description=Yatterra scheduled self-update timer
+Documentation=file://@ROOT@/docs
+
+[Timer]
+# Auto-deploy is ON by default: poll the dev tree every 10 min and deploy any
+# change through the gated pipeline (quality gate → build → hot reload →
+# rollback on failure). An unchanged tree is a cheap no-op, so the cadence can
+# be short. Jittered to avoid aligned stampedes.
+OnBootSec=5min
+OnUnitActiveSec=10min
+RandomizedDelaySec=60
+Persistent=false
+Unit=yatterra-autoupdate.service
+
+[Install]
+WantedBy=timers.target
