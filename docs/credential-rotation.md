@@ -45,3 +45,12 @@
    - 同步 `.env`、`db.conf`、`db_creds.json`、K8s Secret；按依赖顺序滚动重启 `db-svc`、`minio`、`qdrant`、`redis`、`postgres` 和平台角色。
    - 每步验证连接与业务健康；失败回滚旧 Secret/配置并重启。
 4. SSH 私钥：`/home/sse/.ssh/id_ed25519` 与 GitHub 共用，需同步换 GitHub key 和所有 authorized_keys 才能退役；按维护窗口独立执行。
+
+## 第二轮安全轮换（2026-12-18，ARTEX 复测修复）
+
+1. 用户口令：轮换 `mony`、`admin`、`unisso` 弱口令；删除 ARTEX probe 账号 `uni_680345f6-...` 与 `probe6471` 组/资源；全部旧 API token 清空，`api_tokens.token_hash` 升级为 `hmac$v1$`（pepper=env `YATTERRA_TOKEN_PEPPER` 或 `web/secret.key`，旧裸 sha256 验证时升级）。
+2. 会话：轮换 `.env YATTERRA_SECRET_KEY` + `web/secret.key`；`YATTERRA_SESSION_COOKIE_DOMAINS=host-only`（cookie 仍 HTTPS 下带 Secure/HttpOnly/SameSite=Lax，但不再下发父域 Domain）；`YATTERRA_OAUTH_NEW_USER_ROLE=guest`（OAuth 自动建号默认 guest）。
+3. 平台根凭据：轮换 MySQL root、Redis default ACL、Postgres postgres role、Qdrant api_key、MinIO root user/password（同步 K8s `db-creds`/`minio-creds`、`.env`、`db.conf`、`minio.conf`、`db_creds.json` 中 qdrant 记录，及 rag/ssemarket-rag/tuling 引用处），并滚动重启对应 platform-infra 组件与 yatterra 角色服务；轮换 `yatterra_fleet` MySQL 口令（`.runtime-fleet.env`）；轮换 ARTEX `jwt.key` 与 postgres `artex` 角色口令（`config.json`）。
+4. 主机/密钥：移除 spark/xfusion/egress 上 `fleet-root-persist` 后门公钥；轮换 `tencentcloud_ed25519`（同步 215 `/root/.ssh/authorized_keys`）、`ssedgx_tunnel`/`robodojo_tunnel`、spark `id_ed25519_gpu` 与 WZ8 `/home/sse/.ssh/id_ed25519`（host 侧授权全部改新 `id_ed25519_fleet`，`remote_hosts.json` 同步；旧 GitHub 用途 key 保留给用户自行轮换）；`k3s.yaml` 收紧 0600；停掉 spark `127.0.0.1:8899` http.server；`ssh-tunnel.service` 去掉明文口令改用 key；依赖 kubectl 的 `platform-infra-backup.service`、`ssemarket-internal-gen.service` 改 root 运行以适配 k3s.yaml 0600。
+5. ops agent：`YATTERRA_AUTO_APPROVE=off`；宿主机 runner/审批拒绝 Bearer（仅交互式 session）；敏感平台配置、`.env`/`.ssh`/`groups.json`/`remote_hosts.json`/`db_creds.json`/`secret.key` 等路径与平台根 glob 硬拒绝；`/api/agents/*` 只允许交互式 session 启动 host agent。
+6. 仍建议后续窗口处理：GitHub 用的 `/home/sse/.ssh/id_ed25519` 私钥同步更换 GitHub key；平台内组密码/租户凭据（groups.json、db_creds.json、minio_keys.json）按租户逐个轮换；NFS 导出（sec=sys/no_root_squash）迁移到鉴权/网络隔离；K8s Deployment 内明文 env 迁移到 Secret。

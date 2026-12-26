@@ -396,6 +396,13 @@ EXTRA_PUBLIC_HOSTS = _list("YATTERRA_EXTRA_PUBLIC_HOSTS", [])
 # domains, and that is deliberate. Empty = host-only cookie (previous behaviour).
 SESSION_COOKIE_DOMAINS = _list("YATTERRA_SESSION_COOKIE_DOMAINS", [f".{DOMAIN}"])
 
+# Cookie scopes the session cookie USED to live on and no longer does.  Browsers
+# may still hold a stale cookie under a legacy scope (e.g. after the cookie
+# moved to host-only), which would then be sent alongside the live one; the app
+# evicts those on response.  Never overlaps SESSION_COOKIE_DOMAINS in practice.
+SESSION_COOKIE_LEGACY_DOMAINS = _list(
+    "YATTERRA_SESSION_COOKIE_LEGACY_DOMAINS", [f".{DOMAIN}"])
+
 # --------------------------------------------------------------------------- #
 # Remote terminal / defense / OAuth / DNS configuration
 # --------------------------------------------------------------------------- #

@@ -7,6 +7,7 @@ from datetime import timedelta
 from flask import (Flask, request, redirect,
                    session, flash, Response, jsonify, g)
 from flask.sessions import SecureCookieSessionInterface
+from itsdangerous import BadSignature, SignatureExpired
 from flask_socketio import SocketIO, emit
 from flask_compress import Compress
 import runtime_config
@@ -159,6 +160,37 @@ class _HostAwareSessionInterface(SecureCookieSessionInterface):
             return True
         return False
 
+    def open_session(self, app, request):
+        """Read the newest request cookie that actually verifies.
+
+        After the session cookie moved off the shared ``.<domain>`` scope (and
+        the signing key rotated), browsers still holding the old shared-domain
+        cookie send it *before* the fresh host-only one (cookies are ordered
+        oldest-first).  Flask's default reads only the first with
+        ``request.cookies.get(name)`` — i.e. the stale, now-invalid copy —
+        which silently logs the user out.  Instead, verify every same-name
+        cookie and use the newest valid one.
+        """
+        s = self.get_signing_serializer(app)
+        if s is None:
+            return None
+        name = self.get_cookie_name(app)
+        getlist = getattr(request.cookies, "getlist", None)
+        if getlist is not None:
+            values = getlist(name)
+        else:  # pragma: no cover - plain dict fallback
+            v = request.cookies.get(name)
+            values = [v] if v else []
+        max_age = int(app.permanent_session_lifetime.total_seconds())
+        for val in reversed(values):
+            if not val:
+                continue
+            try:
+                return self.session_class(s.loads(val, max_age=max_age))
+            except (BadSignature, SignatureExpired):
+                continue
+        return self.session_class()
+
 
 app.session_interface = _HostAwareSessionInterface()
 
@@ -186,6 +218,36 @@ def _set_cache_headers(resp):
         resp.headers["Cache-Control"] = "no-cache"
     # send_file may have supplied a future expiry using the static default.
     resp.headers.pop("Expires", None)
+    return resp
+
+@app.after_request
+def _evict_legacy_session_cookie(resp):
+    """Expire same-name session cookies left behind on a former cookie scope.
+
+    On 2026-12-18 the session cookie moved off the shared ``.<domain>`` scope
+    (and the signing key rotated), so a browser still carrying the old
+    ``.<domain>`` cookie sends it alongside the fresh host-only one — the
+    stale copy shadowed the new one.  ``open_session`` now tolerates that, and
+    here we also evict the dead credential so it stops being sent at all.  The
+    deletion mirrors the current request's Secure flag (an insecure origin
+    cannot evict a Secure cookie) and never touches immutable-cached assets.
+    """
+    if request.path.startswith("/static/") or "/assets/" in request.path:
+        return resp
+    try:
+        secure = bool(app.session_interface.get_cookie_secure(app))
+    except Exception:
+        secure = False
+    host = (request.headers.get("X-Forwarded-Host") or request.host or "")
+    host = host.split(",")[0].strip().split(":")[0].lower()
+    current = {(d or "").lower() for d in (siteconf.SESSION_COOKIE_DOMAINS or [])}
+    for dom in getattr(siteconf, "SESSION_COOKIE_LEGACY_DOMAINS", []) or []:
+        d = (dom or "").lower()
+        if not d or d in current:
+            continue  # never evict a scope we are actively using
+        if host == d.lstrip(".") or host.endswith(d):
+            resp.delete_cookie(app.config["SESSION_COOKIE_NAME"], path="/",
+                               domain=d, secure=secure, samesite="Lax")
     return resp
 
 def login_required():
@@ -234,7 +296,7 @@ def user_perms_list():
 # pod_info: (pod_name, action) for pod routes, or None.
 # action ∈ create/view/terminal/control/env/deploy/delete/join/manage
 def route_perm(path):
-    if path in ("/deploy/webhook", "/deploy-internal/report"):
+    if path in ("/deploy/webhook", "/deploy-internal/report", "/update/webhook"):
         return None, None
     if path.startswith("/access") or path.startswith("/profile"):
         return None, None
@@ -326,6 +388,9 @@ def guard():
         # External webhook paths — must reach Flask route handlers
         elif path.startswith('/deploy/'):
             pass  # fall through to Flask route handlers
+        # Platform self-update webhook — must reach the Flask handler, not SPA
+        elif path.startswith('/update/'):
+            pass  # fall through to Flask route handlers
         # Health check — must reach Flask route handler
         elif path == '/health':
             pass  # fall through to Flask route handler
@@ -366,7 +431,7 @@ def guard():
     if request.path.startswith("/api/"):
         return
     # token-authed external endpoints — no login required
-    if request.path in ("/deploy/webhook", "/deploy-internal/report"):
+    if request.path in ("/deploy/webhook", "/deploy-internal/report", "/update/webhook"):
         return
     if not login_required():
         return redirect("/login")
@@ -411,7 +476,7 @@ def csrf_protect():
     if request.path.startswith("/api/"):
         return
     # token-authed external endpoints — exempt from CSRF
-    if request.path in ("/deploy/webhook", "/deploy-internal/report", "/login/guest"):
+    if request.path in ("/deploy/webhook", "/deploy-internal/report", "/update/webhook", "/login/guest"):
         return
     # harness 删除由 SPA dev 页用裸 fetch POST(不带 CSRF token);与 webhook
     # 同理豁免,权限仍由 route_perm 的 dev.harness 把关。
@@ -702,6 +767,22 @@ def _term_reader(rec, master):
 # 用作 redirect_uri,属死代码;该文件归其他模块管,勿在此删,也不要把
 # redirect_uri 改成 /api/auth/callback/*(会与已注册的 URI 不符导致 code 交换失败)。
 
+_OAUTH_NEW_USER_ROLE_ENV = "YATTERRA_OAUTH_NEW_USER_ROLE"
+_OAUTH_AUTO_PROVISION_ENV = "YATTERRA_OAUTH_AUTO_PROVISION"
+
+
+def _oauth_new_user_role():
+    """Role for a brand-new OAuth auto-provisioned account (default: guest)."""
+    raw = (os.environ.get(_OAUTH_NEW_USER_ROLE_ENV) or "").strip().lower()
+    return raw if raw in ("guest", "user") else "guest"
+
+
+def _oauth_auto_provision_enabled():
+    """OAuth callbacks may create new accounts unless explicitly disabled."""
+    raw = (os.environ.get(_OAUTH_AUTO_PROVISION_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
 @app.route("/oauth/callback/ssemarket")
 def oauth_callback_ssemarket():
     """Handle ssemarket OAuth2 callback (login or bind)."""
@@ -758,8 +839,13 @@ def oauth_callback_ssemarket():
             username = f"sse_{user_id}"
             existing = users.get_user(username)
             if not existing:
-                users.create_user(username, secrets.token_urlsafe(24), role="user")
+                if not _oauth_auto_provision_enabled():
+                    return redirect("/login?oauth_error=signup_disabled")
+                users.create_user(username, secrets.token_urlsafe(24),
+                                  role=_oauth_new_user_role())
                 existing = users.get_user(username)
+                if not existing:
+                    return redirect("/login?oauth_error=provision_failed")
             # auto-bind so future logins recognize this identity
             users.bind_identity(username, "ssemarket", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "ssemarket", user_id, name, email, avatar)
@@ -844,8 +930,13 @@ def oauth_callback_unisso():
             username = f"uni_{user_id}"
             existing = users.get_user(username)
             if not existing:
-                users.create_user(username, secrets.token_urlsafe(24), role="user")
+                if not _oauth_auto_provision_enabled():
+                    return redirect("/login?oauth_error=signup_disabled")
+                users.create_user(username, secrets.token_urlsafe(24),
+                                  role=_oauth_new_user_role())
                 existing = users.get_user(username)
+                if not existing:
+                    return redirect("/login?oauth_error=provision_failed")
             # auto-bind so future logins recognize this identity
             users.bind_identity(username, "unisso", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "unisso", user_id, name, email, avatar)
@@ -937,6 +1028,43 @@ def deploy_webhook():
         except Exception:
             app.logger.exception("webhook notification enqueue failed for %s", group)
     return jsonify({"triggered": len(matches), "branch": branch, "mode": mode})
+
+
+# --- webhook: platform self-update on push to the platform repo ---
+@app.route("/update/webhook", methods=["POST"])
+def update_webhook():
+    """GitHub/gitee push webhook → queue a platform self-update.
+
+    HMAC-authenticated with the platform webhook secret (same as push-to-deploy),
+    restricted to the platform repo + deploy branch. No CSRF (external callback).
+    The driver runs detached, so reloading api never kills it.
+    """
+    source = (request.args.get("source") or "github").lower()
+    body = request.get_data()
+    if not deploys.verify_global(source, request.headers, body):
+        audit.record("update_webhook", detail="auth fail", actor="webhook")
+        return jsonify({"error": "bad signature"}), 403
+    payload = request.get_json(force=True, silent=True) or {}
+    rep = payload.get("repository") or {}
+    repo = rep.get("clone_url") or rep.get("html_url") or rep.get("url") or ""
+    ref = payload.get("ref") or payload.get("ref_name") or ""
+    branch = ref.replace("refs/heads/", "") if ref.startswith("refs/heads/") else ref
+    want_repo = os.environ.get("YATTERRA_REPO_URL", "")
+    want_branch = os.environ.get("YATTERRA_DEPLOY_BRANCH", "master")
+    if want_repo and want_repo not in repo:
+        audit.record("update_webhook", detail=f"repo not deployable: {repo}", actor="webhook")
+        return jsonify({"error": "repo not deployable"}), 403
+    if branch and branch != want_branch:
+        return jsonify({"error": "branch not deployable", "branch": branch}), 409
+    from api.sysupdate import enqueue
+    # deploy the pushed commit (not the working tree): the sha is only honoured
+    # if the source repo already has it, otherwise fall back to its branch HEAD
+    rev = (payload.get("after") or payload.get("checkout_sha")
+           or (payload.get("head_commit") or {}).get("id") or "")
+    ok, out = enqueue(rev=rev or None)
+    audit.record("update_webhook",
+                 detail=f"branch={branch} repo={repo} queued={ok}", actor="webhook")
+    return jsonify(out), (200 if ok else 409)
 
 
 # --- pod app → host status report (token auth) ---

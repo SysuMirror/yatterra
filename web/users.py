@@ -301,7 +301,7 @@ def _ensure_init():
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS api_tokens (
                         id           VARCHAR(32)  PRIMARY KEY,
-                        token_hash   VARCHAR(64)  NOT NULL,
+                        token_hash   VARCHAR(128) NOT NULL,
                         username     VARCHAR(64)  NOT NULL,
                         name         VARCHAR(128) NOT NULL DEFAULT '',
                         created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -344,6 +344,14 @@ def _ensure_init():
                                     (table, column))
                         if not cur.fetchone()["n"]:
                             cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                # API token hashes moved from bare sha256 (64 chars) to
+                # "hmac$v1$" + hex HMAC (72 chars); widen legacy tables.
+                cur.execute("SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.columns "
+                            "WHERE table_schema=DATABASE() AND table_name='api_tokens' "
+                            "AND column_name='token_hash'")
+                row = cur.fetchone()
+                if row and row["n"] is not None and int(row["n"]) < 128:
+                    cur.execute("ALTER TABLE api_tokens MODIFY COLUMN token_hash VARCHAR(128) NOT NULL")
                 cur.execute("SELECT username FROM users WHERE user_id IS NULL")
                 for row in cur.fetchall():
                     cur.execute("UPDATE users SET user_id=%s, display_name=COALESCE(display_name, %s) "
@@ -767,13 +775,48 @@ def set_password(username, password):
 
 
 # --- API token CRUD ---
+_TOKEN_HASH_PREFIX = "hmac$v1$"
+_TOKEN_HASH_DOMAIN = b"yatterra-api-token-v1\0"
+_TOKEN_PEPPER_FALLBACK = "yatterra-api-token-pepper-fallback-v1"
+_TOKEN_SHAPE_RE = re.compile(r"^yt_([0-9a-f]{16})_([0-9a-f]{32})$")
+_LEGACY_TOKEN_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKEN_PEPPER = None
+
+
+def _token_pepper():
+    """Server-side pepper for API token hashing (env > secret.key > fallback)."""
+    global _TOKEN_PEPPER
+    if _TOKEN_PEPPER:
+        return _TOKEN_PEPPER
+    env = os.environ.get("YATTERRA_TOKEN_PEPPER")
+    if env:
+        _TOKEN_PEPPER = env
+        return _TOKEN_PEPPER
+    try:
+        with open(siteconf.web_path("secret.key"), encoding="utf-8") as f:
+            value = f.read().strip()
+        if value:
+            _TOKEN_PEPPER = value
+            return _TOKEN_PEPPER
+    except (OSError, UnicodeError):
+        pass
+    _TOKEN_PEPPER = _TOKEN_PEPPER_FALLBACK
+    return _TOKEN_PEPPER
+
+
+def _hash_token(token):
+    pep = _token_pepper().encode("utf-8")
+    digest = hmac.new(pep, _TOKEN_HASH_DOMAIN + token.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _TOKEN_HASH_PREFIX + digest
+
+
 def create_token(username, name=""):
     """Create an API token for username. Returns the plaintext token (shown once)."""
     _ensure_init()
     tid = secrets.token_hex(8)       # 16 hex chars
     secret = secrets.token_hex(16)   # 32 hex chars
     token = f"yt_{tid}_{secret}"
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    token_hash = _hash_token(token)
     with _conn() as cn:
         with cn.cursor() as cur:
             cur.execute(
@@ -785,26 +828,45 @@ def create_token(username, name=""):
 
 def verify_token(token):
     """Verify a token string. Returns {username, role} or None."""
-    if not token or not token.startswith("yt_"):
+    if not isinstance(token, str):
         return None
+    m = _TOKEN_SHAPE_RE.fullmatch(token)
+    if not m:
+        return None
+    tid = m.group(1)
     _ensure_init()
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    expected_hash = _hash_token(token)
     with _conn() as cn:
         with cn.cursor() as cur:
             cur.execute(
-                "SELECT t.user_id, t.username, u.role, u.display_name, u.avatar_url, u.display_source, u.status FROM api_tokens t "
+                "SELECT t.token_hash, t.user_id, t.username, u.role, u.display_name, u.avatar_url, u.display_source, u.status FROM api_tokens t "
                 "JOIN users u ON u.user_id = t.user_id "
-                "WHERE t.token_hash = %s AND COALESCE(u.status, 'active') = 'active'", (token_hash,))
+                "WHERE t.id = %s AND COALESCE(u.status, 'active') = 'active'", (tid,))
             r = cur.fetchone()
-            if r:
+            if not r:
+                return None
+            stored = r.get("token_hash")
+            upgrade = False
+            match = (isinstance(stored, str)
+                     and hmac.compare_digest(stored.encode("utf-8"),
+                                             expected_hash.encode("utf-8")))
+            if not match and isinstance(stored, str) and _LEGACY_TOKEN_HASH_RE.fullmatch(stored):
+                legacy_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+                if hmac.compare_digest(stored.encode("utf-8"), legacy_hash.encode("utf-8")):
+                    match = True
+                    upgrade = True
+            if not match:
+                return None
+            if upgrade:
                 cur.execute(
-                    "UPDATE api_tokens SET last_used_at = NOW() "
-                    "WHERE token_hash = %s", (token_hash,))
-                cn.commit()
-                return {"user_id": r["user_id"], "username": r["username"], "role": r["role"],
-                        "display_name": r.get("display_name") or r["username"],
-                        "avatar_url": r.get("avatar_url") or "", "display_source": r.get("display_source") or "", "status": r.get("status") or "active"}
-    return None
+                    "UPDATE api_tokens SET token_hash=%s WHERE id=%s",
+                    (expected_hash, tid))
+            cur.execute(
+                "UPDATE api_tokens SET last_used_at = NOW() WHERE id = %s", (tid,))
+            cn.commit()
+            return {"user_id": r["user_id"], "username": r["username"], "role": r["role"],
+                    "display_name": r.get("display_name") or r["username"],
+                    "avatar_url": r.get("avatar_url") or "", "display_source": r.get("display_source") or "", "status": r.get("status") or "active"}
 
 
 def list_tokens(username):

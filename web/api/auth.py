@@ -11,6 +11,7 @@ Imports:
   middleware.error_handler.ApiError — structured JSON errors
   middleware.csrf  — CSRF token generation/validation
 """
+import os
 import secrets
 import time
 import logging
@@ -42,6 +43,41 @@ _USER_CACHE_TTL = 30
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+# OAuth auto-provision policy (ARTEX finding #394): brand-new accounts created
+# from unknown/self-registered UniSSO/SSEMarket identities must get least
+# privilege by default. Existing accounts are never touched by these settings.
+_OAUTH_NEW_USER_ROLE_ENV = "YATTERRA_OAUTH_NEW_USER_ROLE"
+_OAUTH_AUTO_PROVISION_ENV = "YATTERRA_OAUTH_AUTO_PROVISION"
+_OAUTH_NEW_USER_ROLES = ("guest", "user")
+_OAUTH_AUTO_PROVISION_FALSY = {"0", "false", "off", "no"}
+
+
+def _oauth_new_user_role() -> str:
+    """Return the role for a brand-new auto-provisioned OAuth account.
+
+    Defaults to ``guest`` (cannot create pods or read infra.storage/ops.shared).
+    ``YATTERRA_OAUTH_NEW_USER_ROLE`` may be ``guest`` or ``user``; any other
+    value (including unset) falls back to ``guest``.
+    """
+    raw = (os.environ.get(_OAUTH_NEW_USER_ROLE_ENV) or "").strip().lower()
+    if raw in _OAUTH_NEW_USER_ROLES:
+        return raw
+    if raw:
+        log.warning("invalid %s=%r; falling back to guest",
+                    _OAUTH_NEW_USER_ROLE_ENV, raw)
+    return "guest"
+
+
+def _oauth_auto_provision_enabled() -> bool:
+    """Whether OAuth callbacks may create brand-new local accounts.
+
+    Enabled by default. Set ``YATTERRA_OAUTH_AUTO_PROVISION`` to
+    0/false/off/no to refuse unknown identities instead of provisioning them.
+    """
+    raw = (os.environ.get(_OAUTH_AUTO_PROVISION_ENV) or "").strip().lower()
+    return raw not in _OAUTH_AUTO_PROVISION_FALSY
+
 
 def _session_user_obj():
     """Return user dict from session cache; refresh from DB if stale.
@@ -307,8 +343,15 @@ def callback_ssemarket():
             username = f"sse_{user_id}"
             existing = users.get_user(username)
             if not existing:
-                users.create_user(username, secrets.token_urlsafe(24), role="user")
+                if not _oauth_auto_provision_enabled():
+                    log.warning("ssemarket OAuth: auto-provision disabled for %s", username)
+                    return redirect("/login?oauth_error=signup_disabled")
+                role = _oauth_new_user_role()
+                users.create_user(username, secrets.token_urlsafe(24), role=role)
                 existing = users.get_user(username)
+                if not existing:
+                    log.error("ssemarket OAuth: provisioning failed for %s", username)
+                    return redirect("/login?oauth_error=provision_failed")
             # auto-bind so future logins recognize this identity
             users.bind_identity(username, "ssemarket", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "ssemarket", user_id, name, email, avatar)
@@ -402,8 +445,15 @@ def callback_unisso():
             username = f"uni_{user_id}"
             existing = users.get_user(username)
             if not existing:
-                users.create_user(username, secrets.token_urlsafe(24), role="user")
+                if not _oauth_auto_provision_enabled():
+                    log.warning("unisso OAuth: auto-provision disabled for %s", username)
+                    return redirect("/login?oauth_error=signup_disabled")
+                role = _oauth_new_user_role()
+                users.create_user(username, secrets.token_urlsafe(24), role=role)
                 existing = users.get_user(username)
+                if not existing:
+                    log.error("unisso OAuth: provisioning failed for %s", username)
+                    return redirect("/login?oauth_error=provision_failed")
             # auto-bind so future logins recognize this identity
             users.bind_identity(username, "unisso", user_id, name, email, avatar)
         users.sync_oauth_profile(username, "unisso", user_id, name, email, avatar)

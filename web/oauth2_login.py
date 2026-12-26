@@ -15,6 +15,7 @@ import urllib.parse
 import logging
 
 import requests
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 log = logging.getLogger("oauth2")
 
@@ -107,36 +108,75 @@ def current_base_url() -> str:
     return YATERRA_BASE_URL
 
 # ---------------------------------------------------------------------------
-# In-memory state store  (good enough for single-worker gunicorn)
+# Signed stateless OAuth state  (works across gunicorn workers / nodes)
 # ---------------------------------------------------------------------------
+# The state used to live in a process-local dict, which broke whenever the
+# authorize leg and the callback leg landed on different gunicorn workers
+# (the api role runs with YATTERRA_GUNICORN_WORKERS=2): the callback worker
+# could not find the state and bounced to /login with invalid_state.  We now
+# carry the state inside a short-lived signed token keyed by the shared
+# session secret, so any worker/node can verify it with no shared storage.
 
-_oauth_states: dict[str, dict] = {}   # state -> {provider, created_at, ...}
-_STATE_TTL = 600  # 10 minutes
+_STATE_SALT = "oauth-state-v1"
+_STATE_TTL = 600  # 10 minutes; also the max_age enforced by the serializer
 
 
-def _cleanup_states():
-    now = time.time()
-    expired = [k for k, v in _oauth_states.items() if now - v["created_at"] > _STATE_TTL]
-    for k in expired:
-        _oauth_states.pop(k, None)
+def _state_secret():
+    """Shared signing key: the app's secret_key, else the env fallback."""
+    try:
+        from flask import current_app
+        if current_app:
+            key = current_app.secret_key
+            if key:
+                return key
+    except Exception:
+        pass
+    return (os.environ.get("YATTERRA_SECRET_KEY") or "").strip() or None
+
+
+def _state_serializer():
+    key = _state_secret()
+    return URLSafeTimedSerializer(key, salt=_STATE_SALT) if key else None
 
 
 def _generate_state(provider: str, extra: dict | None = None) -> str:
-    _cleanup_states()
-    state = secrets.token_urlsafe(32)
-    entry = {"provider": provider, "created_at": time.time()}
-    if extra:
-        entry.update(extra)
-    _oauth_states[state] = entry
-    return state
+    """Return a signed, time-limited state token carrying the given payload."""
+    s = _state_serializer()
+    if s is None:
+        raise RuntimeError("no session secret available to sign OAuth state")
+    payload = {"prod": provider, "ts": time.time()}
+    for key, short in (("intent", "intent"),
+                       ("code_verifier", "cv"),
+                       ("bind_username", "bu")):
+        if extra and extra.get(key) is not None:
+            payload[short] = extra[key]
+    return s.dumps(payload)
 
 
 def _consume_state(state: str) -> dict | None:
-    entry = _oauth_states.pop(state, None)
-    if not entry:
+    """Verify a state token and return the legacy-shaped entry (or None).
+
+    Callers read ``entry["provider"|"intent"|"code_verifier"|"bind_username"]``,
+    so the compact payload keys are mapped back to that shape here.
+    """
+    s = _state_serializer()
+    if s is None or not state:
         return None
-    if time.time() - entry["created_at"] > _STATE_TTL:
+    try:
+        payload = s.loads(state, max_age=_STATE_TTL)
+    except (BadSignature, SignatureExpired):
         return None
+    if not isinstance(payload, dict) or not payload.get("prod"):
+        return None
+    entry = {
+        "provider": payload["prod"],
+        "created_at": payload.get("ts", time.time()),
+        "intent": payload.get("intent", "login"),
+    }
+    if "cv" in payload:
+        entry["code_verifier"] = payload["cv"]
+    if "bu" in payload:
+        entry["bind_username"] = payload["bu"]
     return entry
 
 
