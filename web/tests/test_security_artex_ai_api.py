@@ -145,34 +145,14 @@ class ArtexAiApiTest(unittest.TestCase):
         self.store.set_override.assert_called_once()
         self.store.create_run.assert_called_once()
 
-    def test_issue_create_validation_and_blocked(self):
+    def test_old_issue_endpoints_retired(self):
         self._login("root")
-        self.store.finding_view.return_value = None
-        r = self.client.post("/api/security/artex/ai/findings/7/issue", json={})
-        self.assertEqual(r.status_code, 404)
         self.store.finding_view.return_value = dict(_VIEW)
-        r = self.client.post("/api/security/artex/ai/findings/7/issue",
-                             json={"title": "only title"})
-        self.assertEqual(r.status_code, 400)
-        self.svc.ensure_issue.return_value = {"ok": False, "state": "blocked",
-                                              "error": "仓库未启用 Issues", "repo": "a/b"}
         r = self.client.post("/api/security/artex/ai/findings/7/issue", json={})
-        self.assertEqual(r.status_code, 409)
-        self.svc.ensure_issue.return_value = {"ok": True, "state": "queued", "repo": "a/b"}
-        r = self.client.post("/api/security/artex/ai/findings/7/issue", json={})
-        self.assertEqual(r.status_code, 202)
-
-    def test_issue_retry_unknown_reconciles(self):
-        self._login("root")
-        self.store.get_issue.return_value = {"finding_id": "7", "state": "unknown",
-                                              "repo": "a/b", "marker": "m"}
+        self.assertEqual(r.status_code, 410)
+        self.store.get_draft = MagicMock(return_value=None)
         r = self.client.post("/api/security/artex/ai/issues/7/retry")
-        self.assertEqual(r.status_code, 409)
-        self.gh.find_issue_by_marker.return_value = {"number": 5, "url": "u5"}
-        r = self.client.post("/api/security/artex/ai/issues/7/retry")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.get_json()["state"], "created")
-        self.store.update_issue.assert_called_once()
+        self.assertEqual(r.status_code, 410)
 
     def test_repo_and_settings_and_runs(self):
         self._login("root")

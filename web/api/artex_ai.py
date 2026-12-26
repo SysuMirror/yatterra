@@ -7,6 +7,8 @@ import audit
 import artex_ai_store as store
 import artex_ai_svc as svc
 import artex_github
+import artex_issue_policy as policy
+import artex_repo_map
 import artex_repos
 import artex_triage as triage
 
@@ -47,6 +49,8 @@ def artex_ai_findings():
         "source": request.args.get("source") or "",
         "issue_state": request.args.get("issue_state") or "",
         "ai_state": request.args.get("ai_state") or "",
+        "repo_state": request.args.get("repo_state") or "",
+        "draft_state": request.args.get("draft_state") or "",
         "q": (request.args.get("q") or "").strip(),
     }
     return jsonify(store.list_findings_view(filters, page, limit))
@@ -60,10 +64,10 @@ def artex_ai_finding_detail(fid):
         return _err("finding 不存在", 404)
     out = {"finding": view}
     try:
-        out["repo_mapping"] = svc.resolve_task_repo(view.get("task_id") or "")
+        out["repo_mapping"] = artex_repo_map.effective_mapping(fid)
     except Exception as e:
-        out["repo_mapping"] = {"repo": "", "mode": "auto", "error": str(e),
-                               "candidates": [], "evidence": [], "notes": []}
+        out["repo_mapping"] = {"repo_key": "", "host": "", "repo": "", "mode": "auto",
+                               "error": str(e), "candidates": [], "targets": []}
     return jsonify(out)
 
 
@@ -140,77 +144,30 @@ def artex_ai_analyze():
 @artex_ai_bp.route("/findings/<fid>/issue-preview", methods=["GET"])
 @require_auth(min_role="super")
 def artex_ai_issue_preview(fid):
-    repo = request.args.get("repo") or None
-    out = svc.issue_preview(fid, repo=repo)
-    if not out.get("ok") and out.get("error") == "finding 不存在":
+    """兼容旧路径：返回草稿审核视图（不再直接渲染/发送）。"""
+    data = policy.review_data(fid)
+    if not data:
         return _err("finding 不存在", 404)
-    return jsonify(out)
+    return jsonify({"ok": True, **data})
 
 
 @artex_ai_bp.route("/findings/<fid>/issue", methods=["POST"])
 @require_auth(min_role="super")
 def artex_ai_issue_create(fid):
-    if not store.finding_view(fid):
-        return _err("finding 不存在", 404)
-    body = request.get_json(silent=True) or {}
-    repo = body.get("repo") or None
-    if repo:
-        repo = artex_repos.normalize_github_repo(repo)
-        if not repo:
-            return _err("repo 必须是合法的 GitHub 仓库（owner/repo）")
-    title = body.get("title")
-    btext = body.get("body")
-    if (title is None) != (btext is None):
-        return _err("自定义标题与正文必须同时提供")
-    if title is not None:
-        title = str(title)
-        btext = str(btext)
-        if not title.strip() or not btext.strip():
-            return _err("标题/正文不能为空")
-    res = svc.ensure_issue(fid, repo=repo, custom_title=title, custom_body=btext,
-                           actor=_actor())
-    if res.get("state") == "missing":
-        return _err("finding 不存在", 404)
-    if res.get("state") in ("blocked", "unmapped"):
-        audit.record("artex_ai_issue_blocked",
-                     detail=f"finding={fid} repo={repo or ''} error={res.get('error')}",
-                     actor=_actor(), module="artex_ai")
-        return jsonify({"ok": False, "state": res.get("state"), "error": res.get("error"),
-                        "repo": res.get("repo"), "warnings": res.get("warnings") or []}), 409
-    audit.record("artex_ai_issue_queue",
-                 detail=f"finding={fid} repo={res.get('repo') or repo or ''}",
-                 actor=_actor(), module="artex_ai")
-    return jsonify({"ok": True, **res}), 202
+    return _err("旧发送接口已停用：请在工作台生成/审核 Issue 草稿后手动发送（自动发 Issue 已关闭）", 410)
 
 
 @artex_ai_bp.route("/issues/<fid>/retry", methods=["POST"])
 @require_auth(min_role="super")
 def artex_ai_issue_retry(fid):
-    issue = store.get_issue(fid)
-    if not issue:
-        return _err("issue 记录不存在", 404)
-    state = issue.get("state")
-    if state == "created":
-        return jsonify({"ok": True, "state": "created", "url": issue.get("issue_url"),
-                        "number": issue.get("issue_number")})
-    if state == "unknown":
-        found = artex_github.find_issue_by_marker(issue.get("repo") or "",
-                                                  issue.get("marker") or "")
-        if found:
-            store.update_issue(fid, "created", number=found.get("number"),
-                               url=found.get("url"))
-            return jsonify({"ok": True, "state": "created", "url": found.get("url"),
-                            "number": found.get("number")})
-        return jsonify({"ok": False, "state": "unknown",
-                        "error": "未找到已创建的 issue；为避免重复暂不重发，请稍后再试"}), 409
-    res = svc.ensure_issue(fid, actor=_actor())
-    if res.get("state") in ("blocked", "unmapped"):
-        return jsonify({"ok": False, "state": res.get("state"), "error": res.get("error")}), 409
-    if res.get("ok"):
-        audit.record("artex_ai_issue_retry", detail=f"finding={fid}",
-                     actor=_actor(), module="artex_ai")
-        return jsonify({"ok": True, **res}), 202
-    return jsonify({"ok": False, "error": res.get("error") or "重试失败"}), 409
+    draft = store.get_draft(fid)
+    if not draft:
+        return _err("旧 issue 路径已停用，请使用 Issue 草稿审核发送", 410)
+    try:
+        res = policy.reconcile_draft(fid, actor=_actor())
+    except policy.PolicyError as e:
+        return _err(str(e))
+    return jsonify({**res, "ok": bool(res.get("ok"))})
 
 
 @artex_ai_bp.route("/runs", methods=["POST"])
@@ -218,7 +175,7 @@ def artex_ai_issue_retry(fid):
 def artex_ai_runs_create():
     body = request.get_json(silent=True) or {}
     kind = str(body.get("kind") or "").strip()
-    allowed = {"sync", "triage", "category", "issue"}
+    allowed = {"sync", "triage", "category", "issue", "repo_map"}
     if kind not in allowed:
         return _err(f"kind 必须是 {sorted(allowed)} 之一")
     params = {}
@@ -244,6 +201,20 @@ def artex_ai_runs_create():
         if body.get("limit") is not None:
             try:
                 params["limit"] = max(1, min(100, int(body.get("limit"))))
+            except (TypeError, ValueError):
+                return _err("limit 必须是整数")
+    elif kind == "repo_map":
+        ids = body.get("ids")
+        if ids is not None:
+            if not isinstance(ids, list):
+                return _err("ids 必须是数组")
+            params["ids"] = [str(x) for x in ids if str(x).strip()][:500] or None
+        if body.get("task_id") is not None:
+            params["task_id"] = str(body.get("task_id")).strip() or None
+        params["force"] = bool(body.get("force"))
+        if body.get("limit") is not None:
+            try:
+                params["limit"] = max(1, min(1000, int(body.get("limit"))))
             except (TypeError, ValueError):
                 return _err("limit 必须是整数")
     run = store.create_run(kind, params, _actor())

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
-  Swords, RefreshCw, Bot, Send, ExternalLink, AlertTriangle, ShieldCheck,
-  Search, GitBranch, Loader2, CheckCircle2, ListChecks,
+  Swords, RefreshCw, Bot, Search, GitBranch, Loader2, ListChecks, Sparkles,
+  GitPullRequest, MessageSquare, ShieldCheck,
 } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
@@ -10,10 +10,9 @@ import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
 import { Switch } from '@/components/ui/Switch'
-import { Dialog } from '@/components/ui/Dialog'
 import { EmptyState } from '@/components/ui/EmptyState'
-import SectionHeader from '@/components/layout/SectionHeader'
 import { ArtexPanel } from '@/components/scan/ArtexPanel'
+import { FindingReviewPanel } from '@/components/scan/FindingReviewPanel'
 import { api } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 import { formatDatetime } from '@/lib/format'
@@ -28,18 +27,20 @@ const CAT_HINT: Record<string, string> = {
   exposure: '配置/信息暴露（无明确代码缺陷）', other: '其他/无法判断',
 }
 const RUN_KIND_LABEL: Record<string, string> = {
-  auto: '自动巡检', sync: '同步快照', triage: 'AI 分类',
+  auto: '自动巡检', sync: '同步快照', triage: 'AI 分类', repo_map: '识别仓库',
   category: '任务分类回写', issue: 'Issue 队列',
 }
 const RUN_STATUS_LABEL: Record<string, string> = {
   queued: '排队中', running: '运行中', finished: '已完成', failed: '失败',
 }
-const ISSUE_STATE_LABEL: Record<string, string> = {
-  queued: '排队中', submitting: '发送中', created: '已发送', unknown: '待对账',
-  failed: '失败', blocked: '已阻断',
+const DRAFT_STATE_LABEL: Record<string, string> = {
+  editing: '草稿', sending: '发送中', sent: '已发送', unknown: '待对账',
 }
 const SYNC_STATE_LABEL: Record<string, string> = {
   synced: '已同步', drift: '外部已改(未覆盖)', error: '同步失败',
+}
+const AUTO_STATUS_LABEL: Record<string, string> = {
+  mapped: '已识别', no_repo: '无仓库', unknown: '未识别', low_confidence: '置信度不足', error: '识别失败',
 }
 
 function sevVariant(sev?: string): 'bad' | 'warn' | 'accent' | 'muted' {
@@ -82,39 +83,64 @@ function CategoryBadge({ category, subTags, confidence, source, labels }: any) {
   )
 }
 
-function IssueBadge({ issue }: { issue: any }) {
-  if (!issue) return <Badge variant="muted">未发送</Badge>
-  const v = issue.state === 'created' ? 'ok' : issue.state === 'failed' || issue.state === 'blocked' ? 'bad'
-    : issue.state === 'unknown' ? 'warn' : 'accent'
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <Badge variant={v}>{ISSUE_STATE_LABEL[issue.state] || issue.state}</Badge>
-      {issue.url && (
-        <a href={issue.url} target="_blank" rel="noreferrer"
-           className="text-xs text-accent-link inline-flex items-center gap-0.5 hover:underline"
-           onClick={(e) => e.stopPropagation()}>
-          #{issue.number ?? 'issue'} <ExternalLink size={11} />
-        </a>
-      )}
-    </span>
-  )
+function RepoBadge({ rm }: { rm: any }) {
+  if (!rm) return <Badge variant="muted">仓库未识别</Badge>
+  if (rm.repo_key) {
+    const nonGh = rm.host && rm.host !== 'github.com'
+    return (
+      <span className="inline-flex items-center gap-1">
+        <Badge variant={nonGh ? 'warn' : rm.source === 'manual' ? 'ok' : 'default'}>
+          {rm.repo_key}
+        </Badge>
+        {rm.source === 'qwen' && typeof rm.confidence === 'number' && (
+          <span className="text-[11px] text-muted tnum">{Math.round(rm.confidence * 100)}%</span>
+        )}
+        {rm.source === 'manual' && <span className="text-[11px] text-muted">人工</span>}
+      </span>
+    )
+  }
+  const st = rm.auto_status || rm.status
+  return <Badge variant={st === 'no_repo' ? 'muted' : 'warn'}>{AUTO_STATUS_LABEL[st] || '未识别'}</Badge>
 }
 
-// ── 主组件 ──────────────────────────────────────────────────────────────────
+function DraftBadge({ f }: { f: any }) {
+  const d = f.draft
+  if (d) {
+    const v = d.status === 'sent' ? 'ok' : d.status === 'unknown' ? 'warn' : 'accent'
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <Badge variant={v}>{DRAFT_STATE_LABEL[d.status] || d.status} v{d.version}</Badge>
+        {d.status === 'sent' && d.send_issue_url && (
+          <a href={d.send_issue_url} target="_blank" rel="noreferrer"
+            className="text-xs text-accent-link hover:underline"
+            onClick={(e) => e.stopPropagation()}>
+            #{d.send_issue_number}
+          </a>
+        )}
+      </span>
+    )
+  }
+  if (f.issue?.url) {
+    return (
+      <a href={f.issue.url} target="_blank" rel="noreferrer"
+        className="text-xs text-accent-link hover:underline" onClick={(e) => e.stopPropagation()}>
+        issue #{f.issue.number}
+      </a>
+    )
+  }
+  return <span className="text-xs text-muted">无草稿</span>
+}
+
 export function ArtexWorkbench() {
   const qc = useQueryClient()
   const toast = useToastStore(s => s.add)
   const [view, setView] = useState<'workbench' | 'tasks' | 'control'>('workbench')
   const [page, setPage] = useState(1)
   const [filters, setFilters] = useState({
-    task: '', category: '', sub_tag: '', severity: '', source: '', issue_state: '', q: '',
+    task: '', category: '', sub_tag: '', severity: '', source: '',
+    repo_state: '', draft_state: '', q: '',
   })
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [previewFid, setPreviewFid] = useState<string | null>(null)
-  const [previewRepoInput, setPreviewRepoInput] = useState('')
-  const [previewRepoApplied, setPreviewRepoApplied] = useState('')
-  const [editTitle, setEditTitle] = useState('')
-  const [editBody, setEditBody] = useState('')
 
   const overviewQ = useQuery<any>({
     queryKey: ['artex-ai-overview'],
@@ -135,42 +161,12 @@ export function ArtexWorkbench() {
     },
     refetchInterval: 10000,
   })
-  const detailQ = useQuery<any>({
-    queryKey: ['artex-ai-finding', selectedId],
-    queryFn: () => api.get(`/security/artex/ai/findings/${encodeURIComponent(selectedId!)}`),
-    enabled: !!selectedId,
-  })
-  const previewQ = useQuery<any>({
-    queryKey: ['artex-ai-preview', previewFid, previewRepoApplied],
-    queryFn: () => {
-      const p = previewRepoApplied ? `?repo=${encodeURIComponent(previewRepoApplied)}` : ''
-      return api.get(`/security/artex/ai/findings/${encodeURIComponent(previewFid!)}/issue-preview${p}`)
-    },
-    enabled: !!previewFid,
-    retry: false,
-  })
-
-  useEffect(() => {
-    if (previewQ.data) {
-      setEditTitle(previewQ.data.title || '')
-      setEditBody(previewQ.data.body || '')
-      if (!previewRepoApplied && previewQ.data.repo) setPreviewRepoInput(previewQ.data.repo)
-    }
-  }, [previewQ.data])
-
-  const invalidateAll = () => {
-    qc.invalidateQueries({ queryKey: ['artex-ai-overview'] })
-    qc.invalidateQueries({ queryKey: ['artex-ai-findings'] })
-    qc.invalidateQueries({ queryKey: ['artex-ai-finding', selectedId] })
-    qc.invalidateQueries({ queryKey: ['artex-ai-tasks'] })
-    qc.invalidateQueries({ queryKey: ['artex-ai-preview', previewFid] })
-  }
 
   const analyzeMut = useMutation({
     mutationFn: (body: any) => api.post('/security/artex/ai/findings/analyze', body),
     onSuccess: (r: any) => {
-      toast({ type: 'success', message: `已入队 AI 分析（run ${r?.run?.id || '—'}）` })
-      invalidateAll()
+      toast({ type: 'success', message: `已入队 AI 分类（run ${r?.run?.id || '—'}）` })
+      qc.invalidateQueries({ queryKey: ['artex-ai-overview'] })
     },
     onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
   })
@@ -178,34 +174,21 @@ export function ArtexWorkbench() {
     mutationFn: (body: any) => api.post('/security/artex/ai/runs', body),
     onSuccess: (r: any, vars: any) => {
       toast({ type: 'success', message: `已入队 ${RUN_KIND_LABEL[vars?.kind] || '任务'}（run ${r?.run?.id || '—'}）` })
-      invalidateAll()
+      qc.invalidateQueries({ queryKey: ['artex-ai-overview'] })
+    },
+    onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
+  })
+  const repoMapRunMut = useMutation({
+    mutationFn: (body: any) => api.post('/security/artex/ai/repo-map/run', body),
+    onSuccess: (r: any) => {
+      toast({ type: 'success', message: `已入队仓库识别（run ${r?.run?.id || '—'}）` })
+      qc.invalidateQueries({ queryKey: ['artex-ai-overview'] })
     },
     onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
   })
   const settingsMut = useMutation({
     mutationFn: (body: any) => api.put('/security/artex/ai/settings', body),
-    onSuccess: () => { toast({ type: 'success', message: '设置已保存' }); invalidateAll() },
-    onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
-  })
-  const overrideMut = useMutation({
-    mutationFn: ({ fid, body }: any) => api.patch(`/security/artex/ai/findings/${encodeURIComponent(fid)}/override`, body),
-    onSuccess: () => { toast({ type: 'success', message: '标记已保存' }); invalidateAll() },
-    onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
-  })
-  const issueMut = useMutation({
-    mutationFn: ({ fid, body }: any) => api.post(`/security/artex/ai/findings/${encodeURIComponent(fid)}/issue`, body),
-    onSuccess: (r: any) => {
-      toast({ type: r?.state === 'blocked' ? 'warning' : 'success', message: r?.state === 'blocked' ? 'Issue 被阻断，请检查正文' : 'Issue 已入队发送' })
-      invalidateAll()
-    },
-    onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
-  })
-  const retryMut = useMutation({
-    mutationFn: (fid: string) => api.post(`/security/artex/ai/issues/${encodeURIComponent(fid)}/retry`),
-    onSuccess: (r: any) => {
-      toast({ type: r?.state === 'created' ? 'success' : 'info', message: r?.state === 'created' ? '已找到/创建 issue' : '已重新入队' })
-      invalidateAll()
-    },
+    onSuccess: () => { toast({ type: 'success', message: '设置已保存' }); qc.invalidateQueries({ queryKey: ['artex-ai-overview'] }) },
     onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
   })
 
@@ -219,11 +202,11 @@ export function ArtexWorkbench() {
   const activeRun = (overview?.active_runs || [])[0]
   const lastRun = (overview?.runs || [])[0]
   const ghInfo = overview?.github || {}
-  const issueCounts = overview?.issues || {}
+  const repoStats = overview?.repo_mapping || {}
 
   const subTagOptions = useMemo(() => {
     const map: Record<string, string> = {}
-    const groups = filters.category ? [filters.category] : CATS
+    const groups = filters.category && filters.category !== 'unlabeled' ? [filters.category] : CATS
     groups.forEach((c: string) => {
       Object.entries(subtags[c] || {}).forEach(([k, v]) => { map[k] = String(v) })
     })
@@ -247,6 +230,7 @@ export function ArtexWorkbench() {
             </button>
           ))}
         </div>
+        <span className="text-xs text-muted">仓库映射 {repoStats.mapped ?? 0}/{repoStats.total ?? 0} 已识别</span>
         <span className="ml-auto text-xs text-muted">
           {ghInfo.configured
             ? <>GitHub: <span className="font-mono">{ghInfo.login ? `@${ghInfo.login}` : ghInfo.source}</span>{ghInfo.error ? ` · ${ghInfo.error}` : ''}</>
@@ -262,7 +246,6 @@ export function ArtexWorkbench() {
 
       {view === 'workbench' && (
         <>
-          {/* 汇总 */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {CATS.map(cat => {
               const c = overview?.categories?.[cat] || { count: 0, manual: 0 }
@@ -281,31 +264,34 @@ export function ArtexWorkbench() {
               className={`text-left rounded-md border p-3 transition-colors ${filters.category === 'unlabeled' ? 'border-accent/60 bg-surface-2' : 'border-line bg-surface-1 hover:bg-surface-2'}`}>
               <div className="text-xs text-muted">未标记</div>
               <div className="text-2xl font-semibold text-ink tnum mt-0.5">{overview?.unlabeled ?? 0}</div>
-              <div className="text-[11px] text-muted">等待 AI 分析</div>
+              <div className="text-[11px] text-muted">等待 AI 分类</div>
             </button>
             <div className="rounded-md border border-line bg-surface-1 p-3">
-              <div className="text-xs text-muted">AI 状态</div>
+              <div className="text-xs text-muted">仓库映射</div>
               <div className="mt-1 flex flex-wrap gap-1">
-                {Object.entries(overview?.ai_states || {}).map(([k, v]) => (
-                  <Badge key={k} variant={k === 'failed' ? 'bad' : k === 'done' ? 'ok' : 'muted'}>{k} {String(v)}</Badge>
-                ))}
-                {Object.keys(overview?.ai_states || {}).length === 0 && <span className="text-xs text-muted">—</span>}
+                <Badge variant="ok">已识别 {repoStats.mapped ?? 0}</Badge>
+                <Badge variant="muted">未识别 {repoStats.unmapped ?? 0}</Badge>
               </div>
             </div>
           </div>
 
-          {/* 运行/自动开关 */}
           <Card padding="sm">
             <div className="flex items-center gap-3 flex-wrap">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <Switch checked={!!settings.auto_triage} onChange={(v) => settingsMut.mutate({ auto_triage: v })} label="自动分类" />
                 <Switch checked={!!settings.auto_category_sync} onChange={(v) => settingsMut.mutate({ auto_category_sync: v })} label="自动回写任务分类" />
-                <Switch checked={!!settings.auto_issue} onChange={(v) => settingsMut.mutate({ auto_issue: v })} label="核心代码自动发 Issue" />
+                <Badge variant="muted">自动发 Issue 已关闭 · 仅手动审稿发送</Badge>
+                <a href="#selected" onClick={(e) => { e.preventDefault(); setView('workbench') }} className="hidden" />
               </div>
               <div className="ml-auto flex items-center gap-2 flex-wrap">
                 <Button size="sm" variant="outline" loading={runMut.isPending}
                   onClick={() => runMut.mutate({ kind: 'sync' })}>
                   <RefreshCw size={14} className="mr-1" />同步 ARTEX
+                </Button>
+                <Button size="sm" variant="outline" loading={repoMapRunMut.isPending}
+                  onClick={() => repoMapRunMut.mutate({ limit: 500 })}
+                  title="用 qwen 识别未映射/已过期 findings 对应的仓库（只写本地映射，不发 issue）">
+                  <Sparkles size={14} className="mr-1" />识别未映射仓库
                 </Button>
                 <Button size="sm" loading={analyzeMut.isPending}
                   onClick={() => analyzeMut.mutate({})}>
@@ -315,10 +301,6 @@ export function ArtexWorkbench() {
                   onClick={() => analyzeMut.mutate({ force: true, limit: 500 })}
                   title="对最多 500 条 findings 强制重新分类（会消耗 LLM 额度）">
                   <ListChecks size={14} className="mr-1" />全量分析
-                </Button>
-                <Button size="sm" variant="ghost" loading={runMut.isPending}
-                  onClick={() => runMut.mutate({ kind: 'issue' })}>
-                  <Send size={14} className="mr-1" />处理 Issue 队列
                 </Button>
               </div>
             </div>
@@ -334,18 +316,9 @@ export function ArtexWorkbench() {
                   {lastRun.finished_at ? ` · ${formatDatetime(new Date(lastRun.finished_at * 1000).toISOString())}` : ''}
                   {lastRun.error ? ` · ${lastRun.error}` : ''}</span>
               ) : <span>尚无运行记录</span>}
-              <span className="ml-auto flex items-center gap-1.5 flex-wrap">
-                Issue:
-                {['created', 'queued', 'unknown', 'failed', 'blocked'].map(k => (
-                  issueCounts[k] ? <Badge key={k} variant={k === 'created' ? 'ok' : k === 'failed' || k === 'blocked' ? 'bad' : 'warn'}>
-                    {ISSUE_STATE_LABEL[k]} {issueCounts[k]}</Badge> : null
-                ))}
-                {Object.keys(issueCounts).length === 0 && <span>0</span>}
-              </span>
             </div>
           </Card>
 
-          {/* 过滤器 + 列表 */}
           <Card padding="none">
             <div className="p-3 flex items-center gap-2 flex-wrap border-b border-line">
               <Select value={filters.task} onChange={(v) => setFilter('task', v)} className="w-44"
@@ -360,11 +333,12 @@ export function ArtexWorkbench() {
               <Select value={filters.severity} onChange={(v) => setFilter('severity', v)} className="w-28"
                 options={[{ value: '', label: '全部等级' }, { value: 'critical', label: '严重' }, { value: 'high', label: '高危' },
                           { value: 'medium', label: '中危' }, { value: 'low', label: '低危' }]} />
-              <Select value={filters.source} onChange={(v) => setFilter('source', v)} className="w-32"
-                options={[{ value: '', label: '全部来源' }, { value: 'ai', label: 'AI' }, { value: 'manual', label: '人工' }, { value: 'none', label: '未标记' }]} />
-              <Select value={filters.issue_state} onChange={(v) => setFilter('issue_state', v)} className="w-32"
-                options={[{ value: '', label: '全部 Issue' }, { value: 'none', label: '未建 Issue' },
-                          ...Object.entries(ISSUE_STATE_LABEL).map(([value, label]) => ({ value, label }))]} />
+              <Select value={filters.repo_state} onChange={(v) => setFilter('repo_state', v)} className="w-32"
+                options={[{ value: '', label: '全部仓库' }, { value: 'mapped', label: '已识别仓库' },
+                          { value: 'unmapped', label: '未识别仓库' }, { value: 'unidentified', label: '待识别' }]} />
+              <Select value={filters.draft_state} onChange={(v) => setFilter('draft_state', v)} className="w-32"
+                options={[{ value: '', label: '全部草稿' }, { value: 'none', label: '无草稿' },
+                          ...Object.entries(DRAFT_STATE_LABEL).map(([value, label]) => ({ value, label }))]} />
               <div className="flex items-center gap-1 min-w-48 flex-1">
                 <Input value={filters.q} onChange={(e) => setFilter('q', e.target.value)}
                   placeholder="搜索标题/分类/摘要…" className="flex-1" />
@@ -399,13 +373,13 @@ export function ArtexWorkbench() {
                       <div className="mt-1.5 flex items-center gap-2 flex-wrap">
                         <CategoryBadge category={f.effective_category} subTags={f.effective_sub_tags}
                           confidence={f.ai_confidence} source={f.label_source} labels={labels} />
+                        <RepoBadge rm={f.repo_map} />
                         <span className="text-xs text-muted">· {asText(f.task_name || `task #${f.task_id}`, '—')}</span>
-                        {f.mapped_repo && <span className="text-xs text-muted font-mono">· {f.mapped_repo}</span>}
                       </div>
                       {f.ai_reason && <div className="text-xs text-muted mt-1 line-clamp-1">依据：{f.ai_reason}</div>}
                     </div>
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <IssueBadge issue={f.issue} />
+                      <DraftBadge f={f} />
                       <span className="text-[11px] text-muted">{f.ts ? formatDatetime(f.ts) : ''}</span>
                     </div>
                   </button>
@@ -423,234 +397,11 @@ export function ArtexWorkbench() {
         </>
       )}
 
-      {selectedId && (
-        <FindingDetailDialog
-          fid={selectedId}
-          detailQ={detailQ}
-          labels={labels}
-          subtags={subtags}
-          overrideMut={overrideMut}
-          analyzeMut={analyzeMut}
-          retryMut={retryMut}
-          onClose={() => setSelectedId(null)}
-          onPreview={(repo: string) => {
-            setPreviewFid(selectedId)
-            setPreviewRepoInput(repo || '')
-            setPreviewRepoApplied('')
-            setEditTitle(''); setEditBody('')
-          }}
-        />
-      )}
-
-      {previewFid && (
-        <Dialog open onClose={() => setPreviewFid(null)} title="GitHub Issue 预览" width="max-w-2xl"
-          description="确认目标仓库、正文与可见性；公开仓库正文只含 AI 摘要，不含目标与原始证据。">
-          {previewQ.isLoading ? (
-            <div className="text-sm text-muted py-6 flex items-center gap-2"><Loader2 size={14} className="animate-spin" />生成预览…</div>
-          ) : previewQ.isError ? (
-            <div className="text-sm text-bad">预览失败：{errMsg(previewQ.error)}</div>
-          ) : (() => {
-            const pv = previewQ.data || {}
-            const blocked: string[] = pv.blocked || []
-            const warnings: string[] = pv.warnings || []
-            return (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Input value={previewRepoInput} onChange={(e) => setPreviewRepoInput(e.target.value)}
-                    placeholder="owner/repo（留空用任务映射）" className="flex-1 min-w-48" />
-                  <Button size="sm" variant="outline" onClick={() => setPreviewRepoApplied(previewRepoInput.trim())}>刷新预览</Button>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap text-xs">
-                  {pv.repo ? <Badge variant={pv.public ? 'warn' : 'ok'}>{pv.public ? '公开仓库' : '私有仓库'} · {pv.repo}</Badge>
-                    : <Badge variant="bad">未映射仓库</Badge>}
-                  {pv.label?.category && <Badge variant={catVariant(pv.label.category)}>{labels[pv.label.category] || pv.label.category}</Badge>}
-                  {(pv.label?.sub_tags || []).map((t: string) => (
-                    <span key={t} className="px-1.5 py-0.5 rounded-xs bg-surface-2 text-muted">{t}</span>
-                  ))}
-                </div>
-                {blocked.length > 0 && (
-                  <div className="rounded-md border border-bad/40 bg-bad-bg p-2.5 text-sm text-bad">
-                    {blocked.map((b, i) => <div key={i} className="flex items-start gap-1.5"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{b}</div>)}
-                  </div>
-                )}
-                {warnings.length > 0 && (
-                  <div className="rounded-md border border-warn/40 bg-warn-bg p-2.5 text-xs text-warn space-y-1">
-                    {warnings.map((w, i) => <div key={i}>{w}</div>)}
-                  </div>
-                )}
-                <div>
-                  <div className="text-xs text-muted mb-1">标题</div>
-                  <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder="Issue 标题" />
-                </div>
-                <div>
-                  <div className="text-xs text-muted mb-1">正文（Markdown，敏感内容会被拦截）</div>
-                  <textarea value={editBody} onChange={(e) => setEditBody(e.target.value)}
-                    className="min-h-56 w-full rounded-xs border border-line bg-surface-1 p-2 text-sm font-mono" />
-                </div>
-                <div className="flex items-center justify-end gap-2">
-                  <Button variant="ghost" onClick={() => setPreviewFid(null)}>取消</Button>
-                  <Button
-                    disabled={blocked.length > 0 || issueMut.isPending || !editTitle.trim() || !editBody.trim()}
-                    loading={issueMut.isPending}
-                    onClick={() => issueMut.mutate({
-                      fid: previewFid,
-                      body: {
-                        repo: pv.repo || undefined,
-                        title: editTitle,
-                        body: editBody,
-                      },
-                    }, {
-                      onSuccess: () => setPreviewFid(null),
-                    })}>
-                    <Send size={14} className="mr-1" />发送 Issue
-                  </Button>
-                </div>
-              </div>
-            )
-          })()}
-        </Dialog>
-      )}
+      {selectedId && <FindingReviewPanel fid={selectedId} onClose={() => setSelectedId(null)} />}
     </div>
   )
 }
 
-// ── Finding 详情/人工标记/issue ──────────────────────────────────────────────
-function FindingDetailDialog({
-  fid, detailQ, labels, subtags, overrideMut, analyzeMut, retryMut, onClose, onPreview,
-}: any) {
-  const finding = detailQ.data?.finding
-  const repoMapping = detailQ.data?.repo_mapping
-  const [category, setCategory] = useState('')
-  const [tags, setTags] = useState<string[]>([])
-  const [reason, setReason] = useState('')
-
-  useEffect(() => {
-    if (!finding) return
-    setCategory(finding.ov_category || finding.effective_category || '')
-    setTags(finding.ov_sub_tags || finding.effective_sub_tags || [])
-    setReason(finding.ov_reason || '')
-  }, [finding?.finding_id, finding?.ov_at, finding?.ai_at])
-
-  if (detailQ.isLoading) return (
-    <Dialog open onClose={onClose} title={`Finding #${fid}`} width="max-w-3xl">
-      <div className="text-sm text-muted py-6 flex items-center gap-2"><Loader2 size={14} className="animate-spin" />加载…</div>
-    </Dialog>
-  )
-  if (detailQ.isError || !finding) return (
-    <Dialog open onClose={onClose} title={`Finding #${fid}`} width="max-w-3xl">
-      <div className="text-sm text-bad">加载失败：{errMsg(detailQ.error)}</div>
-    </Dialog>
-  )
-  const tagOptions = Object.entries(subtags[category] || {}) as [string, string][]
-  const toggleTag = (t: string) => {
-    setTags(cur => cur.includes(t) ? cur.filter(x => x !== t) : (cur.length >= 4 ? cur : [...cur, t]))
-  }
-  const issue = finding.issue
-
-  return (
-    <Dialog open onClose={onClose} title={`Finding #${finding.finding_id}`} width="max-w-3xl"
-      description={`${asText(finding.name || finding.vulnclass)} · ${sevLabel(finding.severity)} · ${asText(finding.status)}`}>
-      <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
-        <div className="flex items-center gap-2 flex-wrap">
-          <CategoryBadge category={finding.effective_category} subTags={finding.effective_sub_tags}
-            confidence={finding.ai_confidence} source={finding.label_source} labels={labels} />
-          <span className="text-xs text-muted">ARTEX 分类：{asText(finding.vulnclass, '—')}</span>
-          <span className="text-xs text-muted">· 任务：{asText(finding.task_name_live || `#${finding.task_id}`, '—')}</span>
-        </div>
-        {finding.summary && <div className="text-sm text-ink-2 whitespace-pre-wrap break-words">{finding.summary}</div>}
-        {Array.isArray(finding.assets) && finding.assets.length > 0 && (
-          <div className="text-xs text-muted font-mono break-all">
-            {finding.assets.map((a: any, i: number) => <span key={i} className="mr-2">{a.label || asText(a)}</span>)}
-          </div>
-        )}
-
-        <div className="rounded-md border border-line p-3 space-y-2">
-          <div className="text-sm font-medium text-ink flex items-center gap-1.5"><Bot size={14} />AI 判定</div>
-          {finding.ai_category ? (
-            <div className="text-sm space-y-1">
-              <div>分类：<Badge variant={catVariant(finding.ai_category)}>{labels[finding.ai_category] || finding.ai_category}</Badge>
-                <span className="ml-2 text-xs text-muted">置信度 {Math.round((finding.ai_confidence || 0) * 100)}% · stage={finding.ai_stage || '—'} · {finding.ai_model || '—'}</span></div>
-              <div className="text-xs text-muted">依据：{finding.ai_reason || '—'}</div>
-              {finding.ai_issue_title && <div className="text-xs text-muted">建议标题：{finding.ai_issue_title}</div>}
-              {finding.ai_issue_summary && <div className="text-xs text-muted">建议摘要：{finding.ai_issue_summary}</div>}
-              <div className="text-xs text-muted">报告状态：{finding.report_state || 'unused'}</div>
-            </div>
-          ) : <div className="text-xs text-muted">尚未分析</div>}
-          {finding.ai_error && <div className="text-xs text-bad">错误：{finding.ai_error}</div>}
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button size="sm" variant="outline" loading={analyzeMut.isPending}
-              onClick={() => analyzeMut.mutate({ ids: [String(finding.finding_id)], force: true })}>
-              <Bot size={13} className="mr-1" />重新分析
-            </Button>
-            <span className="text-xs text-muted">
-              仓库映射：{repoMapping?.repo ? <span className="font-mono">{repoMapping.repo}</span> : '未映射'}
-              {repoMapping?.mode ? ` (${repoMapping.mode})` : ''}
-            </span>
-          </div>
-        </div>
-
-        {/* 人工标记 */}
-        <div className="rounded-md border border-line p-3 space-y-2">
-          <div className="text-sm font-medium text-ink">人工标记（优先于 AI）</div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <Select value={category} onChange={(v) => { setCategory(v); setTags([]) }} className="w-40"
-              options={[{ value: '', label: '不指定（用 AI）' }, ...CATS.map(c => ({ value: c, label: labels[c] || c }))]} />
-            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="人工备注（可选）" className="flex-1 min-w-40" />
-          </div>
-          {category && (
-            <div className="flex flex-wrap gap-1.5">
-              {tagOptions.map(([slug, label]) => (
-                <button key={slug} onClick={() => toggleTag(slug)}
-                  className={`px-2 py-0.5 rounded-xs text-xs border transition-colors ${tags.includes(slug) ? 'border-accent/60 bg-surface-3 text-ink' : 'border-line text-muted hover:text-ink'}`}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="flex items-center gap-2">
-            <Button size="sm" loading={overrideMut.isPending}
-              disabled={!category}
-              onClick={() => overrideMut.mutate({ fid: String(finding.finding_id),
-                body: { category, sub_tags: tags, reason } })}>
-              <CheckCircle2 size={13} className="mr-1" />保存人工标记
-            </Button>
-            {finding.label_source === 'manual' && (
-              <Button size="sm" variant="ghost" loading={overrideMut.isPending}
-                onClick={() => overrideMut.mutate({ fid: String(finding.finding_id), body: { clear: true } })}>
-                清除人工标记
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Issue */}
-        <div className="rounded-md border border-line p-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-ink">GitHub Issue</span>
-            <IssueBadge issue={issue} />
-          </div>
-          {issue?.error && <div className="text-xs text-bad">{issue.error}</div>}
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button size="sm" onClick={() => onPreview(repoMapping?.repo || '')}>
-              <Send size={13} className="mr-1" />预览并{issue?.state === 'created' ? '查看' : '发送'} Issue
-            </Button>
-            {issue && ['failed', 'blocked', 'unknown'].includes(issue.state) && (
-              <Button size="sm" variant="outline" loading={retryMut.isPending}
-                onClick={() => retryMut.mutate(String(finding.finding_id))}>
-                {issue.state === 'unknown' ? '对账/重试' : '重试发送'}
-              </Button>
-            )}
-          </div>
-          <div className="text-xs text-muted">
-            自动流程只对「核心代码」且经报告精判的 finding 建 issue；其他类型需在此手动发送。
-          </div>
-        </div>
-      </div>
-    </Dialog>
-  )
-}
-
-// ── 任务 / 仓库映射视图 ─────────────────────────────────────────────────────
 function TasksView({ tasks, labels, onRefresh }: any) {
   const qc = useQueryClient()
   const toast = useToastStore(s => s.add)
@@ -663,7 +414,7 @@ function TasksView({ tasks, labels, onRefresh }: any) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <span className="text-sm text-muted">{tasks.length} 个任务 · AI 标签自动回写为 ARTEX 原生分类（不覆盖人工已选分类）</span>
+        <span className="text-sm text-muted">{tasks.length} 个任务 · 任务分类回写仅为 ARTEX 展示；Issue 目标仓库现在按 finding 用 qwen 识别</span>
         <Button size="sm" variant="ghost" onClick={onRefresh}><RefreshCw size={14} className="mr-1" />刷新</Button>
       </div>
       {tasks.map((t: any) => <TaskCard key={t.task_id} task={t} labels={labels} qc={qc} toast={toast} />)}
@@ -690,7 +441,7 @@ function TaskCard({ task, labels, qc, toast }: any) {
   const saveRepo = useMutation({
     mutationFn: () => api.put(`/security/artex/ai/tasks/${encodeURIComponent(task.task_id)}/repo`,
       { mode, repo: mode === 'set' ? repoInput.trim() : undefined }),
-    onSuccess: () => { toast({ type: 'success', message: '仓库映射已保存' }); invalidate() },
+    onSuccess: () => { toast({ type: 'success', message: '任务提示仓库已保存' }); invalidate() },
     onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
   })
   const syncCat = useMutation({
@@ -701,7 +452,13 @@ function TaskCard({ task, labels, qc, toast }: any) {
   const analyze = useMutation({
     mutationFn: (force: boolean) => api.post('/security/artex/ai/findings/analyze',
       { task_id: String(task.task_id), force, limit: 200 }),
-    onSuccess: () => { toast({ type: 'success', message: '已入队该任务的 AI 分析' }); invalidate() },
+    onSuccess: () => { toast({ type: 'success', message: '已入队该任务的 AI 分类' }); invalidate() },
+    onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
+  })
+  const remap = useMutation({
+    mutationFn: () => api.post('/security/artex/ai/repo-map/run',
+      { task_id: String(task.task_id), limit: 500 }),
+    onSuccess: () => { toast({ type: 'success', message: '已入队该任务的仓库识别' }); invalidate() },
     onError: (e: any) => toast({ type: 'error', message: errMsg(e) }),
   })
 
@@ -734,23 +491,21 @@ function TaskCard({ task, labels, qc, toast }: any) {
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <Button size="sm" variant="outline" loading={analyze.isPending}
-            onClick={() => analyze.mutate(false)}>
-            <Bot size={13} className="mr-1" />分析该任务
+          <Button size="sm" variant="outline" loading={remap.isPending} onClick={() => remap.mutate()}>
+            <Sparkles size={13} className="mr-1" />识别本任务仓库
           </Button>
-          <Button size="sm" variant="ghost" loading={analyze.isPending}
-            onClick={() => analyze.mutate(true)}>强制重新分析</Button>
+          <Button size="sm" variant="outline" loading={analyze.isPending} onClick={() => analyze.mutate(false)}>
+            <Bot size={13} className="mr-1" />分类该任务
+          </Button>
+          <Button size="sm" variant="ghost" loading={analyze.isPending} onClick={() => analyze.mutate(true)}>强制重新分类</Button>
           {!forceConfirm ? (
-            <Button size="sm" variant="outline" loading={syncCat.isPending}
-              onClick={() => syncCat.mutate(false)}>
+            <Button size="sm" variant="outline" loading={syncCat.isPending} onClick={() => syncCat.mutate(false)}>
               <RefreshCw size={13} className="mr-1" />同步分类
             </Button>
           ) : (
             <span className="flex items-center gap-1">
               <Button size="sm" variant="danger" loading={syncCat.isPending}
-                onClick={() => { syncCat.mutate(true); setForceConfirm(false) }}>
-                确认覆盖
-              </Button>
+                onClick={() => { syncCat.mutate(true); setForceConfirm(false) }}>确认覆盖</Button>
               <Button size="sm" variant="ghost" onClick={() => setForceConfirm(false)}>取消</Button>
             </span>
           )}
@@ -763,7 +518,7 @@ function TaskCard({ task, labels, qc, toast }: any) {
       <div className="rounded-md border border-line/70 p-3 space-y-2">
         <div className="flex items-center gap-2 flex-wrap">
           <GitBranch size={14} className="text-muted" />
-          <span className="text-sm font-medium text-ink">GitHub 仓库映射</span>
+          <span className="text-sm font-medium text-ink">任务级仓库提示（仅候选提示，finding 仓库由 qwen/人工逐条决定）</span>
           <Badge variant={repo.repo ? 'ok' : 'warn'}>{repo.repo || '未映射'}</Badge>
           <span className="text-xs text-muted">模式：{repo.mode || 'auto'}</span>
         </div>
@@ -774,9 +529,7 @@ function TaskCard({ task, labels, qc, toast }: any) {
             ))}
           </div>
         )}
-        {repo.notes?.length > 0 && (
-          <div className="text-xs text-warn">{repo.notes.join('；')}</div>
-        )}
+        {repo.notes?.length > 0 && <div className="text-xs text-warn">{repo.notes.join('；')}</div>}
         {repo.candidates?.length > 0 && (
           <div className="text-xs text-muted flex items-center gap-1.5 flex-wrap">
             候选：
@@ -795,7 +548,7 @@ function TaskCard({ task, labels, qc, toast }: any) {
             <Input value={repoInput} onChange={(e) => setRepoInput(e.target.value)}
               placeholder="owner/repo 或 GitHub URL" className="flex-1 min-w-52" />
           )}
-          <Button size="sm" loading={saveRepo.isPending} onClick={() => saveRepo.mutate()}>保存映射</Button>
+          <Button size="sm" loading={saveRepo.isPending} onClick={() => saveRepo.mutate()}>保存</Button>
         </div>
       </div>
     </Card>

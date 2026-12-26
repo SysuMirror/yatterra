@@ -46,6 +46,14 @@ def _make_llm_stub():
 
 _llm_stub = _make_llm_stub()
 _orig_llm = sys.modules.get("llm")
+if _orig_llm is None or not hasattr(_orig_llm, "load_conf"):
+    # Discovery imports every test module before running any, so sys.modules may
+    # already hold a previous test file's module-level stub. Restore from the
+    # real source, otherwise llm.load_conf never comes back for later tests.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("llm", ROOT / "llm.py")
+    _orig_llm = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_orig_llm)
 sys.modules["llm"] = _llm_stub
 
 _audit = MagicMock()
@@ -74,6 +82,15 @@ import artex_triage as triage  # noqa: E402
 triage.llm = _llm_stub  # 其他测试可能先导入 artex_triage 并替换了 llm
 import artex_ai_svc as svc  # noqa: E402
 import artex_github as gh  # noqa: E402
+# Restore the stubbed modules into sys.modules now that our imports are bound —
+# discovery imports every test file before running any, so a later file must not
+# capture these stubs (e.g. security_ai_svc binds llm at its import).
+for _name, _orig in (("llm", _orig_llm), ("audit", _orig_audit),
+                     ("artex_svc", _orig_artex)):
+    if _orig is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _orig
 
 
 def tearDownModule():
@@ -153,47 +170,30 @@ class ArtexAiSvcTest(unittest.TestCase):
         self.assertEqual(s["inserted"], 2)
         self.assertEqual(store.get_finding("1")["ai_state"], "new")
 
-        fake_meta = {"ok": True, "repo": "sysumirror/yatterra", "public": True,
-                     "private": False, "archived": False, "has_issues": True,
-                     "can_push": True}
-        created = {"ok": True, "status": 201, "number": 5,
-                   "url": "https://github.com/sysumirror/yatterra/issues/5"}
-        with patch.object(gh, "repo_info", return_value=fake_meta), \
-                patch.object(gh, "create_issue", return_value=created) as m_create:
-            res = svc.triage_findings(force=True, limit=10, actor="tester")
-            self.assertEqual(res["total"], 2)
-            self.assertEqual(res["ok"], 2)
-            f1 = store.finding_view("1")
-            self.assertEqual(f1["ai_category"], "core_code")
-            self.assertEqual(f1["ai_sub_tags"], ["sqli"])
-            self.assertEqual(f1["ai_stage"], "report")
-            self.assertEqual(f1["report_state"], "fetched")
-            f2 = store.finding_view("2")
-            self.assertEqual(f2["ai_category"], "credential")
-            # 任务聚合：未解决高危 core_code → core_code；回写 ARTEX category
-            t = store.get_task("1")
-            self.assertEqual(t["agg_category"], "core_code")
-            self.assertEqual(t["sync_state"], "synced")
-            self.assertEqual(t["category_name"], "YT · 核心代码")
-            _artex.find_or_create_task_category.assert_called_with("YT · 核心代码")
-            _artex.patch_task_category.assert_called_with("1", 9)
-            # 只有 core_code finding 自动入队并创建 issue
-            issue = store.get_issue("1")
-            self.assertIsNotNone(issue)
-            self.assertEqual(issue["state"], "queued")
-            self.assertIsNone(store.get_issue("2"))
-            proc = svc.process_issue_queue()
-            self.assertEqual(proc["created"], 1)
-            issue = store.get_issue("1")
-            self.assertEqual(issue["state"], "created")
-            self.assertEqual(issue["issue_number"], 5)
-            self.assertIn("yatterra-artex-finding:1", issue["body"])
-            # 公开仓库 issue 不含原始目标/证据
-            self.assertNotIn("1.2.3.4", issue["body"])
-            self.assertNotIn("Authorization", issue["body"])
-            m_create.assert_called_once()
-            # 二次处理不重复创建
-            self.assertEqual(svc.process_issue_queue()["created"], 0)
+        res = svc.triage_findings(force=True, limit=10, actor="tester")
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["ok"], 2)
+        f1 = store.finding_view("1")
+        self.assertEqual(f1["ai_category"], "core_code")
+        self.assertEqual(f1["ai_sub_tags"], ["sqli"])
+        self.assertEqual(f1["ai_stage"], "report")
+        self.assertEqual(f1["report_state"], "fetched")
+        f2 = store.finding_view("2")
+        self.assertEqual(f2["ai_category"], "credential")
+        # 任务聚合：未解决高危 core_code → core_code；回写 ARTEX category
+        t = store.get_task("1")
+        self.assertEqual(t["agg_category"], "core_code")
+        self.assertEqual(t["sync_state"], "synced")
+        self.assertEqual(t["category_name"], "YT · 核心代码")
+        _artex.find_or_create_task_category.assert_called_with("YT · 核心代码")
+        _artex.patch_task_category.assert_called_with("1", 9)
+        # 自动发 issue 已永久关闭：triage 不再自动创建/入队 issue
+        self.assertFalse(svc.get_settings()["auto_issue"])
+        self.assertIsNone(store.get_issue("1"))
+        self.assertIsNone(store.get_issue("2"))
+        self.assertEqual(svc.enqueue_auto_issues().get("queued"), 0)
+        with self.assertRaises(ValueError):
+            svc.update_settings({"auto_issue": True})
 
     def test_category_drift_not_overwritten(self):
         self._setup_artex([_item(1)])

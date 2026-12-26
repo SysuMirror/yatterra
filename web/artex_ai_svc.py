@@ -50,6 +50,7 @@ def get_settings():
         "concurrency": int(getattr(siteconf, "ARTEX_AI_CONCURRENCY", 3) or 3),
         "tick_cap": int(getattr(siteconf, "ARTEX_AI_TICK_CAP", 60) or 60),
         "min_auto_confidence": 0.7,
+        "repo_min_confidence": float(os.environ.get("YATTERRA_ARTEX_REPO_MIN_CONF", "0.65")),
     }
     for k, v in store.get_settings().items():
         if k in ("auto_triage", "auto_category_sync", "auto_issue"):
@@ -59,7 +60,7 @@ def get_settings():
                 d[k] = int(v)
             except (TypeError, ValueError):
                 pass
-        elif k == "min_auto_confidence":
+        elif k in ("min_auto_confidence", "repo_min_confidence"):
             try:
                 d[k] = float(v)
             except (TypeError, ValueError):
@@ -68,13 +69,19 @@ def get_settings():
     d["concurrency"] = max(1, min(8, d["concurrency"]))
     d["interval_s"] = max(30, d["interval_s"])
     d["tick_cap"] = max(1, min(500, d["tick_cap"]))
+    # 自动发 Issue 永久关闭：只允许工作台草稿审核后手动发送
+    d["auto_issue"] = False
     return d
 
 
 def update_settings(patch):
     clean = {}
     for k, v in (patch or {}).items():
-        if k in ("auto_triage", "auto_category_sync", "auto_issue"):
+        if k == "auto_issue":
+            if bool(v):
+                raise ValueError("自动发 Issue 已停用，请在工作台草稿审核后手动发送")
+            clean[k] = "0"
+        elif k in ("auto_triage", "auto_category_sync"):
             clean[k] = "1" if bool(v) else "0"
         elif k in ("interval_s", "batch_size", "concurrency", "tick_cap"):
             try:
@@ -82,11 +89,11 @@ def update_settings(patch):
             except (TypeError, ValueError):
                 raise ValueError(f"{k} 必须是整数")
             clean[k] = str(n)
-        elif k == "min_auto_confidence":
+        elif k in ("min_auto_confidence", "repo_min_confidence"):
             try:
                 f = float(v)
             except (TypeError, ValueError):
-                raise ValueError("min_auto_confidence 必须是数字")
+                raise ValueError(f"{k} 必须是数字")
             clean[k] = str(max(0.0, min(1.0, f)))
         else:
             raise ValueError(f"未知设置项: {k}")
@@ -459,23 +466,8 @@ def ensure_issue(fid, repo=None, custom_title=None, custom_body=None, actor="sys
 
 
 def enqueue_auto_issues(limit=30, actor="system"):
-    settings = get_settings()
-    if not settings.get("auto_issue"):
-        return {"queued": 0, "skipped": "auto_issue off"}
-    cands = store.core_code_candidates_without_issue(
-        limit=limit, min_conf=float(settings.get("min_auto_confidence") or 0.7))
-    queued, blocked, errors = 0, 0, []
-    for r in cands:
-        try:
-            res = ensure_issue(r["finding_id"], actor=actor)
-            if res.get("ok"):
-                queued += 1
-            elif res.get("state") in ("blocked", "unmapped"):
-                blocked += 1
-        except Exception as e:
-            errors.append(f"{r['finding_id']}: {e}")
-    return {"candidates": len(cands), "queued": queued, "blocked": blocked,
-            "errors": errors[:5]}
+    # 自动发 issue 已永久关闭：发送只能通过 issue 草稿审核接口手动触发
+    return {"queued": 0, "skipped": "auto issue disabled (manual draft review only)"}
 
 
 def process_issue_queue(limit=20):
@@ -646,6 +638,18 @@ def execute_run(run):
                                                actor=actor)
         elif kind == "issue":
             res = process_issue_queue(limit=int(params.get("limit") or 20))
+        elif kind == "repo_map":
+            import artex_repo_map
+            res = artex_repo_map.run_repo_map(
+                ids=params.get("ids"), task_id=params.get("task_id"),
+                force=bool(params.get("force")), limit=params.get("limit"),
+                actor=actor, run_id=rid)
+            if isinstance(res, dict):
+                store.update_run(rid, total=int(res.get("total") or 0),
+                                 done=int(res.get("total") or 0),
+                                 ok=int(res.get("ok") or 0),
+                                 failed=int(res.get("failed") or 0))
+            kind = "_repo_map_done"  # 避免下方 triage 专用的进度覆盖
         elif kind == "auto":
             res = _run_auto(rid)
             if isinstance(res, dict):
@@ -763,6 +767,8 @@ def overview():
         "subtitle_breakdown": triage.SUBTAG_LABELS,
         "subtags": triage.SUBTAGS,
         "category_labels": triage.CATEGORY_LABELS,
+        "repo_mapping": store.repo_map_stats(),
+        "auto_issue_available": False,
     }
 
 

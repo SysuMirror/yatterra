@@ -173,11 +173,75 @@ def repo_info(repo, force=False):
             "archived": bool(d.get("archived")),
             "has_issues": bool(d.get("has_issues", True)),
             "can_push": bool(perms.get("push")),
+            "permissions": {"admin": bool(perms.get("admin")),
+                            "push": bool(perms.get("push")),
+                            "pull": bool(perms.get("pull"))},
+            "default_branch": d.get("default_branch") or "",
             "html_url": d.get("html_url") or f"https://github.com/{repo}",
         }
     with _cache_lock:
         _repo_cache[repo] = (now, out)
     return dict(out)
+
+
+def make_repo_key(host, repo):
+    """('github.com','Owner/Repo') -> 'gh:owner/repo'；gitee -> 'gitee:owner/repo'。"""
+    host = (host or "").lower().replace("www.", "")
+    repo = str(repo or "").strip().strip("/")
+    if repo.lower().endswith(".git"):
+        repo = repo[:-4]
+    if host in ("github.com", "gh"):
+        return f"gh:{repo.lower()}" if repo else ""
+    if host in ("gitee.com", "gitee"):
+        return f"gitee:{repo.lower()}" if repo else ""
+    return f"{host}:{repo.lower()}" if host and repo else ""
+
+
+def parse_repo_key(repo_key):
+    """返回 (host, owner/repo, html_url)。"""
+    key = str(repo_key or "").strip()
+    if not key:
+        return "", "", ""
+    if ":" in key:
+        p, repo = key.split(":", 1)
+        host = {"gh": "github.com", "gitee": "gitee.com"}.get(p.lower(), p.lower())
+    else:
+        host, repo = "github.com", key
+    repo = repo.strip("/")
+    url = f"https://{host}/{repo}" if host and repo else ""
+    return host, repo, url
+
+
+def issue_target_status(repo_key, force=False):
+    """判断仓库是否可作为 issue 目标（仅 GitHub 且 token 有 push 权限）。"""
+    host, repo, url = parse_repo_key(repo_key)
+    out = {"ok": False, "writable": False, "repo_key": str(repo_key or ""),
+           "host": host, "repo": repo, "html_url": url, "reason": "",
+           "public": None, "visibility": "", "default_branch": ""}
+    if not repo_key or not repo:
+        out["reason"] = "未识别到对应仓库"
+        return out
+    if host != "github.com":
+        out["reason"] = f"非 GitHub 仓库（{host}），不支持自动/手动创建 GitHub issue"
+        return out
+    info = repo_info(repo, force=force)
+    if not info.get("ok"):
+        out["reason"] = info.get("error") or "仓库不可用"
+        return out
+    out.update({"public": info.get("public"), "visibility": info.get("visibility", ""),
+                "default_branch": info.get("default_branch", "")})
+    if info.get("archived"):
+        out["reason"] = "仓库已归档（archived），无法创建 issue"
+        return out
+    if info.get("has_issues") is False:
+        out["reason"] = "仓库未启用 Issues"
+        return out
+    if not info.get("can_push"):
+        out["reason"] = "当前 GitHub token 无该仓库写权限（可能为第三方上游仓库）"
+        return out
+    out.update({"ok": True, "writable": True,
+                "reason": "GitHub 仓库可写，可创建 issue"})
+    return out
 
 
 # ── issue rendering ─────────────────────────────────────────────────────────
@@ -318,22 +382,32 @@ def create_issue(repo, title, body, token=None):
             "retry_after": r.get("retry_after")}
 
 
-def find_issue_by_marker(repo, marker, timeout=_TIMEOUT):
-    """按 body marker 搜索已有 issue（用于 timeout/unknown 对账）。"""
+def lookup_marker(repo, marker, timeout=_TIMEOUT):
+    """按 body marker 搜索已有 issue，区分“查询失败”和“未找到”。
+
+    返回 {ok, found, error?}；ok=False 时调用方应阻断发送（避免重复）。
+    """
     if not marker:
-        return None
+        return {"ok": True, "found": None}
     m = re.search(r"yatterra-artex-finding:([A-Za-z0-9_-]+)", marker)
     needle = (f"yatterra-artex-finding:{m.group(1)}" if m else marker.strip())
     q = f'repo:{repo} "{needle}"'
     from urllib.parse import quote
     r = _api("GET", f"/search/issues?q={quote(q)}&per_page=10", timeout=timeout)
     if not r.get("ok"):
-        return None
+        return {"ok": False, "found": None, "error": r.get("error") or "搜索已有 issue 失败"}
     for it in (r.get("data") or {}).get("items") or []:
         if marker in (it.get("body") or ""):
-            return {"number": it.get("number"), "url": it.get("html_url"),
-                    "state": it.get("state"), "repo": repo}
-    return None
+            return {"ok": True, "found": {
+                "number": it.get("number"), "url": it.get("html_url"),
+                "state": it.get("state"), "repo": repo}}
+    return {"ok": True, "found": None}
+
+
+def find_issue_by_marker(repo, marker, timeout=_TIMEOUT):
+    """按 body marker 搜索已有 issue（用于 timeout/unknown 对账）。"""
+    r = lookup_marker(repo, marker, timeout=timeout)
+    return r.get("found") if r.get("ok") else None
 
 
 def get_issue_by_number(repo, number):

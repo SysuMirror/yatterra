@@ -163,6 +163,102 @@ CREATE TABLE IF NOT EXISTS artex_ai_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS artex_repo_maps (
+  finding_id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'auto',
+  ov_repo_key TEXT,
+  ov_reason TEXT,
+  ov_by TEXT,
+  ov_at REAL,
+  auto_status TEXT,
+  auto_repo_key TEXT,
+  auto_confidence REAL,
+  auto_reason TEXT,
+  auto_model TEXT,
+  prompt_version TEXT,
+  catalog_version TEXT,
+  signature TEXT,
+  targets TEXT NOT NULL DEFAULT '[]',
+  candidates TEXT NOT NULL DEFAULT '[]',
+  auto_at REAL,
+  error TEXT,
+  updated_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS artex_repo_catalog (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  version TEXT NOT NULL,
+  built_at REAL NOT NULL,
+  data TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artex_issue_drafts (
+  finding_id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  repo_key TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'editing',
+  source_label_hash TEXT,
+  source_map_sig TEXT,
+  created_by TEXT,
+  updated_by TEXT,
+  created_at REAL NOT NULL DEFAULT 0,
+  updated_at REAL NOT NULL DEFAULT 0,
+  send_repo_key TEXT,
+  send_marker TEXT,
+  send_issue_number INTEGER,
+  send_issue_url TEXT,
+  send_started_at REAL,
+  send_error TEXT,
+  sent_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS artex_issue_revisions (
+  finding_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  repo_key TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  change_summary TEXT,
+  feedback_id TEXT,
+  model TEXT,
+  prompt_version TEXT,
+  created_by TEXT,
+  created_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (finding_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS artex_issue_feedback (
+  id TEXT PRIMARY KEY,
+  finding_id TEXT NOT NULL,
+  base_version INTEGER NOT NULL,
+  comment TEXT NOT NULL,
+  suggested_repo_key TEXT,
+  state TEXT NOT NULL DEFAULT 'pending',
+  revision_version INTEGER,
+  error TEXT,
+  created_by TEXT,
+  created_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_artex_feedback_finding ON artex_issue_feedback(finding_id, created_at);
+
+CREATE TABLE IF NOT EXISTS artex_issue_chat (
+  id TEXT PRIMARY KEY,
+  finding_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  model TEXT,
+  prompt_version TEXT,
+  proposal TEXT,
+  base_version INTEGER,
+  proposal_state TEXT,
+  created_by TEXT,
+  created_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_artex_chat_finding ON artex_issue_chat(finding_id, created_at);
 """
 
 
@@ -554,6 +650,80 @@ def _view_row(r):
     return row
 
 
+def repo_key_parts(repo_key):
+    """'gh:Owner/Repo' -> ('github.com','Owner/Repo')；gitee 同理。"""
+    key = str(repo_key or "").strip()
+    if not key:
+        return "", ""
+    if ":" in key:
+        host, repo = key.split(":", 1)
+        host = {"gh": "github.com", "gitee": "gitee.com"}.get(host.lower(), host.lower())
+        return host, repo
+    return "", key
+
+
+def effective_repo_map(row):
+    """由 artex_repo_maps 行计算生效仓库。返回 dict。"""
+    if not row:
+        return {"mode": "auto", "repo_key": "", "host": "", "repo": "",
+                "source": "none", "status": "unmapped", "confidence": None,
+                "reason": "", "candidates": [], "ov_reason": "", "ov_by": ""}
+    mode = row.get("mode") or "auto"
+    if mode == "none":
+        repo_key, source, status = "", "none", "none"
+    elif mode == "set":
+        repo_key = row.get("ov_repo_key") or ""
+        source, status = "manual", ("mapped" if repo_key else "none")
+    else:
+        if row.get("auto_status") == "mapped" and row.get("auto_repo_key"):
+            repo_key, source, status = row.get("auto_repo_key"), "qwen", "mapped"
+        else:
+            repo_key, source, status = "", "none", row.get("auto_status") or "unmapped"
+    host, repo = repo_key_parts(repo_key)
+    return {
+        "mode": mode, "repo_key": repo_key, "host": host, "repo": repo,
+        "source": source, "status": status,
+        "confidence": row.get("auto_confidence"), "reason": row.get("auto_reason") or "",
+        "auto_status": row.get("auto_status") or "", "auto_repo_key": row.get("auto_repo_key") or "",
+        "candidates": _json_loads(row.get("candidates"), []),
+        "targets": _json_loads(row.get("targets"), []),
+        "ov_reason": row.get("ov_reason") or "", "ov_by": row.get("ov_by") or "",
+        "error": row.get("error") or "",
+    }
+
+
+def _enrich_repo_draft(v, raw):
+    rm_row = None
+    if raw.get("rm_mode") is not None:
+        rm_row = {
+            "mode": raw.get("rm_mode"), "ov_repo_key": raw.get("rm_ov_repo_key"),
+            "ov_reason": raw.get("rm_ov_reason"), "ov_by": raw.get("rm_ov_by"),
+            "auto_status": raw.get("rm_auto_status"),
+            "auto_repo_key": raw.get("rm_auto_repo_key"),
+            "auto_confidence": raw.get("rm_auto_confidence"),
+            "auto_reason": raw.get("rm_auto_reason"),
+            "candidates": raw.get("rm_candidates"), "targets": raw.get("rm_targets"),
+            "error": raw.get("rm_error"),
+        }
+    rm = effective_repo_map(rm_row)
+    v["repo_map"] = rm
+    v["mapped_repo"] = rm.get("repo") or ""  # 兼容旧字段（owner/repo）
+    v["repo_candidates"] = rm.get("candidates") or []
+    if raw.get("d_version") is not None:
+        v["draft"] = {
+            "version": raw.get("d_version"), "status": raw.get("d_status") or "editing",
+            "repo_key": raw.get("d_repo_key") or "", "title": raw.get("d_title") or "",
+            "updated_at": raw.get("d_updated_at"),
+            "send_issue_number": raw.get("d_send_issue_number"),
+            "send_issue_url": raw.get("d_send_issue_url"),
+            "send_repo_key": raw.get("d_send_repo_key"),
+            "send_error": raw.get("d_send_error"),
+        }
+    else:
+        v["draft"] = None
+    return v
+
+
 def list_findings_view(filters=None, page=1, limit=50):
     filters = filters or {}
     page = max(1, int(page or 1))
@@ -602,10 +772,29 @@ def list_findings_view(filters=None, page=1, limit=50):
     elif issue_state:
         where.append("i.state=?")
         args.append(str(issue_state))
+    eff_repo_sql = ("CASE WHEN rm.mode='none' THEN '' WHEN rm.mode='set' "
+                    "THEN COALESCE(rm.ov_repo_key,'') WHEN rm.mode='auto' THEN "
+                    "CASE WHEN rm.auto_status='mapped' THEN COALESCE(rm.auto_repo_key,'') "
+                    "ELSE '' END ELSE '' END")
+    repo_state = filters.get("repo_state")
+    if repo_state == "mapped":
+        where.append(f"({eff_repo_sql}) != ''")
+    elif repo_state in ("unmapped", "none"):
+        where.append(f"({eff_repo_sql}) = ''")
+    elif repo_state == "unidentified":
+        where.append("(rm.finding_id IS NULL OR rm.auto_status IS NULL OR rm.auto_status IN ('unknown','error'))")
+    draft_state = filters.get("draft_state")
+    if draft_state == "none":
+        where.append("d.finding_id IS NULL")
+    elif draft_state:
+        where.append("d.status=?")
+        args.append(str(draft_state))
     base = (
         "FROM artex_findings f "
         "LEFT JOIN artex_issues i ON i.finding_id=f.finding_id "
         "LEFT JOIN artex_task_repos r ON r.task_id=f.task_id "
+        "LEFT JOIN artex_repo_maps rm ON rm.finding_id=f.finding_id "
+        "LEFT JOIN artex_issue_drafts d ON d.finding_id=f.finding_id "
     )
     wsql = " WHERE " + " AND ".join(where)
     with _db() as c:
@@ -613,7 +802,16 @@ def list_findings_view(filters=None, page=1, limit=50):
         rows = c.execute(
             "SELECT f.*, i.repo AS issue_repo, i.state AS issue_state, i.issue_number, "
             "i.issue_url, i.error AS issue_error, i.title AS issue_title_sent, "
-            "r.mode AS repo_mode, r.repo AS mapped_repo, r.candidates AS repo_candidates "
+            "r.mode AS repo_mode, r.repo AS mapped_repo, r.candidates AS repo_candidates, "
+            "rm.mode AS rm_mode, rm.ov_repo_key AS rm_ov_repo_key, "
+            "rm.ov_reason AS rm_ov_reason, rm.ov_by AS rm_ov_by, "
+            "rm.auto_status AS rm_auto_status, rm.auto_repo_key AS rm_auto_repo_key, "
+            "rm.auto_confidence AS rm_auto_confidence, rm.auto_reason AS rm_auto_reason, "
+            "rm.candidates AS rm_candidates, rm.targets AS rm_targets, rm.error AS rm_error, "
+            "d.version AS d_version, d.status AS d_status, d.repo_key AS d_repo_key, "
+            "d.title AS d_title, d.updated_at AS d_updated_at, "
+            "d.send_issue_number AS d_send_issue_number, d.send_issue_url AS d_send_issue_url, "
+            "d.send_repo_key AS d_send_repo_key, d.send_error AS d_send_error "
             + base + wsql +
             " ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
             "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, "
@@ -621,10 +819,11 @@ def list_findings_view(filters=None, page=1, limit=50):
             args + [limit, (page - 1) * limit]).fetchall()
     items = []
     for r in rows:
+        raw = dict(r)
         v = _view_row(r)
         v["repo_mode"] = v.get("repo_mode") or "auto"
-        v["mapped_repo"] = v.get("mapped_repo") or ""
-        v["repo_candidates"] = _json_loads(v.get("repo_candidates"), [])
+        v["repo_candidates_legacy"] = _json_loads(v.get("repo_candidates"), [])
+        _enrich_repo_draft(v, raw)
         v["issue"] = None
         if v.get("issue_state"):
             v["issue"] = {
@@ -634,6 +833,9 @@ def list_findings_view(filters=None, page=1, limit=50):
                 "url": v.pop("issue_url"),
                 "error": v.pop("issue_error"),
             }
+        for k in list(v):
+            if k.startswith("rm_") or k.startswith("d_"):
+                v.pop(k, None)
         items.append(v)
     return {"items": items, "total": total, "page": page, "page_size": limit}
 
@@ -643,15 +845,28 @@ def finding_view(fid):
         r = c.execute(
             "SELECT f.*, t.name AS task_name_live, t.agg_category AS task_agg_category, "
             "i.repo AS issue_repo, i.state AS issue_state, i.issue_number, i.issue_url, "
-            "i.error AS issue_error, i.title AS issue_title_sent, i.attempts AS issue_attempts "
+            "i.error AS issue_error, i.title AS issue_title_sent, i.attempts AS issue_attempts, "
+            "rm.mode AS rm_mode, rm.ov_repo_key AS rm_ov_repo_key, "
+            "rm.ov_reason AS rm_ov_reason, rm.ov_by AS rm_ov_by, "
+            "rm.auto_status AS rm_auto_status, rm.auto_repo_key AS rm_auto_repo_key, "
+            "rm.auto_confidence AS rm_auto_confidence, rm.auto_reason AS rm_auto_reason, "
+            "rm.candidates AS rm_candidates, rm.targets AS rm_targets, rm.error AS rm_error, "
+            "d.version AS d_version, d.status AS d_status, d.repo_key AS d_repo_key, "
+            "d.title AS d_title, d.updated_at AS d_updated_at, "
+            "d.send_issue_number AS d_send_issue_number, d.send_issue_url AS d_send_issue_url, "
+            "d.send_repo_key AS d_send_repo_key, d.send_error AS d_send_error "
             "FROM artex_findings f "
             "LEFT JOIN artex_tasks t ON t.task_id=f.task_id "
             "LEFT JOIN artex_issues i ON i.finding_id=f.finding_id "
+            "LEFT JOIN artex_repo_maps rm ON rm.finding_id=f.finding_id "
+            "LEFT JOIN artex_issue_drafts d ON d.finding_id=f.finding_id "
             "WHERE f.finding_id=?", (_norm_fid(fid),)).fetchone()
     if r is None:
         return None
+    raw = dict(r)
     v = _view_row(r)
     v["task_name_live"] = v.pop("task_name_live") or v.get("task_name") or ""
+    _enrich_repo_draft(v, raw)
     if v.get("issue_state"):
         v["issue"] = {"state": v.pop("issue_state"), "repo": v.pop("issue_repo") or "",
                       "number": v.pop("issue_number"), "url": v.pop("issue_url"),
@@ -660,6 +875,9 @@ def finding_view(fid):
                       "title": v.pop("issue_title_sent") or ""}
     else:
         v["issue"] = None
+    for k in list(v):
+        if k.startswith("rm_") or k.startswith("d_"):
+            v.pop(k, None)
     return v
 
 
@@ -936,3 +1154,373 @@ def release_lease(name, owner):
     with _db() as c:
         c.execute("DELETE FROM artex_ai_leases WHERE name=? AND owner=?",
                   (str(name), str(owner)))
+
+
+# ── Finding 级仓库映射 ───────────────────────────────────────────────────────
+def get_repo_map(fid):
+    with _db() as c:
+        r = _row(c.execute("SELECT * FROM artex_repo_maps WHERE finding_id=?",
+                           (_norm_fid(fid),)).fetchone())
+    if r:
+        r["targets"] = _json_loads(r.get("targets"), [])
+        r["candidates"] = _json_loads(r.get("candidates"), [])
+    return r
+
+
+def save_repo_map_auto(fid, *, targets, candidates, auto_status,
+                       auto_repo_key=None, auto_confidence=None, auto_reason=None,
+                       auto_model=None, prompt_version=None, catalog_version=None,
+                       signature=None, error=None, now_ts=None):
+    """写入 qwen 自动识别结果（不动人工 override）。"""
+    now = now_ts or time.time()
+    fid = _norm_fid(fid)
+    tj = json.dumps(targets or [], ensure_ascii=False)
+    cj = json.dumps(candidates or [], ensure_ascii=False)
+    with _db() as c:
+        exists = c.execute("SELECT finding_id FROM artex_repo_maps WHERE finding_id=?",
+                           (fid,)).fetchone()
+        if exists is None:
+            c.execute(
+                "INSERT INTO artex_repo_maps(finding_id,mode,targets,candidates,auto_status,"
+                "auto_repo_key,auto_confidence,auto_reason,auto_model,prompt_version,"
+                "catalog_version,signature,auto_at,error,updated_at) "
+                "VALUES(?, 'auto', ?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (fid, tj, cj, auto_status, auto_repo_key or "", auto_confidence,
+                 auto_reason or "", auto_model or "", prompt_version or "",
+                 catalog_version or "", signature or "", now, error, now))
+        else:
+            c.execute(
+                "UPDATE artex_repo_maps SET targets=?, candidates=?, auto_status=?, "
+                "auto_repo_key=?, auto_confidence=?, auto_reason=?, auto_model=?, "
+                "prompt_version=?, catalog_version=?, signature=?, auto_at=?, error=?, "
+                "updated_at=? WHERE finding_id=?",
+                (tj, cj, auto_status, auto_repo_key or "", auto_confidence,
+                 auto_reason or "", auto_model or "", prompt_version or "",
+                 catalog_version or "", signature or "", now, error, now, fid))
+
+
+def set_repo_map_override(fid, mode, repo_key=None, reason="", by="", now_ts=None):
+    mode = str(mode or "").strip()
+    if mode not in ("auto", "set", "none"):
+        raise ValueError("mode 必须是 auto/set/none")
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    with _db() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO artex_repo_maps(finding_id,mode,updated_at) "
+            "VALUES(?, 'auto', ?)", (fid, now))
+        if mode == "auto":
+            c.execute(
+                "UPDATE artex_repo_maps SET mode='auto', ov_repo_key=NULL, ov_reason=NULL, "
+                "ov_by=NULL, ov_at=NULL, updated_at=? WHERE finding_id=?", (now, fid))
+        else:
+            c.execute(
+                "UPDATE artex_repo_maps SET mode=?, ov_repo_key=?, ov_reason=?, ov_by=?, "
+                "ov_at=?, updated_at=? WHERE finding_id=?",
+                (mode, (repo_key or "") if mode == "set" else "", str(reason or ""),
+                 str(by or ""), now, now, fid))
+    return get_repo_map(fid)
+
+
+def list_repo_maps():
+    with _db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM artex_repo_maps")]
+    for r in rows:
+        r["targets"] = _json_loads(r.get("targets"), [])
+        r["candidates"] = _json_loads(r.get("candidates"), [])
+    return rows
+
+
+def repo_map_stats():
+    with _db() as c:
+        rows = c.execute(
+            "SELECT f.finding_id, rm.mode, rm.ov_repo_key, rm.auto_status, "
+            "rm.auto_repo_key, rm.auto_confidence, rm.candidates, rm.targets "
+            "FROM artex_findings f LEFT JOIN artex_repo_maps rm "
+            "ON rm.finding_id=f.finding_id WHERE f.gone_at IS NULL").fetchall()
+    mapped = unmapped = 0
+    statuses = {}
+    for r in rows:
+        rm_row = None
+        if r["mode"] is not None:
+            rm_row = {"mode": r["mode"], "ov_repo_key": r["ov_repo_key"],
+                      "auto_status": r["auto_status"],
+                      "auto_repo_key": r["auto_repo_key"],
+                      "auto_confidence": r["auto_confidence"],
+                      "candidates": r["candidates"], "targets": r["targets"]}
+        eff = effective_repo_map(rm_row)
+        if eff.get("repo_key"):
+            mapped += 1
+        else:
+            unmapped += 1
+        st = (r["auto_status"] or "unmapped")
+        statuses[st] = statuses.get(st, 0) + 1
+    return {"total": len(rows), "mapped": mapped, "unmapped": unmapped,
+            "statuses": statuses}
+
+
+def get_repo_catalog():
+    with _db() as c:
+        r = _row(c.execute("SELECT * FROM artex_repo_catalog WHERE id=1").fetchone())
+    if not r:
+        return None
+    r["data"] = _json_loads(r.get("data"), {})
+    return r
+
+
+def save_repo_catalog(version, data, built_at=None):
+    with _db() as c:
+        c.execute(
+            "INSERT INTO artex_repo_catalog(id,version,built_at,data) VALUES(1,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
+            "built_at=excluded.built_at, data=excluded.data",
+            (str(version), built_at or time.time(),
+             json.dumps(data or {}, ensure_ascii=False)))
+
+
+# ── Issue 草稿 / 修订 / 反馈 / 对话 ─────────────────────────────────────────
+class DraftConflict(Exception):
+    """草稿版本/状态冲突；current 为当前草稿（可能为 None）。"""
+
+    def __init__(self, current=None, message=""):
+        super().__init__(message or "草稿已被修改或状态不允许该操作")
+        self.current = current
+
+
+def _draft_dto(row):
+    return dict(row) if row is not None else None
+
+
+def get_draft(fid):
+    with _db() as c:
+        return _draft_dto(_row(c.execute(
+            "SELECT * FROM artex_issue_drafts WHERE finding_id=?",
+            (_norm_fid(fid),)).fetchone()))
+
+
+def add_revision(fid, version, title, body, repo_key, kind,
+                 change_summary="", feedback_id=None, model="",
+                 prompt_version="", by="", now_ts=None):
+    now = now_ts or time.time()
+    with _db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO artex_issue_revisions(finding_id,version,title,body,"
+            "repo_key,kind,change_summary,feedback_id,model,prompt_version,created_by,"
+            "created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (_norm_fid(fid), int(version), title or "", body or "", repo_key or "",
+             kind or "", change_summary or "", feedback_id, model or "",
+             prompt_version or "", by or "", now))
+
+
+def create_draft(fid, title, body, repo_key, source_label_hash="",
+                 source_map_sig="", by="", now_ts=None):
+    """幂等创建草稿（已存在则直接返回）。返回 (draft, created_bool)。"""
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    with _db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        cur = c.execute("SELECT * FROM artex_issue_drafts WHERE finding_id=?",
+                        (fid,)).fetchone()
+        if cur is not None:
+            return dict(cur), False
+        c.execute(
+            "INSERT INTO artex_issue_drafts(finding_id,version,title,body,repo_key,status,"
+            "source_label_hash,source_map_sig,created_by,updated_by,created_at,updated_at) "
+            "VALUES(?,1,?,?,?,'editing',?,?,?,?,?,?)",
+            (fid, title or "", body or "", repo_key or "", source_label_hash or "",
+             source_map_sig or "", by or "", by or "", now, now))
+        c.execute(
+            "INSERT INTO artex_issue_revisions(finding_id,version,title,body,repo_key,kind,"
+            "created_by,created_at) VALUES(?,1,?,?,?,'create',?,?)",
+            (fid, title or "", body or "", repo_key or "", by or "", now))
+        c.commit()
+    return get_draft(fid), True
+
+
+def update_draft(fid, expected_version, title, body, repo_key, kind,
+                 change_summary="", feedback_id=None, model="",
+                 prompt_version="", by="", now_ts=None,
+                 source_label_hash=None, source_map_sig=None):
+    """CAS 更新草稿并生成 revision；冲突/状态不允许抛 DraftConflict。"""
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    with _db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        cur = c.execute("SELECT * FROM artex_issue_drafts WHERE finding_id=?",
+                        (fid,)).fetchone()
+        if cur is None:
+            raise DraftConflict(None, "草稿不存在")
+        if int(cur["version"]) != int(expected_version):
+            raise DraftConflict(dict(cur), "草稿版本已变化")
+        if cur["status"] != "editing":
+            raise DraftConflict(dict(cur), f"草稿状态为 {cur['status']}，不能修改")
+        newv = int(cur["version"]) + 1
+        c.execute(
+            "UPDATE artex_issue_drafts SET version=?, title=?, body=?, repo_key=?, "
+            "status='editing', updated_by=?, updated_at=?, send_error=NULL, "
+            "source_label_hash=COALESCE(?, source_label_hash), "
+            "source_map_sig=COALESCE(?, source_map_sig) WHERE finding_id=?",
+            (newv, title or "", body or "", repo_key or "", by or "", now,
+             source_label_hash, source_map_sig, fid))
+        c.execute(
+            "INSERT INTO artex_issue_revisions(finding_id,version,title,body,repo_key,kind,"
+            "change_summary,feedback_id,model,prompt_version,created_by,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (fid, newv, title or "", body or "", repo_key or "", kind or "manual_edit",
+             change_summary or "", feedback_id, model or "", prompt_version or "",
+             by or "", now))
+        c.commit()
+    return get_draft(fid)
+
+
+def mark_draft_sending(fid, expected_version, repo_key, marker, by=""):
+    fid = _norm_fid(fid)
+    now = time.time()
+    with _db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        cur = c.execute("SELECT * FROM artex_issue_drafts WHERE finding_id=?",
+                        (fid,)).fetchone()
+        if cur is None:
+            raise DraftConflict(None, "草稿不存在")
+        if int(cur["version"]) != int(expected_version):
+            raise DraftConflict(dict(cur), "草稿版本已变化")
+        if cur["status"] != "editing":
+            raise DraftConflict(dict(cur), f"草稿状态为 {cur['status']}")
+        c.execute(
+            "UPDATE artex_issue_drafts SET status='sending', send_repo_key=?, "
+            "send_marker=?, send_started_at=?, send_error=NULL, updated_by=?, "
+            "updated_at=? WHERE finding_id=?",
+            (repo_key, marker, now, by or "", now, fid))
+        c.commit()
+    return get_draft(fid)
+
+
+def finish_draft_send(fid, status, *, error=None, number=None, url=None,
+                      repo_key=None, marker=None, title=None, body=None,
+                      by="", now_ts=None):
+    """更新发送结果；status ∈ editing|sent|unknown。"""
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    with _db() as c:
+        sets = ["status=?", "updated_at=?", "updated_by=?"]
+        args = [status, now, by or ""]
+        if error is not None:
+            sets += ["send_error=?"]
+            args.append(str(error)[:500])
+        if status == "sent":
+            sets += ["sent_at=?", "send_error=NULL"]
+            args.append(now)
+        if number is not None:
+            sets += ["send_issue_number=?"]
+            args.append(number)
+        if url is not None:
+            sets += ["send_issue_url=?"]
+            args.append(url)
+        if repo_key is not None:
+            sets += ["send_repo_key=?"]
+            args.append(repo_key)
+        if marker is not None:
+            sets += ["send_marker=?"]
+            args.append(marker)
+        if title is not None:
+            sets += ["title=?"]
+            args.append(title)
+        if body is not None:
+            sets += ["body=?"]
+            args.append(body)
+        args.append(fid)
+        c.execute(f"UPDATE artex_issue_drafts SET {', '.join(sets)} WHERE finding_id=?",
+                  args)
+    return get_draft(fid)
+
+
+def list_revisions(fid, limit=100):
+    with _db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM artex_issue_revisions WHERE finding_id=? "
+            "ORDER BY version DESC LIMIT ?", (_norm_fid(fid), int(limit)))]
+
+
+def add_feedback(fid, base_version, comment, suggested_repo_key=None,
+                 by="", now_ts=None):
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    fb_id = uuid.uuid4().hex[:12]
+    with _db() as c:
+        c.execute(
+            "INSERT INTO artex_issue_feedback(id,finding_id,base_version,comment,"
+            "suggested_repo_key,state,created_by,created_at) "
+            "VALUES(?,?,?,?,?,'pending',?,?)",
+            (fb_id, fid, int(base_version), str(comment), suggested_repo_key,
+             by or "", now))
+    return fb_id
+
+
+def update_feedback(fb_id, state, revision_version=None, error=None):
+    with _db() as c:
+        c.execute(
+            "UPDATE artex_issue_feedback SET state=?, revision_version=?, error=? "
+            "WHERE id=?",
+            (state, revision_version, (str(error)[:500] if error else None), fb_id))
+
+
+def list_feedback(fid, limit=50):
+    with _db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM artex_issue_feedback WHERE finding_id=? "
+            "ORDER BY created_at DESC LIMIT ?", (_norm_fid(fid), int(limit)))]
+
+
+def add_chat_message(fid, role, content, model="", prompt_version="",
+                     proposal=None, base_version=None, proposal_state=None,
+                     by="", now_ts=None):
+    fid = _norm_fid(fid)
+    now = now_ts or time.time()
+    mid = uuid.uuid4().hex[:12]
+    pj = json.dumps(proposal, ensure_ascii=False) if proposal else None
+    with _db() as c:
+        c.execute(
+            "INSERT INTO artex_issue_chat(id,finding_id,role,content,model,"
+            "prompt_version,proposal,base_version,proposal_state,created_by,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (mid, fid, role, str(content or ""), model or "", prompt_version or "",
+             pj, base_version, proposal_state, by or "", now))
+    return get_chat_message(mid)
+
+
+def _chat_dto(row):
+    r = dict(row) if row is not None else None
+    if r is not None:
+        r["proposal"] = _json_loads(r.get("proposal"), {}) if r.get("proposal") else None
+    return r
+
+
+def get_chat_message(mid):
+    with _db() as c:
+        r = _row(c.execute("SELECT * FROM artex_issue_chat WHERE id=?", (str(mid),)).fetchone())
+    return _chat_dto(r)
+
+
+def list_chat(fid, limit=100):
+    with _db() as c:
+        rows = c.execute(
+            "SELECT * FROM artex_issue_chat WHERE finding_id=? "
+            "ORDER BY created_at ASC, id ASC LIMIT ?", (_norm_fid(fid), int(limit))).fetchall()
+    return [_chat_dto(r) for r in rows]
+
+
+def update_chat_proposal_state(mid, state):
+    with _db() as c:
+        c.execute("UPDATE artex_issue_chat SET proposal_state=? WHERE id=?", (state, str(mid)))
+
+
+def obsolete_chat_proposals(fid, except_id=None):
+    """草稿变更后，把旧版本上的 open proposal 标为 obsolete。"""
+    with _db() as c:
+        if except_id:
+            c.execute("UPDATE artex_issue_chat SET proposal_state='obsolete' "
+                      "WHERE finding_id=? AND proposal_state='open' AND id!=?",
+                      (_norm_fid(fid), str(except_id)))
+        else:
+            c.execute("UPDATE artex_issue_chat SET proposal_state='obsolete' "
+                      "WHERE finding_id=? AND proposal_state='open'", (_norm_fid(fid),))

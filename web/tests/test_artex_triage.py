@@ -12,9 +12,21 @@ sys.path.insert(0, str(ROOT))
 _llm = types.ModuleType("llm")
 _llm.chat = lambda *a, **k: "{}"
 _orig_llm = sys.modules.get("llm")
+if _orig_llm is None or not hasattr(_orig_llm, "load_conf"):
+    # Discovery imports every test module before running any, so sys.modules may
+    # already hold a previous test file's module-level stub. Restore from the
+    # real source, otherwise llm.load_conf never comes back for later tests.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("llm", ROOT / "llm.py")
+    _orig_llm = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_orig_llm)
 sys.modules["llm"] = _llm
 
 import artex_triage as tr  # noqa: E402
+# Put the real llm back in sys.modules *now*: discovery imports every test file
+# before running any, so a later file that binds `llm` at its own import time
+# (e.g. security_ai_svc) must not capture this stub.
+sys.modules["llm"] = _orig_llm
 
 
 def tearDownModule():
