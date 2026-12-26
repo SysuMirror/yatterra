@@ -676,6 +676,17 @@ def _g_scan():
         lines.append("  AI 状态: " + ", ".join(f"{k}={v}" for k, v in sorted(states.items())))
     if issues:
         lines.append("GitHub issue: " + ", ".join(f"{k}={v}" for k, v in sorted(issues.items())))
+    try:
+        import security_ai_store as sstore
+        for mod, label in (("static", "静态安全检查"), ("credential", "暴露与隔离"),
+                           ("pod", "Pod 巡逻与画像")):
+            c = sstore.counts(mod)
+            vs = c.get("verdicts") or {}
+            detail = ", ".join(f"{k}={n}" for k, n in sorted(vs.items()))
+            lines.append(f"  {label} AI 评估: {c.get('total', 0)} 条"
+                         + (f"（{detail}）" if detail else ""))
+    except Exception:
+        pass
     return "\n".join(lines)
 
 

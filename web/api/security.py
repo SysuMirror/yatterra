@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 from flask import Blueprint, request, jsonify
 
 import audit
+import credential_exposure
 import groups
 import siteconf
 import scan_svc
@@ -369,7 +370,9 @@ def _credential_dto(row, quarantine_rows=()):
     # Location is context, not proof of compromise. SSH agents legitimately keep
     # private keys under .ssh; public samples and platform source are not leaks.
     basename = os.path.basename(path)
-    public_material = basename.endswith(".pub") or basename.endswith((".pem", ".crt", ".cer")) and not _key_file(basename)
+    public_material = (basename.endswith(".pub") or
+                       basename.endswith((".pem", ".crt", ".cer")) and
+                       not credential_exposure._key_file(basename))
     source_literal = _platform_source(path)
     expected_ssh = scope_kind == "pod" and "/.ssh/" in path and not source_literal
     suspicious_location = not review and not expected_ssh
