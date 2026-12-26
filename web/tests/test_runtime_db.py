@@ -36,6 +36,7 @@ class RuntimeDbTests(unittest.TestCase):
             self.assertTrue(os.path.exists(saved))
             self.assertEqual(len(digest), 64)
             class Module:
+                __name__ = "fleet_store"
                 MYSQL_DDL = ()
             summary = import_rows(source, Module(), apply=False)
             self.assertEqual(summary, {"fleet_samples": 1})

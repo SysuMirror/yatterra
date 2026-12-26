@@ -52,10 +52,12 @@ def import_rows(source, module, apply=False):
     src.row_factory = sqlite3.Row
     summary = {}
     try:
+        # Derived from the module name; needed for the summary (dry-run) too, so
+        # it must be bound before the `if apply:` block (else UnboundLocalError).
+        store = module.__name__.replace("_store", "").replace("_registry", "").replace("_svc", "").replace("_monitor", "")
         tables = [r[0] for r in src.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         if apply:
-            store = module.__name__.replace("_store", "").replace("_registry", "").replace("_svc", "").replace("_monitor", "")
             runtime_db.execute_ddl(store, module.MYSQL_DDL)
             if store == "terminal" and hasattr(module, "Registry"):
                 # Existing MySQL tables need columns added before row import.

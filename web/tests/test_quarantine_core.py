@@ -3,10 +3,22 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import siteconf
 _tmp=tempfile.TemporaryDirectory()
-siteconf.path=lambda p: os.path.join(_tmp.name,p)
+_ORIG_PATH = siteconf.path
 import runtime_db
 os.environ['YATTERRA_QUARANTINE_BACKEND']='sqlite'
 import quarantine_store, quarantine, req_estimate
+
+
+def setUpModule():
+    # Scope the path redirect to *this module's* tests. Patching siteconf.path at
+    # import time leaks into every other test module (discovery imports them all
+    # before running any), so an earlier `<MagicMock>`-style clobber would break
+    # unrelated modules that call siteconf.path/acquire_file_lock afterwards.
+    siteconf.path = lambda *p: os.path.join(_tmp.name, *p)
+
+
+def tearDownModule():
+    siteconf.path = _ORIG_PATH
 
 class QuarantineTest(unittest.TestCase):
     def setUp(self):

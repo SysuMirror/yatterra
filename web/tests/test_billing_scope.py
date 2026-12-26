@@ -179,6 +179,12 @@ class SettleSkipsInternal(unittest.TestCase):
         self.mods.start()
         self.addCleanup(self.mods.stop)
         self.bs = load("billing_settle_under_test", "billing_settle.py")
+        # billing_settle 的 _state_path() 兜底落到 siteconf.path();这里 siteconf 是
+        # 裸 MagicMock → 会把状态文件写成 cwd 下的 "<MagicMock ...>" 垃圾文件。
+        # 用模块自带的 STATE_FILE 覆盖(专为测试留的口子)写到临时目录。
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bs.STATE_FILE = os.path.join(self.tmp.name, "settle_state.json")
 
     def test_settle_hours_skips_internal_group(self):
         res = self.bs.settle_hours(self.now_hour - 3600, self.now_hour)
@@ -229,6 +235,10 @@ class EnforceAutoSuspend(unittest.TestCase):
         self.mods.start()
         self.addCleanup(self.mods.stop)
         self.bs = load("billing_settle_suspend", "billing_settle.py")
+        # 同上:别让 siteconf(裸 MagicMock)把状态写成 cwd 垃圾文件。
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bs.STATE_FILE = os.path.join(self.tmp.name, "settle_state.json")
         self.bs._BELOW_ZERO.clear()
         self.rows = [{"group_name": "ext-g", "billable": 1, "balance_cents": -1,
                       "status": "active", "warn_ratio": 0.2}]

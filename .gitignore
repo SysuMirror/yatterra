@@ -166,3 +166,6 @@ deploy/distributed/*.rendered
 
 !deploy/interconnect/config.example.json
 !deploy/interconnect/*.template
+
+# 测试把裸 MagicMock 当路径 str() 出来的垃圾文件名（如 <MagicMock name='mock.path()' id=...>）
+<MagicMock*

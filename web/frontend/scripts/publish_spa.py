@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, unquote
 
@@ -26,6 +27,9 @@ STAGING = WEB / ".spa-staging"
 LIVE = WEB / "static" / "spa"
 IMMUTABLE_DIR = "assets"
 STABLE = {"index.html", "sw.js"}
+# Stale immutable assets are kept this long before pruning, so a client still
+# running the previous service worker can fetch them while its precache rolls.
+GC_GRACE_SECONDS = int(os.environ.get("YATTERRA_SPA_GC_GRACE", str(48 * 3600)))
 REF_RE = re.compile(r"(?:src|href)=[\"']([^\"']+)[\"']", re.I)
 SW_URL_RE = re.compile(r'"url"\s*:\s*("(?:[^"\\]|\\.)*")')
 
@@ -180,6 +184,39 @@ def atomic_copy(src: Path, dst: Path) -> None:
         with contextlib.suppress(FileNotFoundError): os.unlink(tmp)
 
 
+def prune_assets(live: Path, referenced: set[str]) -> tuple[int, int]:
+    """Delete immutable assets the published bundle no longer references.
+
+    Files younger than GC_GRACE_SECONDS are kept: a client still running the
+    previous service worker may fetch them while its precache updates. Every
+    chunk is content-hashed and listed in index.html or sw.js, so the union of
+    both is a complete keep-set. Returns (removed, bytes_freed)."""
+    root = live / IMMUTABLE_DIR
+    if not root.is_dir():
+        return 0, 0
+    now = time.time()
+    removed = freed = 0
+    for p in root.rglob("*"):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = p.relative_to(live).as_posix()
+        if rel in referenced:
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if now - st.st_mtime < GC_GRACE_SECONDS:
+            continue
+        try:
+            os.unlink(p)
+        except OSError:
+            continue
+        removed += 1
+        freed += st.st_size
+    return removed, freed
+
+
 def publish(staging: Path, live: Path) -> None:
     with publish_lock(live):
         # Revalidate after acquiring the lock to close races with another publisher.
@@ -191,6 +228,10 @@ def publish(staging: Path, live: Path) -> None:
             atomic_copy(p, live / p.relative_to(staging))
         for p in sorted(stable, key=lambda p: p.name == "sw.js"):
             atomic_copy(p, live / p.relative_to(staging))
+        # Only prune after the new bundle is in place: never delete an asset
+        # the freshly published index/sw still points at.
+        removed, freed = prune_assets(live, references(staging))
+        print(f"publish-spa: pruned {removed} stale asset(s), {freed / 1024:.0f} KiB freed")
 
 
 def build() -> None:

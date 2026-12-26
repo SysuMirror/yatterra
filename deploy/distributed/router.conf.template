@@ -1,6 +1,7 @@
 worker_processes 2;
 pid @ROUTER_PID_FILE@;
 error_log @ROUTER_LOG_DIR@/router-error.log warn;
+user www-data;   # workers must access nginx client_body temp dir
 
 events { worker_connections 1024; }
 
