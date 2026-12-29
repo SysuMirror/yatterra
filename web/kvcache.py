@@ -233,6 +233,62 @@ def get_or_compute(key, compute_fn, ttl=10):
     return val
 
 
+def publish(channel, message):
+    """Publish JSON *message* on a channel (prefix ``yt:`` applied). Best-effort."""
+    r = _get_redis()
+    if not r:
+        return False
+    try:
+        r.publish(_PREFIX + channel, json.dumps(message, ensure_ascii=False))
+        return True
+    except Exception:
+        return False
+
+
+def subscribe(channel, handler, stop_event=None, name="kvcache-sub"):
+    """Run *handler(payload_dict)* for each message until *stop_event* is set.
+
+    Returns a started daemon thread, or None when Redis is unavailable.
+  """
+    import threading
+    r = _get_redis()
+    if not r:
+        return None
+    stop = stop_event or threading.Event()
+
+    def run():
+        pubsub = r.pubsub(ignore_subscribe_messages=True)
+        try:
+            pubsub.subscribe(_PREFIX + channel)
+            while not stop.is_set():
+                item = pubsub.get_message(timeout=1.0)
+                if not item or item.get("type") != "message":
+                    continue
+                data = item.get("data")
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8", "replace")
+                try:
+                    payload = json.loads(data)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(payload, dict):
+                    try:
+                        handler(payload)
+                    except Exception:
+                        log.warning("kvcache subscriber handler failed", exc_info=True)
+        except Exception:
+            log.warning("kvcache subscriber ended", exc_info=True)
+        finally:
+            try:
+                pubsub.close()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=run, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
 def keys(pattern="*"):
     """List cached keys matching *pattern* (for debugging)."""
     r = _get_redis()

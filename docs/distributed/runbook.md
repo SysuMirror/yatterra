@@ -110,7 +110,22 @@ python3 scripts/systemd_assets.py --check --json
 
 1. API 多 worker 目前仍通过 router 的 session cookie 一致性哈希保持会话粘性；`agent_runs`、`rename_jobs`、`migrate_jobs`、`op_jobs` 等尚未迁入 `job_queue`，所以单 API worker 故障时进行中的内存任务仍会丢失。下一步按蓝图 P3/P4 接 `JobQueue` 和事件表。
 2. Scheduler 已支持主备选主，但各后台循环仍以整套 scheduler 为单位，未按任务分片。
-3. Realtime 仍是单 worker（符合当前内存 PTY 约束）；跨节点终端需要 P5 的 attachment fencing 与连接路由。
+3. Realtime **每个进程**仍须 `workers=1`；可多副本水平扩展（见 `terminal-realtime-scale.md`）。
+   已具备 `attachment_epoch` + Redis `lease_revoked` 广播；入口须按 `terminal_id` 一致性哈希。
 4. 多机部署时，把 `yatterra-api` 和 `yatterra-realtime` 部署到其他节点，在统一的入口 upstream 中列多个 API 后端；`/socket.io` 需要连接粘性或按终端路由。`yatterra-scheduler` 可在多节点同时运行，由 PostgreSQL 租约保证单活。
 5. 状态权威源仍以现有 JSON/SQLite/MySQL 为主；`control_db` 暂未接管 groups/deploys 写路径，避免无维护窗口直接双写造成 split-brain。
 6. 备份已覆盖 `.sqlite3`、平台配置/脚本、可配置扩展资产与 SHA-256 清单并排除可重建的 `fleet_metrics.db`；仍需异地加密副本和恢复演练。
+### Realtime 多副本（可选）
+
+`router` 对 `/socket.io` 使用一致性哈希，例如按查询参数 `terminal_id`（前端 attach 时需带上）：
+
+```nginx
+upstream yatterra_realtime {
+    hash $arg_terminal_id consistent;
+    server 127.0.0.1:8091;
+    server 127.0.0.1:8093;  # 第二副本
+}
+```
+
+每个副本 `YATTERRA_REALTIME_INSTANCE` 必须唯一；registry 使用 MySQL + Redis。
+

@@ -37,7 +37,8 @@ MYSQL_DDL = ("""CREATE TABLE IF NOT EXISTS rt_terminals (
     archived_at DOUBLE NULL, lost INT NOT NULL DEFAULT 0,
     pinned INT NOT NULL DEFAULT 0, locked INT NOT NULL DEFAULT 0,
     writer TEXT NULL, connection_id VARCHAR(255) NULL,
-    lease_until DOUBLE NULL, revision INT NOT NULL DEFAULT 1,
+    lease_until DOUBLE NULL, attachment_epoch INT NOT NULL DEFAULT 0,
+    revision INT NOT NULL DEFAULT 1,
     restore_state VARCHAR(32) NOT NULL DEFAULT 'unknown',
     restore_reason VARCHAR(64) NULL, restore_error TEXT NULL,
     restore_started_at DOUBLE NULL, restore_completed_at DOUBLE NULL,
@@ -137,6 +138,7 @@ class Registry:
                 archived_at REAL, lost INTEGER NOT NULL DEFAULT 0,
                 pinned INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
                 writer TEXT, connection_id TEXT, lease_until REAL,
+                attachment_epoch INTEGER NOT NULL DEFAULT 0,
                 revision INTEGER NOT NULL DEFAULT 1,
                 restore_state TEXT NOT NULL DEFAULT 'unknown',
                 restore_reason TEXT, restore_error TEXT,
@@ -149,6 +151,7 @@ class Registry:
                 "restore_state": "TEXT NOT NULL DEFAULT 'unknown'",
                 "restore_reason": "TEXT", "restore_error": "TEXT",
                 "restore_started_at": "REAL", "restore_completed_at": "REAL",
+                "attachment_epoch": "INTEGER NOT NULL DEFAULT 0",
             }
             for name, ddl in additions.items():
                 if name not in columns:
@@ -179,6 +182,7 @@ class Registry:
             "restore_state": "VARCHAR(32) NOT NULL DEFAULT 'unknown'",
             "restore_reason": "VARCHAR(64) NULL", "restore_error": "TEXT NULL",
             "restore_started_at": "DOUBLE NULL", "restore_completed_at": "DOUBLE NULL",
+            "attachment_epoch": "INT NOT NULL DEFAULT 0",
         }
         with runtime_db.tx("terminal") as (cn, cur):
             cur.execute("SHOW COLUMNS FROM " + runtime_db.table("terminals"))
@@ -391,11 +395,14 @@ class Registry:
             row = db.execute(self._sql(query), (tid,)).fetchone()
             if not row:
                 raise TerminalError("NOT_FOUND", "终端不存在", 404)
+            row = dict(row)
             old = row["connection_id"]
             if old and old != connection_id and (row["lease_until"] or 0) > now and not take_over:
                 raise TerminalError("BUSY", "终端正被其他连接使用", 409)
-            db.execute(self._sql("UPDATE terminals SET writer=?,connection_id=?,lease_until=? WHERE id=?"),
-                       (connection_id, connection_id, now + lease, tid))
+            epoch = int(row.get("attachment_epoch") or 0) + 1
+            db.execute(self._sql(
+                "UPDATE terminals SET writer=?,connection_id=?,lease_until=?,attachment_epoch=? WHERE id=?"),
+                       (connection_id, connection_id, now + lease, epoch, tid))
             row = db.execute(self._sql("SELECT * FROM terminals WHERE id=?"), (tid,)).fetchone()
         return dict(row)
 
@@ -409,17 +416,30 @@ class Registry:
         with self.connect() as db:
             yield db
 
-    def renew(self, tid, connection_id, lease=30):
+    def renew(self, tid, connection_id, lease=30, attachment_epoch=None):
         """Extend only the current writer's lease; stale readers cannot renew it."""
         with self.lock, self._transaction() as db:
-            cur = db.execute(self._sql("UPDATE terminals SET lease_until=? WHERE id=? AND connection_id=?"),
-                             (self.now() + lease, tid, connection_id))
+            if attachment_epoch is None:
+                sql = "UPDATE terminals SET lease_until=? WHERE id=? AND connection_id=?"
+                params = (self.now() + lease, tid, connection_id)
+            else:
+                sql = ("UPDATE terminals SET lease_until=? WHERE id=? AND connection_id=? "
+                       "AND attachment_epoch=?")
+                params = (self.now() + lease, tid, connection_id, int(attachment_epoch))
+            cur = db.execute(self._sql(sql), params)
             return getattr(cur, "rowcount", 0) == 1
 
-    def release(self, tid, connection_id):
+    def release(self, tid, connection_id, attachment_epoch=None):
         with self.lock, self._transaction() as db:
-            db.execute(self._sql("""UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL
-                          WHERE id=? AND connection_id=?"""), (tid, connection_id))
+            if attachment_epoch is None:
+                sql = ("UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL "
+                       "WHERE id=? AND connection_id=?")
+                params = (tid, connection_id)
+            else:
+                sql = ("UPDATE terminals SET writer=NULL,connection_id=NULL,lease_until=NULL "
+                       "WHERE id=? AND connection_id=? AND attachment_epoch=?")
+                params = (tid, connection_id, int(attachment_epoch))
+            db.execute(self._sql(sql), params)
 
     def is_writer(self, tid, connection_id):
         row = self.get(tid)

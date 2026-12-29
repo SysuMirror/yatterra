@@ -710,7 +710,7 @@ class SocketTests(unittest.TestCase):
         row = self.reg.visible("g", "alice", "shared")[0]
         calls = []
         class FakeRecovery:
-            def ensure(self, r, capture=False):
+            def ensure(self, r, capture=False, screen=None, writer_attach=False):
                 calls.append(capture)
                 return r, None, {"snapshot": "merged-snapshot", "claude": None}
         self.terminal.recovery = FakeRecovery()

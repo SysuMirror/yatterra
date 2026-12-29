@@ -18,6 +18,7 @@ import time
 
 import audit
 from flask import request
+import terminal_control
 from terminal_registry import TerminalError, authorize, authorize_actor, ID_RE
 
 log = logging.getLogger("terminal")
@@ -109,8 +110,14 @@ class TerminalSocket:
         self.lock = RLock()
         self.rates = {}  # (sid,event) -> [second,count]
         self.grace_seconds = GRACE_SECONDS
+        self._control_stop = None
+        self._control_thread = None
 
     def register(self):
+        if self._control_thread is None:
+            self._control_stop = Event()
+            self._control_thread = terminal_control.start_listener(
+                self._handle_control_event, stop_event=self._control_stop)
         self.socketio.on_event("terminal_attach", self.attach)
         self.socketio.on_event("terminal_input", self.input)
         self.socketio.on_event("terminal_scroll", self.scroll)
@@ -158,6 +165,26 @@ class TerminalSocket:
         self._safe_send(request.sid, "terminal_error",
                         {"code": exc.code, "error": exc.message, "terminal_id": tid, "connection_id": cid})
         audit.record("terminal_error", detail=self._detail("error", tid, cid, exc.code))
+
+    def _handle_control_event(self, msg):
+        if not isinstance(msg, dict) or msg.get("action") != "lease_revoked":
+            return
+        tid = msg.get("terminal_id")
+        if not isinstance(tid, str):
+            return
+        epoch = int(msg.get("attachment_epoch") or 0)
+        with self.lock:
+            live = self.attachments.get(tid)
+        if not live or live.get("read_only") or live.get("closed"):
+            return
+        if int(live.get("attachment_epoch") or 0) >= epoch:
+            return
+        log.info("terminal lease fenced tid=%s local_epoch=%s new_epoch=%s",
+                 tid, live.get("attachment_epoch"), epoch)
+        self._safe_send(live.get("sid"), "terminal_error",
+                        {"code": "LEASE_REVOKED", "error": "写入租约已失效",
+                         "terminal_id": tid, "connection_id": live.get("cid")})
+        self._close(live, notify=False)
 
     @staticmethod
     def _detail(action, tid, cid, result="ok", row=None):
@@ -239,6 +266,9 @@ class TerminalSocket:
             # No resume happened: drop any remaining grace record for this
             # terminal before creating a fresh transport under the same CID.
             self._close_stale_graces(tid, None, True)
+            db_lease_cid = None
+            if self.registry.writer_lease_active(row):
+                db_lease_cid = row.get("connection_id")
             with self.lock:
                 live_peek = self.attachments.get(tid)
                 existing_peek = next((r for r in [live_peek, *self.observers.get(tid, [])]
@@ -246,6 +276,9 @@ class TerminalSocket:
                 will_be_read_only = (
                     bool(existing_peek and existing_peek.get("read_only")) if existing_peek and not take_over
                     else bool(live_peek and live_peek["cid"] != cid and not take_over))
+                if (not will_be_read_only and not take_over and live_peek is None
+                        and db_lease_cid and db_lease_cid != cid):
+                    will_be_read_only = True
                 need_screen = not will_be_read_only or take_over
             snapshot_meta = None
             live_capture = None
@@ -272,6 +305,7 @@ class TerminalSocket:
                 if existing is not None and take_over and existing is not live:
                     existing = None
                     preserve = False
+                epoch = int(row.get("attachment_epoch") or 0)
                 for old in [live, *self.observers.get(tid, [])]:
                     if old and old is not existing and (old["cid"] == cid or (not read_only and old is live)):
                         notify = not read_only and old is live and old["cid"] != cid
@@ -314,10 +348,15 @@ class TerminalSocket:
                     existing.setdefault("scroll_lock", Lock())
                     existing.setdefault("scroll_pending", 0)
                     self._close_transport(existing)
+                    if not read_only:
+                        existing["attachment_epoch"] = int(existing.get("attachment_epoch") or epoch)
                 elif not read_only:
-                    # Single-worker gateway: with no in-memory writer, any DB
-                    # lease left behind by a previous process is stale.
-                    self.registry.claim(tid, cid, take_over=take_over or live is None)
+                    claimed = self.registry.claim(tid, cid, take_over=take_over or live is None)
+                    row = claimed
+                    epoch = int(claimed.get("attachment_epoch") or 0)
+                    terminal_control.publish_lease_revoked(
+                        tid, epoch, cid, reason="takeover" if take_over else "claim")
+                    terminal_control.register_broker(tid, epoch)
                 token = existing.get("token") if preserve else secrets.token_hex(8)
                 if preserve:
                     existing["token"] = token
@@ -360,6 +399,7 @@ class TerminalSocket:
                     rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
                            "master": master, "proc": proc, "seq": 0, "closed": False,
                            "thread": None, "alive": True, "read_only": read_only,
+                           "attachment_epoch": epoch if not read_only else 0,
                            "token": token,
                            "io_lock": RLock(), "resize_lock": Lock(),
                            "scroll_lock": Lock(), "scroll_pending": 0,
@@ -861,7 +901,8 @@ class TerminalSocket:
                 now = time.monotonic()
                 if now - renewed_at >= 10 and not rec["read_only"]:
                     try:
-                        if self.registry.renew(rec["tid"], rec["cid"], lease=30) is False:
+                        if self.registry.renew(rec["tid"], rec["cid"], lease=30,
+                                               attachment_epoch=rec.get("attachment_epoch")) is False:
                             log.warning("terminal lease lost tid=%s cid=%s", rec["tid"], rec["cid"])
                             self._close(rec)
                             return False
@@ -986,7 +1027,8 @@ class TerminalSocket:
         while self._current(rec, generation) and not rec.get("grace"):
             if not rec["read_only"]:
                 try:
-                    if self.registry.renew(rec["tid"], rec["cid"], lease=30) is False:
+                    if self.registry.renew(rec["tid"], rec["cid"], lease=30,
+                                           attachment_epoch=rec.get("attachment_epoch")) is False:
                         self._close(rec)
                         return
                 except Exception:
@@ -1018,7 +1060,8 @@ class TerminalSocket:
                     token=token, keep_tokens=keep_tokens)
                 if not rec["read_only"]:
                     try:
-                        self.registry.renew(rec["tid"], rec["cid"], lease=30)
+                        self.registry.renew(rec["tid"], rec["cid"], lease=30,
+                                            attachment_epoch=rec.get("attachment_epoch"))
                     except Exception:
                         log.warning("terminal lease renew failed tid=%s", rec["tid"], exc_info=True)
                 with self.lock:
@@ -1109,7 +1152,8 @@ class TerminalSocket:
         self._close_transport(rec)
         if not rec["read_only"]:
             try:
-                self.registry.release(rec["tid"], rec["cid"])
+                self.registry.release(rec["tid"], rec["cid"],
+                                      attachment_epoch=rec.get("attachment_epoch"))
             except Exception:
                 log.warning("failed to release terminal lease", exc_info=True)
             if self.attachments.get(rec["tid"]) is rec:
