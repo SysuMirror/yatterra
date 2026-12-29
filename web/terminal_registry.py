@@ -426,6 +426,11 @@ class Registry:
         return (row["connection_id"] == connection_id
                 and (row["lease_until"] or 0) > self.now())
 
+    def writer_lease_active(self, row):
+        """True when some connection currently holds an unexpired writer lease."""
+        return bool(row.get("writer") and row.get("connection_id")
+                      and (row.get("lease_until") or 0) > self.now())
+
 
 def authorize_actor(actor, pod, level="member"):
     """Recheck pod membership for an already-resolved actor.

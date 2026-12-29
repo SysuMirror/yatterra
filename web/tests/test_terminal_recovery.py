@@ -148,11 +148,12 @@ class RecoveryTests(unittest.TestCase):
     def test_capture_true_uses_one_merged_inspect_exec(self):
         self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
         self.backend.inspect.return_value = {"exists": True, "snapshot": "live-screen", "claude": None}
-        row, meta, capture = self.recovery.ensure(self.row, capture=True)
+        row, meta, capture = self.recovery.ensure(self.row, capture=True, screen=True)
         self.assertEqual(row["id"], self.row["id"])
         self.assertIsNone(meta)
         self.assertEqual(capture["snapshot"], "live-screen")
         self.backend.inspect.assert_called_once()
+        self.assertTrue(self.backend.inspect.call_args.kwargs.get("include_screen"))
         self.backend.probe_session.assert_not_called()
         self.backend.snapshot.assert_not_called()
         self.backend.read_claude_state.assert_not_called()
@@ -162,7 +163,7 @@ class RecoveryTests(unittest.TestCase):
         self.backend.inspect.return_value = {"exists": True, "snapshot": "live", "claude": None}
         with patch.object(self.reg, "acquire_restore_lock",
                           side_effect=AssertionError("restore lock")):
-            row, meta, capture = self.recovery.ensure(self.row, capture=True)
+            row, meta, capture = self.recovery.ensure(self.row, capture=True, screen=True)
         self.assertEqual(capture["snapshot"], "live")
         self.assertEqual(row["id"], self.row["id"])
 
@@ -172,17 +173,24 @@ class RecoveryTests(unittest.TestCase):
                     "state": "working", "event_at": 1.0}
         self.backend.inspect.return_value = {"exists": True, "snapshot": "s", "claude": captured}
         with patch.dict(os.environ, {"YATTERRA_TERMINAL_CLAUDE_RECOVERY_ENABLED": "1"}):
-            _, _, capture = self.recovery.ensure(self.row, capture=True)
+            _, _, capture = self.recovery.ensure(self.row, capture=True, screen=True)
         self.assertIsNotNone(self.recovery.registry.get_claude_state(self.row["id"]))
         self.assertEqual(capture["claude"], captured)
         self.assertTrue(self.backend.inspect.call_args.kwargs["include_claude"])
+
+    def test_capture_probe_skips_screen_without_writer_lease(self):
+        self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
+        self.backend.inspect.return_value = {"exists": True, "snapshot": "", "claude": None}
+        _, _, capture = self.recovery.ensure(self.row, capture=True, screen=False)
+        self.assertEqual(capture["snapshot"], "")
+        self.assertFalse(self.backend.inspect.call_args.kwargs.get("include_screen"))
 
     def test_capture_true_restores_missing_session_and_captures_live_screen(self):
         self.backend.pod_identity.return_value = {"name": "p", "uid": "old", "phase": "Running"}
         self.backend.inspect.return_value = {"exists": False, "snapshot": "", "claude": None}
         self.backend.ensure_session.return_value = True
         self.backend.snapshot.return_value = "fresh-screen"
-        row, _, capture = self.recovery.ensure(self.row, capture=True)
+        row, _, capture = self.recovery.ensure(self.row, capture=True, screen=True)
         self.backend.ensure_session.assert_called_once()
         self.assertEqual(capture["snapshot"], "fresh-screen")
         self.assertEqual(row["restore_state"], "restored")
@@ -232,7 +240,7 @@ class SnapshotTests(unittest.TestCase):
     def test_separate_stores_serialize_save_and_prune(self):
         import threading
         other = SnapshotStore(self.reg, self.backend, root=self.store.root, enabled=True)
-        self.backend.snapshot.side_effect = lambda *args: "x" * 1000
+        self.backend.snapshot.side_effect = lambda *args, **kwargs: "x" * 1000
         errors = []
 
         def run(store):

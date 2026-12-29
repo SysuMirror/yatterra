@@ -94,7 +94,7 @@ class TransportTests(unittest.TestCase):
             if "list-sessions" in args[args.index("-c") + 1]:
                 return SimpleNamespace(returncode=0, stdout="$0\tyt_t_" + "a" * 32 + "\t123\t0\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        self.backend = TmuxBackend(runner=runner, uid_getter=lambda p: "uid-new",
+        self.backend = TmuxBackend(exec_budget=False, runner=runner, uid_getter=lambda p: "uid-new",
                                    status_getter=lambda p: "Running")
 
     def row(self):
@@ -128,7 +128,7 @@ class TransportTests(unittest.TestCase):
         def popen(args, **kwargs):
             commands.append(args)
             return SimpleNamespace(kill=lambda: None)
-        backend = TmuxBackend(popen=popen, runner=lambda *a, **k: SimpleNamespace(
+        backend = TmuxBackend(exec_budget=False, popen=popen, runner=lambda *a, **k: SimpleNamespace(
             returncode=0, stdout="group-g-pod", stderr=""))
         with patch("tmux_terminal.pty.openpty", return_value=(10, 11)), \
              patch("tmux_terminal.os.close"), patch("fcntl.ioctl"):
@@ -143,7 +143,7 @@ class TransportTests(unittest.TestCase):
             if args[0] == "get":
                 return SimpleNamespace(returncode=0, stdout="group-g-pod", stderr="")
             return SimpleNamespace(returncode=1, stdout="", stderr="not found")
-        backend = TmuxBackend(runner=missing, uid_getter=lambda p: "uid-new",
+        backend = TmuxBackend(exec_budget=False, runner=missing, uid_getter=lambda p: "uid-new",
                               status_getter=lambda p: "Running")
         self.assertFalse(backend.capabilities("g")["installed"])
         self.assertIn("apt-get install", backend.capabilities("g")["installHint"])
@@ -246,7 +246,7 @@ class SocketTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.reg = Registry(os.path.join(self.tmp.name, "db.sqlite"))
-        self.backend = TmuxBackend(uid_getter=lambda p: "uid1", status_getter=lambda p: "Running",
+        self.backend = TmuxBackend(exec_budget=False, uid_getter=lambda p: "uid1", status_getter=lambda p: "Running",
                                    capability_ttl=100)
         self.sio = FakeSocket()
         self.terminal = TerminalSocket(self.sio, self.reg, self.backend, lambda *a: None, lambda fd: None)
@@ -262,7 +262,7 @@ class SocketTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.backend.ensure_capability = lambda pod: None
-        self.backend.snapshot = lambda pod, row: "snapshot"
+        self.backend.snapshot = lambda pod, row, **kw: "snapshot"
         self.master, slave = os.openpty()
         os.close(slave)
         self.addCleanup(self.close_master)

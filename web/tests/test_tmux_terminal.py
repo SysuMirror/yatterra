@@ -11,7 +11,7 @@ from terminal_registry import TerminalError
 
 class TmuxKillTests(unittest.TestCase):
     def setUp(self):
-        self.backend = TmuxBackend()
+        self.backend = TmuxBackend(exec_budget=False)
         self.row = {"tmux_name": "yt_t_" + "a" * 32, "socket_key": "shared.sock", "scope": "shared"}
 
     def test_uid_lookup_reuses_pod_name_without_status_query(self):
@@ -94,6 +94,26 @@ class TmuxKillTests(unittest.TestCase):
         self.assertEqual(result["snapshot"], "")
         self.assertIsNone(result["claude"])
 
+    def test_inspect_probe_only_skips_screen_capture(self):
+        self.backend._pod = Mock(return_value="pod-name")
+        self.backend.runner = Mock(return_value=SimpleNamespace(returncode=0, stdout="OK\nC:\n", stderr=""))
+        result = self.backend.inspect("pod", self.row, include_screen=False)
+        self.assertTrue(result["exists"])
+        self.assertEqual(result["snapshot"], "")
+        argv = self.backend.runner.call_args.args
+        # kubectl exec argv ends with socket, tmux_name, claude_flag, screen_flag, adaptive_flag
+        self.assertEqual(argv[-2], "0")
+        self.assertEqual(argv[-1], "0")
+
+    def test_inspect_adaptive_uses_history_size(self):
+        self.backend._pod = Mock(return_value="pod-name")
+        output = "OK\nC:\n0\t0\t0\t24\nv\n\x1es\nv\n"
+        self.backend.runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=output, stderr=""))
+        self.backend.inspect("pod", self.row, adaptive=True)
+        script = self.backend.runner.call_args.args[self.backend.runner.call_args.args.index("-c") + 1]
+        self.assertIn("history_size", script)
+        self.assertIn("cap_lines", script)
+
     def test_attach_passes_marker_and_prunes_stale_clients(self):
         from unittest.mock import patch
         commands = []
@@ -123,6 +143,25 @@ class TmuxKillTests(unittest.TestCase):
             self.backend.kill("pod", self.row)
         self.assertEqual(caught.exception.code, "KILL_FAILED")
 
+
+    def test_snapshot_hot_path_uses_capture_not_restore(self):
+        seen = []
+        def runner(*args, **kwargs):
+            script = args[args.index("-c") + 1]
+            seen.append(script)
+            return SimpleNamespace(returncode=0, stdout="0\t0\t0\t24\nhi\n\x1e\n", stderr="")
+        backend = TmuxBackend(runner=runner, exec_budget=False)
+        backend._pod = Mock(return_value="pod-name")
+        backend.snapshot("pod", self.row)
+        self.assertIn("capture-pane", seen[0])
+        self.assertNotIn("set-option", seen[0])
+
+    def test_snapshot_light_uses_shorter_scrollback(self):
+        backend = TmuxBackend(exec_budget=False)
+        backend._pod = Mock(return_value="pod-name")
+        script = backend._fixed("pod", self.row, "capture_light")[-4]
+        self.assertIn("tail -c", script)
+        self.assertNotIn("set-option", script)
 
 if __name__ == "__main__":
     unittest.main()

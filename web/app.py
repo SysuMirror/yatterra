@@ -612,8 +612,11 @@ terminal_snapshot_store = terminal_snapshots.SnapshotStore(
     terminal_registry_store, tmux_backend,
     interval=int(os.environ.get("YATTERRA_TERMINAL_SNAPSHOT_INTERVAL", "30")),
     enabled=terminal_recovery.enabled())
+from terminal_inspect_coalesce import shared_coalescer as _terminal_inspect_coalescer
+_terminal_inspect_coalesce = _terminal_inspect_coalescer()
 terminal_recovery_service = terminal_recovery.Recovery(
-    terminal_registry_store, tmux_backend, terminal_snapshot_store)
+    terminal_registry_store, tmux_backend, terminal_snapshot_store,
+    coalescer=_terminal_inspect_coalesce)
 terminal_registry_store.snapshot_store = terminal_snapshot_store
 tmux_backend.local.recovery = terminal_recovery_service
 
@@ -1319,7 +1322,8 @@ def _sio_disconnect():
 from terminal_socket import TerminalSocket
 persistent_terminal_socket = TerminalSocket(socketio, terminal_registry_store,
     tmux_backend, _set_winsize, _term_child_setup,
-    recovery=terminal_recovery_service, snapshots=terminal_snapshot_store)
+    recovery=terminal_recovery_service, snapshots=terminal_snapshot_store,
+    inspect_coalescer=_terminal_inspect_coalesce)
 if _ROLE in ("legacy", "realtime"):
     persistent_terminal_socket.register()
 

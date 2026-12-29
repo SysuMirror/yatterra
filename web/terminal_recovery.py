@@ -1,5 +1,6 @@
 """Recovery orchestration for terminals whose Pod was recreated."""
 import logging
+import os
 import secrets
 import threading
 import time
@@ -54,23 +55,44 @@ def enabled(pod=None):
 
 
 class Recovery:
-    def __init__(self, registry, backend, snapshots):
+    def __init__(self, registry, backend, snapshots, coalescer=None):
         self.registry = registry
         self.backend = backend
         self.snapshots = snapshots
+        self.coalescer = coalescer
         self._stop = threading.Event()
         self._thread = None
         self._restore_next = {}
         # Pod UID cache shared across sweeps so a Pod is resolved once per TTL.
         self._uid_cache = {}
+        self._pod_snapshot_next = {}
+        try:
+            self._pod_snapshot_gap = max(0.5, float(os.environ.get(
+                "YATTERRA_TERMINAL_SNAPSHOT_POD_SPACING", "2")))
+        except (TypeError, ValueError):
+            self._pod_snapshot_gap = 2.0
 
-    def ensure(self, row, capture=False):
+    def _inspect(self, row, include_claude=False, include_screen=True, adaptive=False):
+        if self.coalescer:
+            return self.coalescer.inspect(
+                self.backend, row,
+                include_claude=include_claude,
+                include_screen=include_screen,
+                adaptive=adaptive)
+        return self.backend.inspect(
+            row["pod"], row,
+            include_claude=include_claude,
+            include_screen=include_screen,
+            adaptive=adaptive)
+
+    def ensure(self, row, capture=False, screen=None, writer_attach=False):
         """Return a current row, restoring the workspace when necessary.
 
         The caller must have authorized this terminal. The browser snapshot is
         returned separately; no terminal content is written into the new shell.
         With capture=True the live snapshot is fetched in the same exec as the
-        liveness probe and returned as a third element.
+        liveness probe and returned as a third element when *screen* is true.
+        Observers should pass screen=False to probe liveness only.
         """
         if not enabled(row["pod"]) or row["pod"] == "tencentcloud":
             identity = self.backend.pod_identity(row["pod"], fresh=True)
@@ -95,11 +117,16 @@ class Recovery:
         old_claude = None
         inspected = None
         uid_same = identity["uid"] == current["pod_uid"]
+        want_screen = screen
+        if capture and want_screen is None:
+            want_screen = writer_attach or self.registry.writer_lease_active(current)
         if uid_same and capture:
-            # One PTY: session liveness + Claude metadata + screen capture.
-            inspected = self.backend.inspect(
-                current["pod"], current,
-                include_claude=claude_session_state.enabled())
+            # One PTY: session liveness + optional Claude metadata + optional capture.
+            inspected = self._inspect(
+                current,
+                include_claude=claude_session_state.enabled(),
+                include_screen=bool(want_screen),
+                adaptive=bool(want_screen))
             captured = inspected.get("claude") if inspected else None
             if captured and captured.get("pod_uid") == current["pod_uid"]:
                 old_claude = captured
@@ -189,7 +216,7 @@ class Recovery:
                     if saved:
                         snapshot = saved[0]
                 if not snapshot:
-                    snapshot = self.backend.snapshot(restored["pod"], restored)
+                    snapshot = self.backend.snapshot(restored["pod"], restored, configure=False)
                 return restored, snapshot_meta, {"snapshot": snapshot, "claude": old_claude}
             return restored, snapshot_meta
         except TerminalError as exc:
@@ -306,9 +333,16 @@ class Recovery:
                     # exec and the log noise. Restore still runs below.
                     if live == row["pod_uid"]:
                         # Best-effort: one exec per row, only when the row is
-                        # due. Claude metadata rides the same bounded cadence
-                        # and only for terminals that actually run Claude.
-                        if self.snapshots.save(row) and should_capture_claude(row, claude_states):
+                        # due. Skip heavy capture for idle terminals (no writer
+                        # lease); disk snapshots still serve observers.
+                        saved_meta = None
+                        current_for_snap = self.registry.get(row["id"])
+                        if (self.registry.writer_lease_active(current_for_snap)
+                                and now >= self._pod_snapshot_next.get(row["pod"], 0)):
+                            saved_meta = self.snapshots.save(row)
+                            if saved_meta:
+                                self._pod_snapshot_next[row["pod"]] = now + self._pod_snapshot_gap
+                        if saved_meta and should_capture_claude(row, claude_states):
                             try:
                                 captured = self.backend.read_claude_state(
                                     row["pod"], row, timeout=3)

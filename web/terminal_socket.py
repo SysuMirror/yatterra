@@ -83,7 +83,7 @@ def dimension(value, low, high, default):
 
 class TerminalSocket:
     def __init__(self, socketio, registry, backend, winsize, child_setup,
-                 rate_limit=200, recovery=None, snapshots=None):
+                 rate_limit=200, recovery=None, snapshots=None, inspect_coalescer=None):
         self.socketio = socketio
         self.registry = registry
         self.backend = backend
@@ -92,6 +92,9 @@ class TerminalSocket:
         self.rate_limit = rate_limit
         self.recovery = recovery
         self.snapshots = snapshots
+        if inspect_coalescer is None and recovery is not None:
+            inspect_coalescer = getattr(recovery, "coalescer", None)
+        self.inspect_coalescer = inspect_coalescer
         self.attachments = {}  # terminal id -> writer attachment
         self.observers = {}  # terminal id -> read-only attachments
         self.sid_attachments = {}  # sid -> set(attachment records)
@@ -236,11 +239,20 @@ class TerminalSocket:
             # No resume happened: drop any remaining grace record for this
             # terminal before creating a fresh transport under the same CID.
             self._close_stale_graces(tid, None, True)
+            with self.lock:
+                live_peek = self.attachments.get(tid)
+                existing_peek = next((r for r in [live_peek, *self.observers.get(tid, [])]
+                                      if r and r["cid"] == cid), None)
+                will_be_read_only = (
+                    bool(existing_peek and existing_peek.get("read_only")) if existing_peek and not take_over
+                    else bool(live_peek and live_peek["cid"] != cid and not take_over))
+                need_screen = not will_be_read_only or take_over
             snapshot_meta = None
             live_capture = None
             if self.recovery:
                 try:
-                    row, snapshot_meta, live_capture = self.recovery.ensure(row, capture=True)
+                    row, snapshot_meta, live_capture = self.recovery.ensure(
+                        row, capture=True, screen=need_screen, writer_attach=need_screen)
                 except TerminalError as exc:
                     if exc.code in {"POD_NOT_RUNNING", "RESTORING"}:
                         self._safe_send(request.sid, "terminal_restore_status",
@@ -313,13 +325,19 @@ class TerminalSocket:
                 if self.recovery:
                     if live_capture is not None:
                         snapshot = live_capture.get("snapshot") or ""
+                        if (not snapshot and row.get("restore_state") == "restored"
+                                and self.snapshots):
+                            saved = self.snapshots.load(row["id"], snapshot_meta)
+                            if saved:
+                                snapshot = saved[0]
                     else:
-                        uid = row["pod_uid"]
-                        snapshot = self.backend.snapshot(row["pod"], row)
+                        snapshot = ""
                         if row.get("restore_state") == "restored" and self.snapshots:
                             saved = self.snapshots.load(row["id"], snapshot_meta)
                             if saved:
                                 snapshot = saved[0]
+                        if not snapshot and need_screen:
+                            snapshot = self.backend.snapshot(row["pod"], row, light=False)
                 else:
                     # Legacy path: UID validation and screen capture are independent reads.
                     with ThreadPoolExecutor(max_workers=2) as pool:

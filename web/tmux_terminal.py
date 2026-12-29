@@ -13,6 +13,7 @@ import threading
 import time
 
 import groups
+import pod_exec_budget
 import siteconf
 from terminal_registry import TerminalError
 
@@ -50,6 +51,50 @@ def _check_row(row):
         raise TerminalError("BAD_TERMINAL", "非法 scope")
 
 
+
+def _capture_env_int(name, default):
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _capture_shell_body(history_lines=10000, tail_bytes=262144):
+    """Shell fragment: geometry + visible pane + bounded scrollback."""
+    history_lines = max(1, int(history_lines))
+    tail_bytes = max(4096, int(tail_bytes))
+    return (
+        "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{pane_height}\") || exit $?; "
+        "printf \"%s\n\" \"$geometry\"; "
+        "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
+        "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
+        "printf \"\036\"; "
+        f"tmux -S \"$1\" capture-pane -p -e -S -{history_lines} -t \"$2\" | tail -c {tail_bytes}")
+
+
+def _capture_shell_adaptive_body():
+    """Shrink scrollback capture when tmux history is huge (e.g. Claude streaming)."""
+    return (
+        "hist=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{history_size}\" 2>/dev/null) || hist=0; "
+        "hist=${hist:-0}; "
+        "cap_lines=10000; cap_tail=262144; "
+        "if [ \"$hist\" -gt 6000 ] 2>/dev/null; then cap_lines=800; cap_tail=65536; "
+        "elif [ \"$hist\" -gt 3000 ] 2>/dev/null; then cap_lines=2000; cap_tail=131072; "
+        "elif [ \"$hist\" -gt 1500 ] 2>/dev/null; then cap_lines=4000; cap_tail=196608; fi; "
+        "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{pane_height}\") || exit $?; "
+        "printf \"%s\n\" \"$geometry\"; "
+        "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
+        "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
+        "printf \"\036\"; "
+        "tmux -S \"$1\" capture-pane -p -e -S -\"${cap_lines}\" -t \"$2\" | tail -c \"${cap_tail}\"")
+
+
+def _light_capture_params():
+    lines = _capture_env_int("YATTERRA_TERMINAL_CAPTURE_LIGHT_LINES", 400)
+    tail = _capture_env_int("YATTERRA_TERMINAL_CAPTURE_LIGHT_TAIL", 65536)
+    return lines, tail
+
+
 class TmuxBackend:
     # Remote hosts can override the execution context without duplicating the
     # tmux command implementations below.
@@ -57,13 +102,19 @@ class TmuxBackend:
     home = "/home/cloud"
 
     def __init__(self, runner=None, uid_getter=None, status_getter=None,
-                 popen=None, capability_ttl=60, list_ttl=2):
+                 popen=None, capability_ttl=60, list_ttl=2, exec_budget=None):
         self.runner = runner or groups.kubectl
         self.uid_getter = uid_getter or self._pod_uid
         self.status_getter = status_getter or groups.pod_status
         self.popen = popen or subprocess.Popen
         self.capability_ttl = capability_ttl
         self.list_ttl = list_ttl
+        if exec_budget is False:
+            self._exec_budget = None
+        elif exec_budget is None:
+            self._exec_budget = pod_exec_budget.shared_budget()
+        else:
+            self._exec_budget = exec_budget
         self._cap = {}
         self._lists = {}
         self._pod_cache = {}
@@ -238,22 +289,24 @@ class TmuxBackend:
             "set-option -t \"$2\" set-clipboard on \\; "
             "set-option -t \"$2\" allow-passthrough on \\; "
             "set-option -t \"$2\" mode-style \"bg=colour33,fg=colour231\"")
-        capture_body = (
-            "geometry=$(tmux -S \"$1\" display-message -p -t \"$2\" \"#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{pane_height}\") || exit $?; "
-            "printf \"%s\\n\" \"$geometry\"; "
-            "case \"$geometry\" in *\"\t1\t\"*) flag=-a;; *) flag=;; esac; "
-            "tmux -S \"$1\" capture-pane -p -e $flag -t \"$2\" || exit $?; "
-            "printf \"\\036\"; tmux -S \"$1\" capture-pane -p -e -S -10000 -t \"$2\" | tail -c 262144")
+        capture_body = _capture_shell_body()
+        light_lines, light_tail = _light_capture_params()
+        capture_light_body = _capture_shell_body(light_lines, light_tail)
         # One PTY answers session liveness, optional Claude metadata and the
         # screen capture together: attachment must not pay for three execs.
         # Session options were already applied at create/restore time, so the
         # hot inspect path skips re-applying all thirteen set-options.
-        inspect_body = (
+        inspect_probe = (
             "state=/home/cloud/.local/share/yatterra/claude-runtime/claude-state/\"$2\".json; "
             "enc=; "
             "if [ \"$3\" = 1 ] && [ -r \"$state\" ]; then enc=$(base64 \"$state\" 2>/dev/null | tr -d \"\\n\"); fi; "
             "if ! tmux -S \"$1\" has-session -t \"$2\" 2>/dev/null; then printf \"MISSING\\nC:%s\\n\" \"$enc\"; exit 0; fi; "
-            "printf \"OK\\nC:%s\\n\" \"$enc\"; " + capture_body)
+            "printf \"OK\\nC:%s\\n\" \"$enc\"; ")
+        inspect_body = (
+            inspect_probe
+            + "if [ \"$4\" = 1 ]; then if [ \"$5\" = 1 ]; then "
+            + _capture_shell_adaptive_body()
+            + "; else " + capture_body + "; fi; fi")
         # Every attachment carries a marker with its tmux client PID.  Before
         # attaching, prune any client of this session whose marker token is not
         # in the live keep list (or has no marker at all: legacy zombies).  The
@@ -308,8 +361,9 @@ class TmuxBackend:
             # capture cannot restore fullscreen TUIs: they rely on absolute
             # cursor positioning and the alternate screen, not sequential text.
             "capture": "exec runuser -u cloud -- sh -c '" + capture_body + "' yt-screen \"$1\" \"$2\"",
+            "capture_light": "exec runuser -u cloud -- sh -c '" + capture_light_body + "' yt-screen-light \"$1\" \"$2\"",
             "restore": "exec runuser -u cloud -- sh -c '" + configure_body + "; " + capture_body + "' yt-restore \"$1\" \"$2\"",
-            "inspect": "exec runuser -u cloud -- sh -c '" + inspect_body + "' yt-inspect \"$1\" \"$2\" \"$3\"",
+            "inspect": "exec runuser -u cloud -- sh -c '" + inspect_body + "' yt-inspect \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"",
             "attach": "exec runuser -u cloud -- sh -c '" + attach_body + "' yt-attach \"$1\" \"$2\" \"$3\" \"$4\"",
             "resize": "exec runuser -u cloud -- tmux -S \"$1\" resize-window -t \"$2\" -x \"$3\" -y \"$4\"",
             "install_claude": "exec runuser -u cloud -- python3 -c '"
@@ -338,7 +392,8 @@ class TmuxBackend:
         nested = {"new": ("yt-new", 2), "configure": ("yt-configure", 2),
                   "capture": ("yt-screen", 2), "attach": ("yt-attach", 4),
                   "prepare": ("yt-prepare", 2), "restore": ("yt-restore", 2),
-                  "copy_scroll": ("yt-scroll", 4), "inspect": ("yt-inspect", 3)}
+                  "capture_light": ("yt-screen-light", 2),
+                  "copy_scroll": ("yt-scroll", 4), "inspect": ("yt-inspect", 5)}
         if command in nested:
             marker, arg_count = nested[command]
             tail = " ".join('"$%d"' % i for i in range(2, arg_count + 1))
@@ -353,10 +408,14 @@ class TmuxBackend:
         return args[3:]
 
     def _remote(self, pod, row, command, *params, timeout=10):
+        budget = self._exec_budget
+        if budget is not None:
+            if not budget.wait(pod, timeout=timeout):
+                raise TerminalError("POD_BUSY", "Pod 终端探测繁忙，请稍后重试", 503)
         try:
             # Read-only probes tolerate one transient kubectl/API hiccup. Never
             # retry mutations: a lost response does not prove they did not run.
-            attempts = 2 if command in {"cap", "list", "has", "capture", "restore", "inspect"} else 1
+            attempts = 2 if command in {"cap", "list", "has", "capture", "capture_light", "restore", "inspect"} else 1
             for attempt in range(attempts):
                 result = self.runner(*self._exec_args(self._fixed(pod, row, command, *params)), check=False, timeout=timeout)
                 if result.returncode == 0 or attempt + 1 == attempts:
@@ -366,6 +425,9 @@ class TmuxBackend:
             raise
         except Exception as exc:
             raise TerminalError("ATTACH_FAILED", "tmux 命令执行失败", 502) from exc
+        finally:
+            if budget is not None:
+                budget.release(pod)
 
     def capabilities(self, pod):
         now = time.monotonic()
@@ -506,18 +568,35 @@ class TmuxBackend:
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         return decoder.decode(capped, final=False)
 
-    def snapshot(self, pod, row):
-        # Apply policy and capture in the same PTY: restore must not pay for a
-        # separate kubectl configuration round-trip before every attachment.
-        r = self._remote(pod, row, "restore", timeout=10)
+    def capture_screen(self, pod, row, light=False):
+        """Screen capture only (no tmux set-option storm)."""
+        cmd = "capture_light" if light else "capture"
+        r = self._remote(pod, row, cmd, timeout=10)
         if r.returncode:
             raise TerminalError("SESSION_GONE", "tmux 会话已结束", 409)
         return self._decode_capture(r.stdout)
 
-    def inspect(self, pod, row, include_claude=False):
-        """Session liveness + optional Claude state + screen capture in one PTY."""
+    def snapshot(self, pod, row, configure=False, light=False):
+        # Hot path: capture (or lighter scrollback for background workers).
+        # configure=True replays session options + capture (yt-restore) — use
+        # only when options may be stale; ensure_session already calls configure.
+        if configure:
+            r = self._remote(pod, row, "restore", timeout=10)
+        else:
+            r = self._remote(pod, row, "capture_light" if light else "capture", timeout=10)
+        if r.returncode:
+            raise TerminalError("SESSION_GONE", "tmux 会话已结束", 409)
+        return self._decode_capture(r.stdout)
+
+    def inspect(self, pod, row, include_claude=False, include_screen=True, adaptive=False):
+        """Session liveness + optional Claude state + optional screen capture in one PTY."""
         _check_row(row)
-        r = self._remote(pod, row, "inspect", "1" if include_claude else "0", timeout=10)
+        r = self._remote(
+            pod, row, "inspect",
+            "1" if include_claude else "0",
+            "1" if include_screen else "0",
+            "1" if adaptive else "0",
+            timeout=10)
         if r.returncode:
             raise TerminalError("ATTACH_FAILED", "tmux 检查失败", 502)
         lines = (r.stdout or "").split("\n", 2)
@@ -536,7 +615,11 @@ class TmuxBackend:
                     claude = None
         if status == "MISSING":
             return {"exists": False, "snapshot": "", "claude": claude}
-        if status != "OK" or len(lines) < 3:
+        if status != "OK":
+            raise TerminalError("ATTACH_FAILED", "tmux 检查响应异常", 502)
+        if not include_screen:
+            return {"exists": True, "snapshot": "", "claude": claude}
+        if len(lines) < 3:
             raise TerminalError("ATTACH_FAILED", "tmux 检查响应异常", 502)
         return {"exists": True, "snapshot": self._decode_capture(lines[2]), "claude": claude}
 

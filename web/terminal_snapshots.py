@@ -77,7 +77,7 @@ class SnapshotStore:
 
     def _save_locked(self, row, force):
         tid = row["id"]
-        payload = self.backend.snapshot(row["pod"], row).encode("utf-8")
+        payload = self.backend.snapshot(row["pod"], row, light=True).encode("utf-8")
         if len(payload) > MAX_SIZE:
             log.warning("terminal snapshot skipped tid=%s size=%d", tid, len(payload))
             return None
