@@ -36,3 +36,13 @@ router /socket.io ──┼─ realtime-2 (workers=1)
 - **无粘性路由的多 realtime**：务必配置按 `terminal_id` 哈希。
 
 详见 `architecture-blueprint.md` P5。
+
+## 原生 WebSocket
+
+- 路径：`GET /ws/terminal/<terminal_id>`（upgrade）
+- 帧格式：`{"op":"attach|input|resize|scroll|detach", ...}`，服务端回 `{"event":"terminal_attached",...}`
+- Router 的 `/ws/` 与 `/socket.io/` 使用相同的 `terminal_id` 哈希 upstream。
+
+## MinIO 快照
+
+设置 `YATTERRA_TERMINAL_SNAPSHOT_OBJECT_STORE=minio` 或 `dual`，并确保 MinIO 桶存在（默认 `yatterra-terminal-snapshots`）。`payload_ref` 形如 `minio:<bucket>/<tid>/<ts>.ans`。

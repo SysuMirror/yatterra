@@ -47,6 +47,11 @@ export function isPermanentTerminalError(code: unknown): boolean {
   ].includes(code)
 }
 
+/** Routing / broker mismatch — client should reopen Socket.IO with terminal_id query. */
+export function isWrongNodeError(code: unknown): boolean {
+  return code === 'WRONG_NODE'
+}
+
 /** A resumed tab only re-attaches when its current attachment is not clean. */
 export function shouldAttachOnResume(attachedClean: boolean): boolean {
   return !attachedClean

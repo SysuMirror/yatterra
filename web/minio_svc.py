@@ -376,6 +376,23 @@ def list_objects(bucket, prefix="", recursive=False):
     return {"prefix": prefix, "dirs": sorted(dirs), "files": files}
 
 
+def put_object(bucket, key, data, content_type="application/octet-stream"):
+    """Upload *data* bytes to bucket/key."""
+    c = _client()
+    if not c:
+        raise RuntimeError("MinIO 未部署")
+    from io import BytesIO
+    key = (key or "").lstrip("/")
+    if not key:
+        raise ValueError("对象名不能为空")
+    body = data if isinstance(data, (bytes, bytearray)) else bytes(data)
+    try:
+        c.put_object(bucket, key, BytesIO(body), length=len(body),
+                     content_type=content_type)
+    except Exception as e:
+        raise RuntimeError(f"上传对象失败: {e}")
+
+
 def get_object(bucket, key):
     """Return (response, stat) for a single object, for streamed download.
 

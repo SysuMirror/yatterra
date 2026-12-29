@@ -61,6 +61,31 @@ def broker_hint(terminal_id):
     return kvcache.get(_BROKER_PREFIX + terminal_id)
 
 
+def wrong_node_hint(terminal_id):
+    """If another realtime instance owns the kubectl broker, return its hint."""
+    hint = broker_hint(terminal_id)
+    if not hint or not isinstance(hint, dict):
+        return None
+    owner = hint.get("instance")
+    if not owner or owner == realtime_instance_id():
+        return None
+    return hint
+
+
+def publish_handoff_request(terminal_id, connection_id, attachment_epoch=0):
+    if not _control_enabled():
+        return False
+    payload = {
+        "action": "handoff_request",
+        "terminal_id": terminal_id,
+        "connection_id": connection_id,
+        "attachment_epoch": int(attachment_epoch or 0),
+        "target": realtime_instance_id(),
+        "at": time.time(),
+    }
+    return kvcache.publish(CHANNEL, payload)
+
+
 def start_listener(handler, stop_event=None):
     if not _control_enabled():
         return None

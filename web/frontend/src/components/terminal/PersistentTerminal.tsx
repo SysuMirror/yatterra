@@ -18,14 +18,17 @@ import {
   canResyncGap, classifyOutputSeq, createBatcher, deadlineExpired, decodeTerminalChunk,
 } from './terminalStream'
 
-let sharedSocket: TerminalSocket | null = null
-let sharedConsumers = 0
-let sharedCloseTimer: ReturnType<typeof setTimeout> | null = null
+type SocketEntry = { socket: TerminalSocket; consumers: number }
+const socketsByTerminal = new Map<string, SocketEntry>()
+const socketCloseTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-function acquireSharedSocket(io: any): TerminalSocket {
-  if (sharedCloseTimer) { clearTimeout(sharedCloseTimer); sharedCloseTimer = null }
-  if (!sharedSocket) {
-    sharedSocket = io('/', {
+function acquireSharedSocket(io: any, terminalId: string): TerminalSocket {
+  const pending = socketCloseTimers.get(terminalId)
+  if (pending) { clearTimeout(pending); socketCloseTimers.delete(terminalId) }
+  let entry = socketsByTerminal.get(terminalId)
+  if (!entry) {
+    const socket = io('/', {
+      query: { terminal_id: terminalId },
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
       reconnection: true,
@@ -35,22 +38,35 @@ function acquireSharedSocket(io: any): TerminalSocket {
       reconnectionAttempts: Infinity,
       timeout: ATTACH_WATCHDOG_MS,
     }) as TerminalSocket
+    entry = { socket, consumers: 0 }
+    socketsByTerminal.set(terminalId, entry)
   }
-  sharedConsumers += 1
-  return sharedSocket
+  entry.consumers += 1
+  return entry.socket
 }
 
-function releaseSharedSocket(socket: TerminalSocket) {
-  sharedConsumers = Math.max(0, sharedConsumers - 1)
-  if (sharedConsumers > 0) return
-  if (sharedCloseTimer) clearTimeout(sharedCloseTimer)
-  sharedCloseTimer = setTimeout(() => {
-    sharedCloseTimer = null
-    if (sharedConsumers === 0 && sharedSocket === socket) {
-      try { socket.close() } catch { /* ignore */ }
-      sharedSocket = null
-    }
+function releaseSharedSocket(socket: TerminalSocket, terminalId: string) {
+  const entry = socketsByTerminal.get(terminalId)
+  if (!entry || entry.socket !== socket) return
+  entry.consumers = Math.max(0, entry.consumers - 1)
+  if (entry.consumers > 0) return
+  const timer = setTimeout(() => {
+    socketCloseTimers.delete(terminalId)
+    const cur = socketsByTerminal.get(terminalId)
+    if (!cur || cur.consumers > 0 || cur.socket !== socket) return
+    try { socket.close() } catch { /* ignore */ }
+    socketsByTerminal.delete(terminalId)
   }, 20_000)
+  socketCloseTimers.set(terminalId, timer)
+}
+
+function forceReconnectSocket(terminalId: string) {
+  const entry = socketsByTerminal.get(terminalId)
+  if (!entry) return
+  entry.consumers = 0
+  socketCloseTimers.delete(terminalId)
+  try { entry.socket.disconnect() } catch { try { entry.socket.close() } catch { /* ignore */ } }
+  socketsByTerminal.delete(terminalId)
 }
 
 export interface PersistentTerminalHandle {
@@ -369,7 +385,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
           // One socket is shared by all terminals in this page: terminal_id /
           // connection_id filter events, and switching/reopening saves a
           // handshake and one server thread per terminal.
-          socket = acquireSharedSocket(io)
+          socket = acquireSharedSocket(io, terminalId)
           const on = (event: string, handler: (payload: any) => void) => {
             registeredListeners.push({ event, handler })
             socket!.on(event, handler)
@@ -582,8 +598,26 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
             clipboardWritable.current = false
             setStatus('readonly')
           })
+          on('terminal_wrong_node', (msg: any) => {
+            if (disposed || msg?.terminal_id !== terminalId) return
+            attachPending = false; clearWatchdog(); clearAttachRetry(); setTakingOver(false)
+            setError(msg?.error || '正在切换到正确的 realtime 节点…')
+            setReconnecting(true)
+            setStatus('connecting')
+            forceReconnectSocket(terminalId)
+            scheduleAttach(attachReconnectDelay(attachAttempts++))
+          })
           on('terminal_error', (msg: any) => {
             if (disposed || msg?.connection_id !== connectionId) return
+            if (msg.code === 'WRONG_NODE') {
+              attachPending = false; clearWatchdog(); clearAttachRetry(); setTakingOver(false)
+              setError(msg.error || '正在切换到正确的 realtime 节点…')
+              setReconnecting(true)
+              setStatus('connecting')
+              forceReconnectSocket(terminalId)
+              scheduleAttach(attachReconnectDelay(attachAttempts++))
+              return
+            }
             if (msg.code === 'BUSY' || msg.code === 'TAKEOVER_REQUIRED') {
               attachPending = false; clearWatchdog(); setTakingOver(false)
               term.options.disableStdin = true
@@ -702,7 +736,7 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
         if (socket?.connected) terminalClient.detach(socket, terminalId, connectionId)
         if (socket) {
           for (const { event, handler } of registeredListeners) socket.off(event, handler)
-          releaseSharedSocket(socket)
+          releaseSharedSocket(socket, terminalId)
         }
         try { term?.dispose() } catch { /* ignore */ }
         termRef.current = null; socket = null; term = null

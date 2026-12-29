@@ -13,8 +13,11 @@ import random
 import re
 import secrets
 import select
-from threading import Event, Lock, RLock, Thread, Timer
+from contextlib import contextmanager
+from threading import Event, Lock, RLock, Thread, Timer, local
 import time
+
+_tls_sid = local()
 
 import audit
 from flask import request
@@ -112,6 +115,22 @@ class TerminalSocket:
         self.grace_seconds = GRACE_SECONDS
         self._control_stop = None
         self._control_thread = None
+        self._ws_emit = {}
+
+    def _sid(self):
+        override = getattr(_tls_sid, "value", None)
+        if override:
+            return override
+        return request.sid
+
+    @contextmanager
+    def bind_sid(self, sid):
+        _tls_sid.value = sid
+        try:
+            yield
+        finally:
+            if hasattr(_tls_sid, "value"):
+                delattr(_tls_sid, "value")
 
     def register(self):
         if self._control_thread is None:
@@ -127,7 +146,7 @@ class TerminalSocket:
 
     def _throttle(self, event):
         now = time.monotonic()
-        key = (request.sid, event)
+        key = (self._sid(), event)
         with self.lock:
             bucket = self.rates.get(key)
             if not bucket or now - bucket[0] >= 1:
@@ -154,6 +173,14 @@ class TerminalSocket:
     def _safe_send(self, sid, event, payload):
         if not sid:
             return True
+        ws_emit = self._ws_emit.get(sid)
+        if ws_emit is not None:
+            try:
+                ws_emit(event, payload if isinstance(payload, dict) else {"data": payload})
+                return True
+            except Exception:
+                log.warning("terminal ws emit failed for sid=%s event=%s", sid, event, exc_info=True)
+                return False
         try:
             self._send(sid, event, payload)
             return True
@@ -162,12 +189,26 @@ class TerminalSocket:
             return False
 
     def _error(self, exc, tid="", cid=""):
-        self._safe_send(request.sid, "terminal_error",
+        self._safe_send(self._sid(), "terminal_error",
                         {"code": exc.code, "error": exc.message, "terminal_id": tid, "connection_id": cid})
         audit.record("terminal_error", detail=self._detail("error", tid, cid, exc.code))
 
     def _handle_control_event(self, msg):
-        if not isinstance(msg, dict) or msg.get("action") != "lease_revoked":
+        if not isinstance(msg, dict):
+            return
+        action = msg.get("action")
+        if action == "handoff_request":
+            tid = msg.get("terminal_id")
+            if not isinstance(tid, str):
+                return
+            with self.lock:
+                live = self.attachments.get(tid)
+            if not live or live.get("read_only") or live.get("closed"):
+                return
+            log.info("terminal handoff request tid=%s target=%s", tid, msg.get("target"))
+            self._close(live, notify=False)
+            return
+        if action != "lease_revoked":
             return
         tid = msg.get("terminal_id")
         if not isinstance(tid, str):
@@ -240,7 +281,7 @@ class TerminalSocket:
                     duplicate = next((r for r in [self.attachments.get(tid),
                                                   *self.observers.get(tid, [])]
                                       if r and r.get("cid") == cid
-                                      and r.get("sid") == request.sid
+                                      and r.get("sid") == self._sid()
                                       and not r.get("closed")
                                       and r.get("master") is not None), None)
                 if duplicate is not None:
@@ -249,13 +290,27 @@ class TerminalSocket:
             actor, _info = self._authorize_terminal(row)
             if row["archived_at"]:
                 raise TerminalError("SESSION_GONE", "终端已结束", 409)
+            if (os.environ.get("YATTERRA_TERMINAL_BROKER_CHECK", "1").lower()
+                    in {"1", "true", "yes", "on"}):
+                hint = terminal_control.wrong_node_hint(tid)
+                if hint and not take_over:
+                    terminal_control.publish_handoff_request(
+                        tid, cid, row.get("attachment_epoch"))
+                    self._safe_send(self._sid(), "terminal_wrong_node", {
+                        "code": "WRONG_NODE",
+                        "error": "连接到了错误的 realtime 节点，正在切换…",
+                        "terminal_id": tid, "connection_id": cid,
+                        "broker_instance": hint.get("instance"),
+                        "reconnect": True,
+                    })
+                    raise TerminalError("WRONG_NODE", "连接到了错误的 realtime 节点", 409)
             cols = dimension(data.get("cols"), 2, 500, 80)
             rows = dimension(data.get("rows"), 2, 300, 24)
             binary_output = data.get("binary_output") is True
             self._close_stale_graces(tid, cid, take_over)
             if not take_over:
                 resumed = self._try_resume(row, tid, cid, cols, rows,
-                                           data.get("resume_seq"), binary_output, request.sid,
+                                           data.get("resume_seq"), binary_output, self._sid(),
                                            actor=actor)
                 if resumed is not None:
                     audit.record("terminal_resume",
@@ -288,7 +343,7 @@ class TerminalSocket:
                         row, capture=True, screen=need_screen, writer_attach=need_screen)
                 except TerminalError as exc:
                     if exc.code in {"POD_NOT_RUNNING", "RESTORING"}:
-                        self._safe_send(request.sid, "terminal_restore_status",
+                        self._safe_send(self._sid(), "terminal_restore_status",
                                         {"terminal_id": tid, "state": exc.code.lower(),
                                          "retryable": True, "error": exc.message})
                     raise
@@ -311,7 +366,7 @@ class TerminalSocket:
                         notify = not read_only and old is live and old["cid"] != cid
                         # Replacing our own observer record during takeover
                         # must not tell this same socket it was disconnected.
-                        announce = not (old["sid"] == request.sid and old["cid"] == cid)
+                        announce = not (old["sid"] == self._sid() and old["cid"] == cid)
                         self._close_locked(old, notify=notify, announce=announce)
                 if preserve:
                     preserved_record = True
@@ -321,18 +376,18 @@ class TerminalSocket:
                     existing["closed"] = False
                     existing["alive"] = True
                     old_sid = existing["sid"]
-                    existing["sid"] = request.sid
-                    if old_sid != request.sid:
+                    existing["sid"] = self._sid()
+                    if old_sid != self._sid():
                         old_recs = self.sid_attachments.get(old_sid, [])
                         if existing in old_recs:
                             old_recs.remove(existing)
-                        self.sid_attachments.setdefault(request.sid, []).append(existing)
+                        self.sid_attachments.setdefault(self._sid(), []).append(existing)
                         old_ids = self.sid_terminals.get(old_sid)
                         if old_ids:
                             old_ids.discard(tid)
                             if not old_ids:
                                 self.sid_terminals.pop(old_sid, None)
-                        self.sid_terminals.setdefault(request.sid, set()).add(tid)
+                        self.sid_terminals.setdefault(self._sid(), set()).add(tid)
                     existing["generation"] = existing.get("generation", 0) + 1
                     existing["actor"] = actor
                     existing["cancel"].set()
@@ -396,7 +451,7 @@ class TerminalSocket:
                                decoder=codecs.getincrementaldecoder("utf-8")("replace"),
                                out_carry=b"", grace=False, binary_output=binary_output)
                 else:
-                    rec = {"tid": tid, "cid": cid, "sid": request.sid, "row": row,
+                    rec = {"tid": tid, "cid": cid, "sid": self._sid(), "row": row,
                            "master": master, "proc": proc, "seq": 0, "closed": False,
                            "thread": None, "alive": True, "read_only": read_only,
                            "attachment_epoch": epoch if not read_only else 0,
@@ -419,8 +474,8 @@ class TerminalSocket:
                         self.observers.setdefault(tid, []).append(rec)
                     else:
                         self.attachments[tid] = rec
-                    self.sid_attachments.setdefault(request.sid, []).append(rec)
-                    self.sid_terminals.setdefault(request.sid, set()).add(tid)
+                    self.sid_attachments.setdefault(self._sid(), []).append(rec)
+                    self.sid_terminals.setdefault(self._sid(), set()).add(tid)
                 if not read_only:
                     last = row.get("last_attached_at") or 0
                     if time.time() - last > 30:
@@ -438,7 +493,7 @@ class TerminalSocket:
                 if (rec["closed"] or rec.get("generation") != attach_generation
                         or not self._current(rec, attach_generation)):
                     return
-                attached_ok = self._safe_send(request.sid, "terminal_attached",
+                attached_ok = self._safe_send(self._sid(), "terminal_attached",
                                 {"terminal_id": tid, "connection_id": cid, "cols": cols, "rows": rows,
                                  "snapshot": snapshot, "snapshot_seq": rec["seq"], "read_only": read_only,
                                  "writer": writer_cid, "binary_output": bool(rec.get("binary_output")),
@@ -468,8 +523,9 @@ class TerminalSocket:
                 if not rec or not rec["read_only"]:
                     self.registry.release(tid, cid)
             if exc.code == "BUSY":
-                self._safe_send(request.sid, "terminal_busy", {"terminal_id": tid, "code": exc.code})
-            self._error(exc, tid, cid)
+                self._safe_send(self._sid(), "terminal_busy", {"terminal_id": tid, "code": exc.code})
+            elif exc.code != "WRONG_NODE":
+                self._error(exc, tid, cid)
         except Exception as exc:
             log.exception("terminal attach failed")
             if preserved_record and rec:
@@ -685,7 +741,7 @@ class TerminalSocket:
             with self.lock:
                 candidates = [self.attachments.get(tid), *self.observers.get(tid, [])]
                 rec = next((item for item in candidates if item and not item["closed"]
-                            and item["sid"] == request.sid and item["cid"] == cid), None)
+                            and item["sid"] == self._sid() and item["cid"] == cid), None)
                 if rec is None:
                     raise TerminalError("SESSION_GONE", "附件已断开", 409)
             now = time.monotonic()
@@ -784,11 +840,11 @@ class TerminalSocket:
             tid, cid = self._validate(data)
             with self.lock:
                 rec = self.attachments.get(tid)
-                if rec and rec["sid"] == request.sid and rec["cid"] == cid:
+                if rec and rec["sid"] == self._sid() and rec["cid"] == cid:
                     read_only = False
                 else:
                     rec = next((r for r in self.observers.get(tid, [])
-                                if r["sid"] == request.sid and r["cid"] == cid and not r["closed"]), None)
+                                if r["sid"] == self._sid() and r["cid"] == cid and not r["closed"]), None)
                     read_only = True
                 if not rec:
                     raise TerminalError("SESSION_GONE", "附件已断开", 409)
@@ -815,10 +871,10 @@ class TerminalSocket:
             tid, cid = self._validate(data)
             with self.lock:
                 rec = self.attachments.get(tid)
-                if not rec or rec["sid"] != request.sid or rec["cid"] != cid:
+                if not rec or rec["sid"] != self._sid() or rec["cid"] != cid:
                     rec = next((r for r in self.observers.get(tid, [])
-                                if r["sid"] == request.sid and r["cid"] == cid), None)
-                if rec and not rec.get("closed") and rec.get("sid") == request.sid:
+                                if r["sid"] == self._sid() and r["cid"] == cid), None)
+                if rec and not rec.get("closed") and rec.get("sid") == self._sid():
                     self._close_locked(rec, notify=False)
                     closed = rec
             if closed:
@@ -827,7 +883,7 @@ class TerminalSocket:
             self._error(exc, tid, cid)
 
     def disconnect(self, reason=None):
-        sid = request.sid
+        sid = self._sid()
         grace = reason in GRACE_REASONS
         with self.lock:
             for key in list(self.rates):

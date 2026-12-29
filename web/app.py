@@ -1326,6 +1326,8 @@ persistent_terminal_socket = TerminalSocket(socketio, terminal_registry_store,
     inspect_coalescer=_terminal_inspect_coalesce)
 if _ROLE in ("legacy", "realtime"):
     persistent_terminal_socket.register()
+    import terminal_ws
+    terminal_ws.register_terminal_ws(app, persistent_terminal_socket)
 
 # --- LLM Config + Usage ---
 import llm_conf

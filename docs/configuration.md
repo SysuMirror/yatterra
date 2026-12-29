@@ -187,6 +187,11 @@ cache via local disk (`fcntl` locks — not NFS).
 | `YATTERRA_TERMINAL_POD_EXEC_SLOT_S` | `45` | Lease for each in-flight exec slot (crash recovery) |
 | `YATTERRA_TERMINAL_POD_EXEC_DIR` | `/var/lib/yatterra/terminal-exec-budget` | File-backed exec budget state |
 
+| `YATTERRA_TERMINAL_SNAPSHOT_OBJECT_STORE` | `local` | `local`, `minio`, or `dual` (local + MinIO) |
+| `YATTERRA_TERMINAL_SNAPSHOT_MINIO_BUCKET` | `yatterra-terminal-snapshots` | MinIO bucket for snapshot payloads |
+| `YATTERRA_TERMINAL_BROKER_CHECK` | `1` | `0` disables wrong-node attach guard |
+| `YATTERRA_TERMINAL_CONTROL_CHANNEL` | `1` | Redis lease/handoff pub/sub |
+
 Do not enable gunicorn `max_requests` worker recycling on `realtime` or `legacy`
 —it kills active terminal sessions.
 
