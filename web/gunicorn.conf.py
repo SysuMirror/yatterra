@@ -64,3 +64,19 @@ else:
 # package ahead of the standard library. Keep re-exec imports deterministic.
 def pre_exec(server):
     server.cfg.env_orig["PYTHONSAFEPATH"] = "1"
+
+
+def post_worker_init(worker):
+    if _ROLE in ("realtime", "legacy") and getattr(worker.cfg, "workers", 1) > 1:
+        worker.log.critical(
+            "role=%s with workers=%s: persistent terminals require a single "
+            "gunicorn worker (Socket.IO attachment map is in-process).",
+            _ROLE, worker.cfg.workers)
+
+
+def when_ready(server):
+    try:
+        from terminal_inspect_coalesce import verify_role_worker_count
+        verify_role_worker_count(_ROLE, getattr(server.cfg, "workers", None))
+    except Exception:
+        pass

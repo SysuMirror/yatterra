@@ -37,6 +37,16 @@ class PodExecBudgetTests(unittest.TestCase):
             self.assertTrue(b.wait("g", timeout=1))
             b.release("g")
 
+    def test_file_budget_reclaims_expired_slots_without_release(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            crashed = FilePodExecBudget(root=tmp, max_inflight=1, min_gap_s=0, slot_ttl_s=0.05)
+            self.assertTrue(crashed.wait("g", timeout=1))
+            time.sleep(0.08)
+            other = FilePodExecBudget(root=tmp, max_inflight=1, min_gap_s=0, slot_ttl_s=0.05)
+            self.assertTrue(other.wait("g", timeout=1))
+            other.release("g")
+
 
 if __name__ == "__main__":
     unittest.main()

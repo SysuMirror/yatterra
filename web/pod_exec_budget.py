@@ -4,8 +4,16 @@ Persistent terminals fan out many short-lived execs (inspect, capture, restore).
 On small CPU limits that becomes a stampede.  This module caps concurrent execs
 and enforces a minimum spacing per Pod name so snapshot workers and UI attaches
 share the container politely.
+
+``FilePodExecBudget`` extends the in-process counter with a filesystem lock so
+``realtime`` and ``scheduler`` processes on the same host do not stampede the
+same Pod.  Each in-flight slot carries a wall-clock lease so a killed worker
+cannot wedge the Pod forever.
 """
+import fcntl
+import json
 import os
+import re
 import threading
 import time
 
@@ -68,11 +76,6 @@ class PodExecBudget:
                 self._inflight[pod] = cur - 1
 
 
-import fcntl
-import json
-import re
-
-
 class _PodBudgetFileLock:
     def __init__(self, path):
         self.path = path
@@ -92,12 +95,17 @@ class _PodBudgetFileLock:
 class FilePodExecBudget(PodExecBudget):
     """Cross-gunicorn-worker pod exec budget using a filesystem lock + counter."""
 
-    __slots__ = ("_root",)
+    __slots__ = ("_root", "_slot_ttl_s")
 
-    def __init__(self, root=None, max_inflight=3, min_gap_s=0.25):
+    def __init__(self, root=None, max_inflight=3, min_gap_s=0.25, slot_ttl_s=None):
         super().__init__(max_inflight=max_inflight, min_gap_s=min_gap_s)
         self._root = root or os.environ.get(
             "YATTERRA_TERMINAL_POD_EXEC_DIR", "/var/lib/yatterra/terminal-exec-budget")
+        self._slot_ttl_s = slot_ttl_s
+        if self._slot_ttl_s is None:
+            self._slot_ttl_s = max(
+                15.0,
+                _float_env("YATTERRA_TERMINAL_POD_EXEC_SLOT_S", 45))
 
     @classmethod
     def from_env(cls):
@@ -111,19 +119,38 @@ class FilePodExecBudget(PodExecBudget):
         return os.path.join(self._root, safe + ".json")
 
     @staticmethod
-    def _read(fh):
-        fh.seek(0)
-        raw = fh.read().decode("utf-8", "replace").strip()
+    def _normalize(raw, now):
         if not raw:
-            return {"inflight": 0, "last": 0.0}
+            return {"last": 0.0, "slots": []}
         try:
             data = json.loads(raw)
         except ValueError:
-            return {"inflight": 0, "last": 0.0}
-        return {
-            "inflight": max(0, int(data.get("inflight", 0))),
-            "last": float(data.get("last", 0.0)),
-        }
+            return {"last": 0.0, "slots": []}
+        if isinstance(data.get("slots"), list):
+            slots = []
+            for item in data["slots"]:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    until = float(item.get("until", 0))
+                    pid = int(item.get("pid", 0))
+                except (TypeError, ValueError):
+                    continue
+                if until > now:
+                    slots.append({"pid": pid, "until": until})
+            return {"last": float(data.get("last", 0.0)), "slots": slots}
+        # Legacy single-counter format.
+        inflight = max(0, int(data.get("inflight", 0)))
+        slots = []
+        if inflight and inflight > 0:
+            until = now + 30.0
+            slots = [{"pid": 0, "until": until}] * min(inflight, 32)
+        return {"last": float(data.get("last", 0.0)), "slots": slots}
+
+    def _read(self, fh):
+        fh.seek(0)
+        raw = fh.read().decode("utf-8", "replace").strip()
+        return self._normalize(raw, time.time())
 
     @staticmethod
     def _write(fh, state):
@@ -136,14 +163,17 @@ class FilePodExecBudget(PodExecBudget):
     def wait(self, pod, timeout=15.0):
         deadline = time.monotonic() + max(0.1, float(timeout))
         path = self._path(pod)
+        my_pid = os.getpid()
         while time.monotonic() < deadline:
             with _PodBudgetFileLock(path) as fh:
                 state = self._read(fh)
                 now = time.time()
+                slots = state["slots"]
                 gap_ok = (now - state["last"]) >= self._min_gap_s
-                if state["inflight"] < self._max_inflight and gap_ok:
-                    state["inflight"] += 1
-                    state["last"] = now
+                if len(slots) < self._max_inflight and gap_ok:
+                    slots = list(slots)
+                    slots.append({"pid": my_pid, "until": now + self._slot_ttl_s})
+                    state = {"last": now, "slots": slots}
                     self._write(fh, state)
                     return True
                 sleep_for = max(0.02, self._min_gap_s - (now - state["last"])) if gap_ok else 0.05
@@ -152,9 +182,21 @@ class FilePodExecBudget(PodExecBudget):
 
     def release(self, pod):
         path = self._path(pod)
+        my_pid = os.getpid()
         with _PodBudgetFileLock(path) as fh:
             state = self._read(fh)
-            state["inflight"] = max(0, state["inflight"] - 1)
+            slots = list(state["slots"])
+            if not slots:
+                return
+            removed = False
+            for i, slot in enumerate(slots):
+                if slot.get("pid") == my_pid:
+                    slots.pop(i)
+                    removed = True
+                    break
+            if not removed:
+                slots.pop()
+            state["slots"] = slots
             self._write(fh, state)
 
 

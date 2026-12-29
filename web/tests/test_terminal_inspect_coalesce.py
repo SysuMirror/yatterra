@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from terminal_inspect_coalesce import InspectCoalescer
+from terminal_inspect_coalesce import InspectCoalescer, _DiskInspectCache
 
 
 class InspectCoalesceTests(unittest.TestCase):
@@ -14,7 +14,7 @@ class InspectCoalesceTests(unittest.TestCase):
         backend = Mock()
         backend.inspect.return_value = {"exists": True, "snapshot": "one", "claude": None}
         row = {"pod": "g", "socket_key": "sk", "tmux_name": "t1"}
-        co = InspectCoalescer(ttl=2.0)
+        co = InspectCoalescer(ttl=2.0, disk_enabled=False)
         barrier = threading.Barrier(3)
 
         def worker():
@@ -33,9 +33,22 @@ class InspectCoalesceTests(unittest.TestCase):
         backend = Mock()
         backend.inspect.return_value = {"exists": True, "snapshot": "cached", "claude": None}
         row = {"pod": "g", "socket_key": "sk", "tmux_name": "t2"}
-        co = InspectCoalescer(ttl=1.0)
+        co = InspectCoalescer(ttl=1.0, disk_enabled=False)
         self.assertEqual(co.inspect(backend, row, include_screen=True)["snapshot"], "cached")
         self.assertEqual(co.inspect(backend, row, include_screen=True)["snapshot"], "cached")
+        self.assertEqual(backend.inspect.call_count, 1)
+
+    def test_disk_cache_dedupes_separate_coalescer_instances(self):
+        import tempfile
+        backend = Mock()
+        backend.inspect.return_value = {"exists": True, "snapshot": "one", "claude": None}
+        row = {"pod": "g", "socket_key": "sk", "tmux_name": "t1"}
+        with tempfile.TemporaryDirectory() as tmp:
+            disk = _DiskInspectCache(root=tmp, ttl=2.0)
+            a = InspectCoalescer(ttl=2.0, disk=disk, disk_enabled=True)
+            b = InspectCoalescer(ttl=2.0, disk=disk, disk_enabled=True)
+            a.inspect(backend, row, include_screen=True)
+            b.inspect(backend, row, include_screen=True)
         self.assertEqual(backend.inspect.call_count, 1)
 
     def test_probe_cache_does_not_satisfy_screen_request(self):
@@ -45,7 +58,7 @@ class InspectCoalesceTests(unittest.TestCase):
             {"exists": True, "snapshot": "full", "claude": None},
         ]
         row = {"pod": "g", "socket_key": "sk", "tmux_name": "t3"}
-        co = InspectCoalescer(ttl=2.0)
+        co = InspectCoalescer(ttl=2.0, disk_enabled=False)
         co.inspect(backend, row, include_screen=False)
         self.assertEqual(co.inspect(backend, row, include_screen=True)["snapshot"], "full")
         self.assertEqual(backend.inspect.call_count, 2)
