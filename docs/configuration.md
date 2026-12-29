@@ -170,6 +170,26 @@ See [workflows.md](workflows.md) and [distributed/README.md](distributed/README.
 `kubeconfig`, `env_file`, `rendered_dir`, `router.{listen,api_bind,realtime_bind,pid_file,log_dir}`,
 `api.{workers,max_requests}`, and `control_db.{namespace,deploy,service,role,database}`.
 
+### Persistent terminals (multi-process)
+
+`realtime` must stay at **one** gunicorn worker (in-memory Socket.IO attachments).
+`scheduler` and `realtime` on the same host share pod exec limits and inspect
+cache via local disk (`fcntl` locks — not NFS).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `YATTERRA_TERMINAL_INSPECT_COALESCE_S` | `1` | In-process + on-disk inspect cache TTL (seconds) |
+| `YATTERRA_TERMINAL_INSPECT_SHARED` | `1` | `0` disables cross-process inspect cache |
+| `YATTERRA_TERMINAL_INSPECT_CACHE_DIR` | `/var/lib/yatterra/terminal-inspect-cache` | Inspect result cache directory |
+| `YATTERRA_TERMINAL_POD_EXEC_SHARED` | `1` | `0` uses in-process pod exec budget only |
+| `YATTERRA_TERMINAL_POD_EXEC_MAX` | `3` | Max concurrent kubectl execs per pod name |
+| `YATTERRA_TERMINAL_POD_EXEC_GAP_MS` | `250` | Minimum spacing between exec starts (ms) |
+| `YATTERRA_TERMINAL_POD_EXEC_SLOT_S` | `45` | Lease for each in-flight exec slot (crash recovery) |
+| `YATTERRA_TERMINAL_POD_EXEC_DIR` | `/var/lib/yatterra/terminal-exec-budget` | File-backed exec budget state |
+
+Do not enable gunicorn `max_requests` worker recycling on `realtime` or `legacy`
+—it kills active terminal sessions.
+
 ## Control database (PostgreSQL)
 
 Used for shared role state (scheduler `singleton_lease`, job queue/outbox and
