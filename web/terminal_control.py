@@ -18,11 +18,15 @@ _BROKER_PREFIX = "terminal:broker:"
 
 
 def realtime_instance_id():
-    """Stable per-process identity for broker hints and logs."""
-    explicit = os.environ.get("YATTERRA_REALTIME_INSTANCE", "").strip()
-    if explicit:
-        return explicit
-    return "%s:%d" % (socket.gethostname(), os.getpid())
+    """Machine-level identity (multi-worker workers share one instance id)."""
+    try:
+        import terminal_broker
+        return terminal_broker.machine_id()
+    except Exception:
+        explicit = os.environ.get("YATTERRA_REALTIME_INSTANCE", "").strip()
+        if explicit:
+            return explicit
+        return socket.gethostname()
 
 
 def _control_enabled():
@@ -49,10 +53,16 @@ def publish_lease_revoked(terminal_id, attachment_epoch, connection_id, reason="
 
 
 def register_broker(terminal_id, attachment_epoch, lease_seconds=30):
-    """Hint which realtime instance owns the live kubectl transport."""
+    """Hint which realtime machine/worker owns the live kubectl transport."""
     ttl = max(30, int(lease_seconds) + 30)
+    try:
+        import terminal_broker
+        wid = terminal_broker.worker_id()
+    except Exception:
+        wid = "%d" % os.getpid()
     kvcache.set(_BROKER_PREFIX + terminal_id, {
         "instance": realtime_instance_id(),
+        "worker_id": wid,
         "attachment_epoch": int(attachment_epoch or 0),
     }, ttl=ttl)
 
@@ -62,10 +72,18 @@ def broker_hint(terminal_id):
 
 
 def wrong_node_hint(terminal_id):
-    """If another realtime instance owns the kubectl broker, return its hint."""
+    """If another *machine* owns the broker, return its hint (not same-host workers)."""
     hint = broker_hint(terminal_id)
     if not hint or not isinstance(hint, dict):
         return None
+    try:
+        import terminal_broker
+        if hint.get("worker_id") == terminal_broker.worker_id():
+            return None
+        if hint.get("instance") == terminal_broker.machine_id():
+            return None
+    except Exception:
+        pass
     owner = hint.get("instance")
     if not owner or owner == realtime_instance_id():
         return None

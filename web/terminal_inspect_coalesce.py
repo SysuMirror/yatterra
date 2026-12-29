@@ -259,16 +259,24 @@ def shared_coalescer():
 
 
 def verify_role_worker_count(role=None, workers=None):
-    """Log a critical message when terminal roles run with workers > 1."""
+    """Log when terminal roles run with workers > 1 without broker support."""
     import logging
     role = (role or os.environ.get("YATTERRA_ROLE") or "legacy").strip().lower()
     if workers is None:
         raw = os.environ.get("YATTERRA_GUNICORN_WORKERS", "")
         workers = int(raw) if str(raw).strip().isdigit() else None
-    if role not in ("realtime", "legacy"):
+    if workers is None or workers <= 1:
         return
-    if workers is not None and workers > 1:
+    if role == "realtime":
+        try:
+            import terminal_broker
+            if terminal_broker.multi_worker_enabled():
+                return
+        except Exception:
+            pass
+    if role in ("realtime", "legacy"):
         logging.getLogger("terminal").critical(
             "YATTERRA_ROLE=%s with %d gunicorn workers breaks in-memory "
-            "terminal sessions; keep workers=1 for this role.",
+            "terminal sessions unless Redis PTY broker is enabled (realtime) "
+            "or workers=1.",
             role, workers)

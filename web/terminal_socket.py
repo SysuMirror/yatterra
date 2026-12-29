@@ -21,6 +21,7 @@ _tls_sid = local()
 
 import audit
 from flask import request
+import terminal_broker
 import terminal_control
 from terminal_registry import TerminalError, authorize, authorize_actor, ID_RE
 
@@ -133,10 +134,13 @@ class TerminalSocket:
                 delattr(_tls_sid, "value")
 
     def register(self):
-        if self._control_thread is None:
+        if self._control_stop is None:
             self._control_stop = Event()
+        if self._control_thread is None:
             self._control_thread = terminal_control.start_listener(
                 self._handle_control_event, stop_event=self._control_stop)
+        if terminal_broker.multi_worker_enabled():
+            terminal_broker.start_rpc_listener(self, stop_event=self._control_stop)
         self.socketio.on_event("terminal_attach", self.attach)
         self.socketio.on_event("terminal_input", self.input)
         self.socketio.on_event("terminal_scroll", self.scroll)
@@ -170,9 +174,10 @@ class TerminalSocket:
             # Never let a dead browser tear down the reader/session.
             self.socketio.emit(event, payload, to=sid, namespace="/")
 
-    def _safe_send(self, sid, event, payload):
-        if not sid:
-            return True
+    def _deliver_client_event(self, sid, event, payload):
+        """Deliver to a client on this worker only (no cross-worker forward)."""
+        if not sid or not event:
+            return False
         ws_emit = self._ws_emit.get(sid)
         if ws_emit is not None:
             try:
@@ -187,6 +192,20 @@ class TerminalSocket:
         except Exception:
             log.warning("terminal emit failed for sid=%s event=%s", sid, event, exc_info=True)
             return False
+
+    def _safe_send(self, sid, event, payload):
+        if not sid:
+            return True
+        if self._deliver_client_event(sid, event, payload):
+            return True
+        if terminal_broker.publish_client_emit(sid, event, payload):
+            return True
+        tid = payload.get("terminal_id") if isinstance(payload, dict) else ""
+        log.warning("terminal deliver failed sid=%s event=%s terminal_id=%s",
+                    sid, event, tid)
+        audit.record("terminal_emit_failed",
+                     detail="sid=%s event=%s terminal_id=%s" % (sid, event, tid))
+        return False
 
     def _error(self, exc, tid="", cid=""):
         self._safe_send(self._sid(), "terminal_error",
@@ -265,6 +284,16 @@ class TerminalSocket:
                 keep.append(token)
         return keep
 
+    def _delegate(self, op, data):
+        tid = (data or {}).get("terminal_id")
+        if tid:
+            terminal_broker.touch_connection(self._sid(), terminal_id=tid)
+        if tid and terminal_broker.should_delegate(tid):
+            if terminal_broker.publish_rpc(op, data, self._sid()):
+                return True
+            raise TerminalError("POD_BUSY", "终端会话正在其他 worker 初始化", 503)
+        return False
+
     def attach(self, data):
         started = time.monotonic()
         tid = cid = ""
@@ -274,6 +303,9 @@ class TerminalSocket:
             if not self._throttle("attach"):
                 raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
             tid, cid = self._validate(data)
+            terminal_broker.register_connection(self._sid(), tid)
+            if self._delegate("attach", data):
+                return
             take_over = data.get("take_over") is True
             resync = data.get("resync") is True
             if not take_over and not resync:
@@ -442,6 +474,10 @@ class TerminalSocket:
                     if uid != row["pod_uid"]:
                         self.registry.update(tid, lost=1)
                         raise TerminalError("SESSION_GONE", "Pod 已重建，原终端丢失", 409)
+                if not terminal_broker.try_claim_pty(tid):
+                    if self._delegate("attach", data):
+                        return
+                    raise TerminalError("POD_BUSY", "终端 PTY 忙", 503)
                 master, proc = self.backend.attach(
                     row["pod"], row, cols, rows, self.child_setup,
                     token=token, keep_tokens=keep_tokens)
@@ -738,6 +774,8 @@ class TerminalSocket:
             if not self._throttle("terminal_scroll"):
                 raise TerminalError("RATE_LIMITED", "滚动过于频繁", 429)
             tid, cid = self._validate(data)
+            if self._delegate("scroll", data):
+                return
             with self.lock:
                 candidates = [self.attachments.get(tid), *self.observers.get(tid, [])]
                 rec = next((item for item in candidates if item and not item["closed"]
@@ -770,6 +808,8 @@ class TerminalSocket:
             if not self._throttle("input"):
                 raise TerminalError("RATE_LIMITED", "输入过于频繁", 429)
             tid, cid = self._validate(data)
+            if self._delegate("input", data):
+                return
             rec = self._writer(data)
             value = data.get("data")
             if not isinstance(value, str):
@@ -838,6 +878,8 @@ class TerminalSocket:
             if not self._throttle("resize"):
                 raise TerminalError("RATE_LIMITED", "操作过于频繁", 429)
             tid, cid = self._validate(data)
+            if self._delegate("resize", data):
+                return
             with self.lock:
                 rec = self.attachments.get(tid)
                 if rec and rec["sid"] == self._sid() and rec["cid"] == cid:
@@ -869,6 +911,8 @@ class TerminalSocket:
         closed = None
         try:
             tid, cid = self._validate(data)
+            if self._delegate("detach", data):
+                return
             with self.lock:
                 rec = self.attachments.get(tid)
                 if not rec or rec["sid"] != self._sid() or rec["cid"] != cid:
@@ -884,6 +928,9 @@ class TerminalSocket:
 
     def disconnect(self, reason=None):
         sid = self._sid()
+        if terminal_broker.multi_worker_enabled():
+            tid = terminal_broker.connection_terminal_id(sid)
+            terminal_broker.publish_session_disconnect(sid, reason, terminal_id=tid)
         grace = reason in GRACE_REASONS
         with self.lock:
             for key in list(self.rates):
@@ -906,6 +953,7 @@ class TerminalSocket:
             audit.record("terminal_detach", detail=self._detail("disconnect", rec["tid"], rec["cid"], row=rec["row"]))
         with self.send_guard:
             self.send_locks.pop(sid, None)
+        terminal_broker.unregister_connection(sid)
 
     def _current(self, rec, generation):
         if rec["closed"] or rec.get("generation") != generation:
@@ -965,6 +1013,8 @@ class TerminalSocket:
                     except Exception:
                         log.warning("terminal lease renew failed tid=%s", rec["tid"], exc_info=True)
                     renewed_at = now
+                    terminal_broker.renew_pty_owner(rec["tid"])
+                    terminal_broker.touch_connection(rec.get("sid"), rec["tid"])
                 master = rec.get("master")
                 if master is None:
                     return not rec["closed"] and rec.get("generation") == generation
@@ -1214,6 +1264,7 @@ class TerminalSocket:
                 log.warning("failed to release terminal lease", exc_info=True)
             if self.attachments.get(rec["tid"]) is rec:
                 self.attachments.pop(rec["tid"], None)
+                terminal_broker.release_pty_owner(rec["tid"])
         else:
             observers = self.observers.get(rec["tid"], [])
             if rec in observers:

@@ -555,9 +555,21 @@ def _socketio_origins():
     return sorted(origins)
 
 
-socketio = SocketIO(app, async_mode='threading',
-                    cors_allowed_origins=_socketio_origins(),
-                    ping_interval=5, ping_timeout=10)
+_socketio_kwargs = dict(
+    async_mode='threading',
+    cors_allowed_origins=_socketio_origins(),
+    ping_interval=5, ping_timeout=10,
+)
+if _ROLE in ("legacy", "realtime"):
+    try:
+        import terminal_broker
+        if terminal_broker.multi_worker_enabled():
+            _mq = terminal_broker.socketio_message_queue_url()
+            if _mq:
+                _socketio_kwargs["message_queue"] = _mq
+    except Exception:
+        pass
+socketio = SocketIO(app, **_socketio_kwargs)
 
 # Persistent terminals: separate modules, legacy PTY protocol remains below.
 # API/worker roles must not run schema DDL at import time: the realtime or
@@ -1160,6 +1172,15 @@ def _sio_connect():
         # 旧 PTY 协议仅在 legacy/realtime 可用; api/worker/scheduler 明确拒绝
         # 带 legacy 参数的接入(持久终端走 terminal_attach 事件)。
         return not (name or resume)
+    if name or resume:
+        try:
+            import terminal_broker
+            if terminal_broker.multi_worker_enabled():
+                emit('term_exit', {
+                    'data': '当前 realtime 多 worker 模式不支持内联 Pod 终端，请使用持久终端'})
+                return False
+        except Exception:
+            pass
     # 断线重连: token 命中且会话还活着 → 重绑 sid + 回放缓冲,不重建 shell
     if resume:
         # The resume token is a query parameter, so it can land in proxy logs.
@@ -1202,6 +1223,13 @@ def _sio_connect():
     # New persistent-terminal clients share this SocketIO namespace but attach
     # only after terminal_attach; they have no legacy query name/resume token.
     if not name and not resume:
+        _tid = request.args.get("terminal_id")
+        if _tid:
+            try:
+                import terminal_broker
+                terminal_broker.register_connection(request.sid, _tid)
+            except Exception:
+                pass
         return True
     state = groups.load_state()
     if name not in state["groups"]:

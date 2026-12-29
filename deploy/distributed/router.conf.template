@@ -25,12 +25,24 @@ http {
         server @API_BIND@ max_fails=3 fail_timeout=5s;
         keepalive 32;
     }
+    map $request_uri $yatterra_uri_terminal_id {
+        ~^/ws/terminal/([^/?]+) $1;
+        default "";
+    }
     map $arg_terminal_id $yatterra_terminal_route_key {
-        ""      $remote_addr;
+        ""      "";
         default $arg_terminal_id;
     }
+    map $yatterra_terminal_route_key $yatterra_terminal_route_key_final {
+        ""      $yatterra_uri_terminal_id;
+        default $yatterra_terminal_route_key;
+    }
+    map $yatterra_terminal_route_key_final $yatterra_realtime_hash_key {
+        ""      $remote_addr;
+        default $yatterra_terminal_route_key_final;
+    }
     upstream yatterra_realtime {
-        hash $yatterra_terminal_route_key consistent;
+        hash $yatterra_realtime_hash_key consistent;
         server @REALTIME_BIND@ max_fails=3 fail_timeout=5s;
     }
 

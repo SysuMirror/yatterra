@@ -157,7 +157,7 @@ See [workflows.md](workflows.md) and [distributed/README.md](distributed/README.
 | `YATTERRA_ROLE` | `legacy` | Process role: `legacy`, `api`, `realtime`, `worker` or `scheduler` |
 | `YATTERRA_BG_THREADS` | role-derived | `1`/`0` (or true/false) override for background/scheduler threads; without it only `legacy` and `scheduler` enable them |
 | `YATTERRA_SECRET_KEY` | empty (reads `<root>/web/secret.key`) | Shared session-signing secret for multi-worker / multi-node APIs; `deploy_roles.py activate` appends it to `.env` from `secret.key` when absent |
-| `YATTERRA_GUNICORN_WORKERS` | `2` (api only) | API worker count; `realtime` and other roles are fixed at 1 |
+| `YATTERRA_GUNICORN_WORKERS` | `2` (api), `1` (realtime) | API worker count; `realtime` may use `>1` with Redis PTY broker (see below) |
 | `YATTERRA_GUNICORN_MAX_REQUESTS` | `0` (api) | Worker recycling for api; `0` disables; unit template sets `5000` from `config.json` `api.max_requests` |
 | `YATTERRA_GUNICORN_CONTROL_SOCKET` | `/run/yatterra-gunicorn-<role>.ctl` | Per-role gunicorn control socket |
 | `YATTERRA_REALTIME_HOST` / `YATTERRA_REALTIME_PORT` | `127.0.0.1` / `8090` | Bind address/port for the realtime role |
@@ -172,9 +172,16 @@ See [workflows.md](workflows.md) and [distributed/README.md](distributed/README.
 
 ### Persistent terminals (multi-process)
 
-`realtime` must stay at **one** gunicorn worker (in-memory Socket.IO attachments).
-`scheduler` and `realtime` on the same host share pod exec limits and inspect
-cache via local disk (`fcntl` locks — not NFS).
+**单副本多 worker**：`realtime` 可设 `YATTERRA_GUNICORN_WORKERS>1`（需可达 Redis）。
+PTY 由 `terminal_broker` 在单 worker 上持有；其它 worker 通过 pub/sub RPC 委派
+`attach`/`input`/…。浏览器默认走原生 **`/ws/terminal/<id>`**（不依赖 Socket.IO
+跨 worker 粘性）；若仍用 Socket.IO，需 Flask-SocketIO `message_queue`（`kvcache.socketio_redis_url()`，默认 Redis db 1）。
+
+**多副本**仍建议每副本 `workers=1` + nginx 按 `terminal_id` 哈希；或与单机密钥
+多 worker 二选一为主路径。
+
+`legacy` 必须保持 **one** gunicorn worker。`scheduler` 与 `realtime` 同机共享 pod exec
+限额与 inspect 磁盘缓存（`fcntl` — 勿放 NFS）。
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -191,6 +198,13 @@ cache via local disk (`fcntl` locks — not NFS).
 | `YATTERRA_TERMINAL_SNAPSHOT_MINIO_BUCKET` | `yatterra-terminal-snapshots` | MinIO bucket for snapshot payloads |
 | `YATTERRA_TERMINAL_BROKER_CHECK` | `1` | `0` disables wrong-node attach guard |
 | `YATTERRA_TERMINAL_CONTROL_CHANNEL` | `1` | Redis lease/handoff pub/sub |
+| `YATTERRA_TERMINAL_MULTI_WORKER` | auto | `1`/`0` force Redis PTY broker + RPC (auto when `realtime` and `YATTERRA_GUNICORN_WORKERS>1`) |
+| `YATTERRA_SOCKETIO_REDIS_DB` | `1` | Redis DB for Socket.IO `message_queue` (kvcache keys use db 0) |
+| `YATTERRA_WORKER_ID` | set in `post_fork` | Gunicorn worker id for PTY ownership |
+
+Frontend: `VITE_TERMINAL_TRANSPORT=native` (default) or `socketio`.
+
+多 worker 时 Redis 还登记 `terminal:conn:<sid>`（浏览器所在 worker），PTY owner 经 `client_emit` / `disconnect` RPC 回传事件并收尾。
 
 Do not enable gunicorn `max_requests` worker recycling on `realtime` or `legacy`
 —it kills active terminal sessions.

@@ -44,7 +44,7 @@ preload_app = False  # background threads start in workers, never in the master
 if _ROLE == "api":
     workers = _env_int("YATTERRA_GUNICORN_WORKERS", 2, minimum=1)
 elif _ROLE == "realtime":
-    workers = 1
+    workers = _env_int("YATTERRA_GUNICORN_WORKERS", 1, minimum=1)
     # Each browser page shares one WebSocket; long-lived terminal sockets and
     # concurrent attach/input events still consume a gthread per connection.
     threads = _env_int("YATTERRA_REALTIME_THREADS", 64, minimum=1)
@@ -66,12 +66,35 @@ def pre_exec(server):
     server.cfg.env_orig["PYTHONSAFEPATH"] = "1"
 
 
+def post_fork(server, worker):
+    os.environ["YATTERRA_WORKER_ID"] = "gunicorn:%s:%s" % (server.pid, worker.pid)
+
+
 def post_worker_init(worker):
-    if _ROLE in ("realtime", "legacy") and getattr(worker.cfg, "workers", 1) > 1:
+    n = getattr(worker.cfg, "workers", 1)
+    if _ROLE == "legacy" and n > 1:
         worker.log.critical(
-            "role=%s with workers=%s: persistent terminals require a single "
-            "gunicorn worker (Socket.IO attachment map is in-process).",
-            _ROLE, worker.cfg.workers)
+            "role=legacy with workers=%s: persistent terminals require a single "
+            "gunicorn worker (Socket.IO attachment map is in-process).", n)
+    if _ROLE == "realtime" and n > 1:
+        try:
+            import terminal_broker
+            if terminal_broker.multi_worker_enabled():
+                url = terminal_broker.socketio_message_queue_url()
+                worker.log.info(
+                    "role=realtime multi-worker: workers=%s redis_mq=%s "
+                    "(native /ws/terminal recommended for browsers)",
+                    n, "yes" if url else "NO")
+                if not url:
+                    worker.log.warning(
+                        "realtime workers=%s without Socket.IO message_queue: "
+                        "use native WebSocket or reachable Redis", n)
+            else:
+                worker.log.critical(
+                    "role=realtime with workers=%s but multi-worker broker "
+                    "disabled; terminal PTY ownership is not coordinated.", n)
+        except Exception as exc:
+            worker.log.warning("realtime multi-worker check failed: %s", exc)
 
 
 def when_ready(server):

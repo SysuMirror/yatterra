@@ -12,6 +12,7 @@ from flask import request
 from simple_websocket import ConnectionClosed, Server
 
 import runtime_config
+import terminal_broker
 from terminal_registry import TerminalError, authorize
 
 log = logging.getLogger("terminal.ws")
@@ -44,6 +45,7 @@ def register_terminal_ws(app, terminal_socket):
             ws.send(json.dumps(body, ensure_ascii=False))
 
         terminal_socket._ws_emit[sid] = emit
+        terminal_broker.register_connection(sid, terminal_id)
         try:
             while True:
                 try:
@@ -86,4 +88,5 @@ def register_terminal_ws(app, terminal_socket):
             terminal_socket._ws_emit.pop(sid, None)
             with terminal_socket.bind_sid(sid):
                 terminal_socket.disconnect("transport close")
+            # disconnect() unregisters the conn mapping
         return ""

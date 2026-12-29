@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import { Loader2, RotateCw } from 'lucide-react'
 import { preloadSocketIO } from '@/components/pod/TerminalPane'
 import { terminalClient, type TerminalSocket } from './terminalClient'
+import { createNativeTerminalSocket, preferNativeTerminalWs } from './terminalNativeWs'
 import { useEditorPrefsStore } from '@/stores/editorPrefs'
 import { useThemeStore } from '@/stores/theme'
 import { terminalThemes } from './terminalTheme'
@@ -27,17 +28,19 @@ function acquireSharedSocket(io: any, terminalId: string): TerminalSocket {
   if (pending) { clearTimeout(pending); socketCloseTimers.delete(terminalId) }
   let entry = socketsByTerminal.get(terminalId)
   if (!entry) {
-    const socket = io('/', {
-      query: { terminal_id: terminalId },
-      transports: ['websocket', 'polling'],
-      tryAllTransports: true,
-      reconnection: true,
-      reconnectionDelay: socketReconnectDelay(0),
-      reconnectionDelayMax: 15_000,
-      randomizationFactor: 0.2,
-      reconnectionAttempts: Infinity,
-      timeout: ATTACH_WATCHDOG_MS,
-    }) as TerminalSocket
+    const socket = preferNativeTerminalWs()
+      ? createNativeTerminalSocket(terminalId)
+      : (io('/', {
+          query: { terminal_id: terminalId },
+          transports: ['websocket', 'polling'],
+          tryAllTransports: true,
+          reconnection: true,
+          reconnectionDelay: socketReconnectDelay(0),
+          reconnectionDelayMax: 15_000,
+          randomizationFactor: 0.2,
+          reconnectionAttempts: Infinity,
+          timeout: ATTACH_WATCHDOG_MS,
+        }) as TerminalSocket)
     entry = { socket, consumers: 0 }
     socketsByTerminal.set(terminalId, entry)
   }
@@ -285,8 +288,11 @@ export const PersistentTerminal = forwardRef<PersistentTerminalHandle, Persisten
 
       ;(async () => {
         try {
+          const nativeWs = preferNativeTerminalWs()
           const [{ Terminal: XTerm }, { FitAddon }, io] = await Promise.all([
-            import('@xterm/xterm'), import('@xterm/addon-fit'), preloadSocketIO(),
+            import('@xterm/xterm'),
+            import('@xterm/addon-fit'),
+            nativeWs ? Promise.resolve(null) : preloadSocketIO(),
           ])
           await import('@xterm/xterm/css/xterm.css')
           if (disposed || !hostRef.current) return

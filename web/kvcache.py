@@ -151,6 +151,35 @@ def _get_redis():
     return None
 
 
+def socketio_redis_url():
+    """Build a ``redis://`` URL for Flask-SocketIO ``message_queue`` (if reachable)."""
+    host = os.environ.get("REDIS_HOST", "")
+    port = int(os.environ.get("REDIS_PORT", "") or getattr(siteconf, "REDIS_PORT", 6379))
+    password = os.environ.get("REDIS_PASSWORD", "")
+    if not host:
+        try:
+            r = subprocess.run(
+                ["kubectl", "-n", _infra_ns(), "get", "pod",
+                 "-l", f"app={_redis_service_name()}",
+                 "-o", "jsonpath={.items[0].status.podIP}"],
+                capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                host = r.stdout.strip()
+        except Exception:
+            pass
+    if not password:
+        try:
+            with open(siteconf.path("db_creds.json")) as f:
+                password = json.load(f).get("redis_password", "") or ""
+        except Exception:
+            pass
+    if not (host and password and _tcp_reachable(host, port)):
+        return None
+    db = int(os.environ.get("YATTERRA_SOCKETIO_REDIS_DB", "1"))
+    from urllib.parse import quote
+    return "redis://:%s@%s:%d/%d" % (quote(password, safe=""), host, port, db)
+
+
 def reset():
     """Force re-discovery of Redis (useful after connectivity changes)."""
     global _redis, _retry_at
